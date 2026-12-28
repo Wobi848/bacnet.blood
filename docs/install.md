@@ -16,10 +16,10 @@ Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blo
 
 `blood pkg add` prints the line to use. Code that only encodes and decodes needs no capability at all.
 
-Only a local Git repository was tried (a tag in a clone of this repository and
-`BLOOD_PKG_ALLOW_LOCAL=1`), never the `github:` form or a repository on a server: the package is found at the
-repository root, `blood check` and `blood build` work, and the capabilities are enforced: an app whose own
-`caps` lack `.Clock` is refused with "cannot grant 'bacnet' capability .Clock: exceeds own caps ceiling".
+The `github:` line was tried with `v0.1.0` in an empty folder: `blood pkg add`, `blood check` and `blood build` of
+the program in the README work. The package is found at the repository root. With a local clone the capabilities
+were also seen to be enforced: an app whose own `caps` lack `.Clock` is refused with "cannot grant 'bacnet'
+capability .Clock: exceeds own caps ceiling".
 The dependant needs `.Net` and `.Clock`; `std.sys.Poll` is not a capability. The compiler pin (`toolchain: "0.0.26"`)
 is in this repository's `workspace.blood`, which only applies when you work in this repository: a dependant
 chooses its own compiler, and nothing makes it use 0.0.26. Only 0.0.26 was tried, so on another version the
