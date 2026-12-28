@@ -270,20 +270,19 @@ pub fn Client.read_entry_batch(mut client: Client, device: Device, mut cursor: E
 /// The entries of the next `per_request` objects (at least one) after the cursor, and the cursor
 /// moved behind them; none when it is finished. Call it until `is_finished`, and show each batch as
 /// it comes: a device that stops answering in the middle has still given the entries before. A
-/// failure leaves the cursor where it was, and a batch is all or nothing: when the device stops
-/// answering in the middle of one, the entries of it that were read are not given (`read_entry_batch`
+/// failure (a silent device or a broken socket) leaves the cursor where it was, and a batch is all or nothing: when
+/// it stops in the middle of one, the entries of it that were read are not given (`read_entry_batch`
 /// gives them). A refusal is kept in the entry; only a missing answer or a broken socket fails.
 pub fn Client.read_next_entries(mut client: Client, device: Device, mut cursor: EntryCursor, per_request: u64) -> Vec<Entry> needs { Wire } fails { std.sys.IoError, Error } {
     let step = if per_request == 0 { 1 } else { per_request }
     let end = if cursor.done + step < cursor.objects.len() { cursor.done + step } else { cursor.objects.len() }
     let before = cursor.done
     let entries: Vec<Entry> = []
+    // whatever stops the call, the rows read so far are not given, so the cursor goes back to them
+    errdefer { cursor.done = before }
     while cursor.done < end {
         let batch = client.read_entry_batch(device, mut cursor, end - cursor.done)?
-        if batch.interrupted is .Some(error) {
-            cursor.done = before
-            fail error
-        }
+        if batch.interrupted is .Some(error) { fail error }
         entries.append_cloned(batch.entries)
     }
     entries

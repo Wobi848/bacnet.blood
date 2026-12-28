@@ -324,3 +324,36 @@ test "read_next_entries still gives all or nothing, and leaves the cursor where 
         assert cursor.is_finished()
     }
 }
+
+/// Lets the first `allowed` frames through and fails every send after that, as a broken socket does.
+priv layer Wire.Breaking(allowed: u64): Wire needs { Wire } {
+    let counter: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let sent = std.sync.Shared.with_mutex<u64, u64>(counter) { mut count =>
+            let before = count
+            count += 1
+            before
+        }
+        if sent >= allowed { fail std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, path: "" } }
+        Wire.send(to, frame)?
+    }
+    ..
+}
+
+test "read_next_entries leaves the cursor where it was when the socket breaks in the middle of a batch" {
+    let device = long_device(50)
+    device.multiple = false
+    // the first object teaches the client that the device has no ReadPropertyMultiple (frames 0 to 2); the
+    // reads of the objects 2 to 5 are frames 3 to 10: the twelfth fails, in the middle of the second call
+    provide { Wire.LongList(device), Wire.Breaking(11) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let cursor = EntryCursor.new([object_of(0, i.to_u32()) for i in 1..=20])
+        assert client.read_next_entries(plant_device_of_tests(), mut cursor, 1)?.len() == 1
+        let failed = try { client.read_next_entries(plant_device_of_tests(), mut cursor, 20)?.len() } catch {
+            std.sys.IoError { .. } => 997
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => 999
+        }
+        assert failed == 997 && cursor.done == 1
+    }
+}
