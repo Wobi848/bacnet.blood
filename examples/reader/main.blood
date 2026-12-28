@@ -138,6 +138,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         bacnet.Error.BbmdRefused { code } => complain(bacnet.Error.BbmdRefused { code }.show())
         bacnet.Error.Expired => complain(bacnet.Error.Expired.show())
         bacnet.Error.Unreachable => complain(bacnet.Error.Unreachable.show())
+        bacnet.Error.Unwritable { what } => complain(bacnet.Error.Unwritable { what }.show())
         bacnet.Error.BadMessage { why } => complain("the device's answer cannot be used: ${why.clone()}")
         usage => cli.report(usage)
     }

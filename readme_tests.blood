@@ -100,7 +100,7 @@ test "the entries example reads the entries of the devices that answer in memory
             true
         } catch {
             std.sys.IoError { .. } => false
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => false
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => false
         }
         if !done { jobs = [] }
         jobs

@@ -256,7 +256,7 @@ test "an entry read ends the run when the device stops answering" {
         let client = Client.new()
         let outcome = try { client.read_entry(plant_device(), 1)?.name ?? "" } catch {
             Error.NoAnswer => "no answer"
-            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => "refused"
+            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => "refused"
             std.sys.IoError { .. } => "the network failed"
         }
         assert outcome == "no answer"
@@ -271,7 +271,7 @@ test "an answer without a value is noted, not trusted" {
         assert entry.problems.len() == 1 && entry.problems[0].error == .BadMessage { why: "the entry is empty" }
         let counted = try { "${client.count_objects(plant_device())?}" } catch {
             Error.BadMessage { why } => why.clone()
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => "other"
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => "other"
             std.sys.IoError { .. } => "the network failed"
         }
         assert counted == "the object list has no length"
@@ -295,7 +295,7 @@ priv fn read_outcome(mut client: Client, object: ObjectId, property: u32) -> str
         Error.Device { class, code } => Error.Device { class, code }.show()
         Error.Rejected { reason } => Error.Rejected { reason }.show()
         Error.Aborted { reason } => Error.Aborted { reason }.show()
-        Error.Segmented | Error.TooLarge | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => Error.Segmented.show()
+        Error.Segmented | Error.TooLarge | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => Error.Segmented.show()
         Error.BadMessage { why } => Error.BadMessage { why: why.clone() }.show()
         std.sys.IoError { .. } => "the network failed"
     }
@@ -311,7 +311,7 @@ priv fn Client.read_failure(mut client: Client, object: ObjectId, property: u32)
         Error.Device { class, code } => Error.Device { class, code }
         Error.Rejected { reason } => Error.Rejected { reason }
         Error.Aborted { reason } => Error.Aborted { reason }
-        Error.Segmented | Error.TooLarge | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => Error.Segmented
+        Error.Segmented | Error.TooLarge | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => Error.Segmented
         Error.BadMessage { why } => Error.BadMessage { why: why.clone() }
         std.sys.IoError { .. } => Error.BadMessage { why: "the network failed" }
     }
@@ -323,7 +323,7 @@ priv fn read_name_outcome(mut client: Client, device: Device) -> str needs { Wir
         client.read_name(device, plant_id())?
     } catch {
         Error.NoAnswer => "no answer"
-        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => "refused"
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => "refused"
         std.sys.IoError { .. } => "the network failed"
     }
 }
@@ -337,7 +337,7 @@ priv fn entry_line(mut client: Client, index: u32) -> str needs { Wire } {
         "$object|$name|${Value.show_list(entry.present_value)}|${entry.problems.len()}"
     } catch {
         Error.NoAnswer => "no answer"
-        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => "refused"
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => "refused"
         std.sys.IoError { .. } => "the network failed"
     }
 }

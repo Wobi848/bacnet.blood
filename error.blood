@@ -61,6 +61,9 @@ pub enum Error {
     /// used, as port 0 of a forged Forwarded-NPDU). Only the reading of that device fails; an error of the socket
     /// itself is still an `std.sys.IoError`.
     Unreachable
+    /// A write that is refused before anything is sent, because the value cannot be written as it is (see
+    /// `Unwritable`). Nothing is sent.
+    Unwritable { what: Unwritable }
 }
 
 /// The error as a sentence for a person, for example "no answer" or
@@ -78,6 +81,20 @@ pub fn Error.show(error: Error) -> str {
         .BbmdRefused { code } => "the BBMD refused: ${bvlc_result_text(code)}"
         .Expired => "the registration as a foreign device has run out"
         .Unreachable => "nothing can be sent to the address of the device"
+        .Unwritable { what } => "the value cannot be written: ${what.show()}"
+    }
+}
+
+/// Why a value cannot be written, as a phrase.
+pub fn Unwritable.show(what: Unwritable) -> str {
+    match what {
+        .NoValue => "no value was given"
+        .ContextTagged => "a value with a context tag has no type of its own"
+        .Constructed => "constructed values are not written"
+        .Unsupported => "a value this library does not interpret"
+        .BitString => "a bit string with more than 7 unused bits, or with unused bits and no octets"
+        .Date => "a date with a month, a day or a weekday that does not exist"
+        .Time => "a time with an hour, a minute, a second or a hundredth that does not exist"
     }
 }
 
@@ -118,9 +135,12 @@ priv fn error_text(class: u64, code: u64) -> str {
         other => "$other"
     }
     let code_name = match code {
+        9 => "invalid-data-type"
         27 => "read-access-denied"
         31 => "unknown-object"
         32 => "unknown-property"
+        37 => "value-out-of-range"
+        40 => "write-access-denied"
         42 => "property-is-not-an-array"
         50 => "invalid-array-index"
         other => "$other"

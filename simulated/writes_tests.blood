@@ -1,0 +1,66 @@
+/// The plant's answers to a WriteProperty, for the scenarios that write. It keeps what it is told nowhere: a write
+/// is answered, not remembered.
+namespace bacnet
+
+priv fn is_write_property(frame: [u8]) -> bool { is_request_for(frame, 15) }
+
+/// A SimpleACK for the write `invoke`.
+priv fn simple_ack(invoke: u8, service: u8) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_byte(0x20)
+    apdu.push_byte(invoke)
+    apdu.push_byte(service)
+    to_client(.None, apdu.view_of())
+}
+
+/// The Error PDU for a write (the service of the request is in it).
+priv fn write_error(invoke: u8, class: u8, code: u8) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x50")
+    apdu.push_byte(invoke)
+    apdu.push_bytes(b"\x0f\x91")
+    apdu.push_byte(class)
+    apdu.push_bytes(b"\x91")
+    apdu.push_byte(code)
+    to_client(.None, apdu.view_of())
+}
+
+/// The answers that are not the answer to the write `invoke`.
+priv fn strays_of(invoke: u8) -> Vec<Datagram> {
+    [
+        Datagram { from: plant_address(), frame: simple_ack(invoke.wrapping_add(1), 15) }
+        Datagram { from: address(66), frame: simple_ack(invoke, 15) }
+        Datagram { from: plant_address(), frame: simple_ack(invoke, 12) }
+        Datagram { from: plant_address(), frame: complex_ack(invoke, object_of(2, 5), 85, .None, b"\x44\x42\xa0\x00\x00", .None) }
+    ]
+}
+
+priv fn from_plant(move frame: Vec<u8>) -> Datagram {
+    Datagram { from: plant_address(), frame }
+}
+
+/// What the plant answers to a request when the scenario is one that writes; a request that is no write is answered
+/// as a healthy plant does.
+priv fn written(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    if !is_write_property(frame) || to != plant_address() { return plant_answers(to, frame) }
+    let invoke = invoke_of(frame)
+    match scenario {
+        .WriteAccepts => [from_plant(simple_ack(invoke, 15))]
+        .WriteRefuses => [from_plant(write_error(invoke, 2, 40))]
+        .WriteRejects => [from_plant(reject(invoke))]
+        .WriteAborts => [from_plant(abort_reply(invoke, 4))]
+        .WriteFirstLost => if sent == 0 { [] } else { [from_plant(simple_ack(invoke, 15))] }
+        .WriteLate => [from_plant(simple_ack(invoke.wrapping_sub(1), 15))]
+        .WriteStrays => strays_of(invoke)
+        .WriteStraysFirst => {
+            let answers = strays_of(invoke)
+            answers.push(from_plant(simple_ack(invoke, 15)))
+            answers
+        }
+        _ => {
+            // a SimpleACK without its service
+            let cut: Vec<u8> = [0x20, invoke]
+            [from_plant(to_client(.None, cut.view_of()))]
+        }
+    }
+}

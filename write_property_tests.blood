@@ -1,0 +1,243 @@
+namespace bacnet
+
+/// The analog value the tests write to.
+fn target() -> ObjectId { object_of(2, 5) }
+
+/// What a write of `values` to the present value of `object` fails with, or `.None` when it does not fail.
+fn write_failure_of(mut client: Client, device: Device, object: ObjectId, values: Vec<Value>, priority: Option<u8>) -> Option<Error> needs { Wire } {
+    try {
+        let _ = client.write(device, object, PROPERTY_PRESENT_VALUE, .None, values, priority)?
+        .None
+    } catch {
+        std.sys.IoError { .. } => .None
+        error => .Some(error)
+    }
+}
+
+/// A release at `priority`, as one word (see `word_of`).
+fn release_word_of(mut client: Client, priority: u8) -> str needs { Wire } {
+    try {
+        match client.release(plant_device(), target(), priority)? {
+            .Accepted => "accepted"
+            .Unconfirmed => "unconfirmed"
+        }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+fn write_real(mut client: Client, device: Device, priority: Option<u8>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    client.write(device, target(), PROPERTY_PRESENT_VALUE, .None, [Value.Real(80.0)], priority)?
+}
+
+/// What a write of 80.0 comes to, as one word, or the failure in words (so that a test that notes the frames sent
+/// can look at them after the call, whatever it came to).
+fn word_of(mut client: Client, device: Device, values: Vec<Value>, priority: Option<u8>) -> str needs { Wire } {
+    try {
+        match client.write(device, target(), PROPERTY_PRESENT_VALUE, .None, values, priority)? {
+            .Accepted => "accepted"
+            .Unconfirmed => "unconfirmed"
+        }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+/// The frame a write of 80.0 at priority 8 is, for the invoke ID.
+fn expected_frame(invoke: u8) -> Vec<u8> {
+    let frame = b"\x81\x0a\x00\x1a\x01\x04\x02\x65\x00\x0f\x0c\x00\x80\x00\x05\x19\x55\x3e\x44\x42\xa0\x00\x00\x3f\x49\x08".to_vec()
+    frame.items.set(8, invoke)
+    frame
+}
+
+test "a write the device accepts is accepted, and the request is the standard's" {
+    let log = sent_nothing()
+    let seen = ""
+
+    provide { Wire.Memory(.WriteAccepts), Wire.Recorded(log) } {
+        let client = Client.new()
+        seen = word_of(mut client, plant_device(), [Value.Real(80.0)], .Some(8))
+    }
+    assert seen == "accepted"
+    let frames = frames_sent(move log)
+    assert frames.len() == 1 && frames[0] == expected_frame(0)
+}
+
+test "a write the device refuses fails with its error, one it rejects or aborts with that" {
+    let outcomes: Vec<(Scenario, str)> = [(.WriteRefuses, "refused"), (.WriteRejects, "rejected"), (.WriteAborts, "aborted")]
+    for (scenario, expected) in outcomes {
+        provide { Wire.Memory(scenario) } {
+            let client = Client.new()
+            let seen = try {
+                write_real(mut client, plant_device(), .Some(8))?
+                "accepted"
+            } catch {
+                Error.Device { class, code } => if class == 2 && code == 40 { "refused" } else { "other" }
+                Error.Rejected { reason } => if reason == 9 { "rejected" } else { "other" }
+                Error.Aborted { reason } => if reason == 4 { "aborted" } else { "other" }
+                Error.NoAnswer | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => "other"
+                std.sys.IoError { .. } => "network"
+            }
+            assert seen == expected
+        }
+    }
+}
+
+test "a refusal says what it is in words" {
+    assert Error.Device { class: 2, code: 40 }.show() == "error class property, code write-access-denied"
+}
+
+test "a write that is not answered is unconfirmed, not failed, and is sent once" {
+    let log = sent_nothing()
+    let seen = ""
+    let waited: u64 = 0
+    provide { Wire.Memory(.Silent), Wire.Recorded(log) } {
+        let client = Client.new()
+        seen = word_of(mut client, plant_device(), [Value.Real(80.0)], .Some(8))
+        waited = Wire.now()
+    }
+    assert seen == "unconfirmed" && waited == Options.default().timeout_ns
+    assert frames_sent(move log).len() == 1
+}
+
+test "a write is sent again with the same invoke ID as often as the caller says" {
+    let log = sent_nothing()
+    let seen = ""
+    provide { Wire.Memory(.WriteFirstLost), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.write_attempts = 2
+        seen = word_of(mut client, plant_device(), [Value.Real(80.0)], .Some(8))
+    }
+    assert seen == "accepted"
+    let frames = frames_sent(move log)
+    assert frames.len() == 2 && frames[0] == expected_frame(0) && frames[1] == expected_frame(0)
+}
+
+test "without the caller's say a lost request is not sent again" {
+    provide { Wire.Memory(.WriteFirstLost) } {
+        let client = Client.new()
+        assert write_real(mut client, plant_device(), .Some(8))? == WriteOutcome.Unconfirmed
+    }
+}
+
+test "reads still go three times, whatever a write does" {
+    assert Options.default().attempts == 3 && Options.default().write_attempts == 1
+}
+
+test "no attempts at all is one attempt" {
+    let log = sent_nothing()
+    let seen = ""
+    provide { Wire.Memory(.Silent), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.write_attempts = 0
+        seen = word_of(mut client, plant_device(), [Value.Real(80.0)], .Some(8))
+    }
+    assert seen == "unconfirmed"
+    assert frames_sent(move log).len() == 1
+}
+
+test "a late answer to the write before is not taken for the answer to the next one" {
+    provide { Wire.Memory(.WriteLate) } {
+        let client = Client.new()
+        assert write_real(mut client, plant_device(), .Some(8))? == WriteOutcome.Unconfirmed
+        assert write_real(mut client, plant_device(), .Some(8))? == WriteOutcome.Unconfirmed
+    }
+}
+
+test "answers with another invoke ID, from another address, of another service or of another kind are no answer" {
+    provide { Wire.Memory(.WriteStrays) } {
+        let client = Client.new()
+        assert write_real(mut client, plant_device(), .Some(8))? == WriteOutcome.Unconfirmed
+    }
+}
+
+test "the right answer is found among strays" {
+    provide { Wire.Memory(.WriteStraysFirst) } {
+        let client = Client.new()
+        assert write_real(mut client, plant_device(), .Some(8))? == WriteOutcome.Accepted
+    }
+}
+
+test "a SimpleACK that is cut off is a bad answer, not an accepted write" {
+    provide { Wire.Memory(.WriteBadAck) } {
+        let client = Client.new()
+        assert write_failure_of(mut client, plant_device(), target(), [Value.Real(80.0)], .Some(8)) is .Some(Error.BadMessage { .. })
+    }
+}
+
+test "a release writes Null at the priority named" {
+    let log = sent_nothing()
+    let seen = ""
+    provide { Wire.Memory(.WriteAccepts), Wire.Recorded(log) } {
+        let client = Client.new()
+        seen = release_word_of(mut client, 8)
+    }
+    assert seen == "accepted"
+    let frames = frames_sent(move log)
+    assert frames.len() == 1 && frames[0][10..frames[0].len()] == b"\x0c\x00\x80\x00\x05\x19\x55\x3e\x00\x3f\x49\x08".to_vec()[0..12]
+}
+
+test "what is refused sends nothing" {
+    let log = sent_nothing()
+    provide { Wire.Memory(.WriteAccepts), Wire.Recorded(log) } {
+        let client = Client.new()
+        let plant = plant_device()
+        let refused: Vec<bool> = [
+            write_failure_of(mut client, plant, target(), [Value.Null], .Some(0)) == .Some(Error.OutOfRange)
+            write_failure_of(mut client, plant, target(), [Value.Null], .Some(17)) == .Some(Error.OutOfRange)
+            write_failure_of(mut client, plant, target(), [Value.Real(1.0)], .Some(0)) == .Some(Error.OutOfRange)
+            write_failure_of(mut client, plant, ANY_DEVICE, [Value.Real(1.0)], .None) == .Some(Error.OutOfRange)
+            write_failure_of(mut client, plant, target(), [], .None) == .Some(Error.Unwritable { what: Unwritable.NoValue })
+            write_failure_of(mut client, plant, target(), [Value.Unsupported("x")], .None) == .Some(Error.Unwritable { what: Unwritable.Unsupported })
+            write_failure_of(mut client, plant, target(), [Value.Real(1.0), Value.Tagged { number: 1, octets: [] }], .None) == .Some(Error.Unwritable { what: Unwritable.ContextTagged })
+            write_failure_of(mut client, Device { id: plant.id, address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }, target(), [Value.Real(1.0)], .Some(8)) == .Some(Error.OutOfRange)
+            write_failure_of(mut client, Device { id: plant.id, address: plant.address, station: .Some(Station { network: 42, address: [] }), max_apdu: .None }, target(), [Value.Real(1.0)], .Some(8)) == .Some(Error.OutOfRange)
+        ]
+        for refusal in refused { assert refusal }
+    }
+    assert frames_sent(move log).is_empty()
+}
+
+test "a request that does not fit the APDU of the device is refused, nothing is sent, and is never segmented" {
+    let long = Value.Text(std.text.repeat("x", 500))
+    let log = sent_nothing()
+    let seen = ""
+    provide { Wire.Memory(.WriteAccepts), Wire.Recorded(log) } {
+        let client = Client.new()
+        // the device says nothing of its APDU: 480 octets
+        let unknown = plant_device()
+        assert write_failure_of(mut client, unknown, target(), [long.clone()], .None) == .Some(Error.TooLarge)
+        // 1476 would take it, but the device says 50
+        let small = Device { id: plant_id(), address: plant_address(), station: .None, max_apdu: .Some(50) }
+        let text = Value.Text(std.text.repeat("x", 40))
+        assert write_failure_of(mut client, small, target(), [text], .None) == .Some(Error.TooLarge)
+        let roomy = Device { id: plant_id(), address: plant_address(), station: .None, max_apdu: .Some(1476) }
+        seen = word_of(mut client, roomy, [long], .None)
+    }
+    assert seen == "accepted"
+    assert frames_sent(move log).len() == 1
+}
+
+test "each type is sent as the standard encodes it" {
+    let values: Vec<Value> = [
+        .Null, .Boolean(true), .Unsigned(300), .Signed(-5), .Real(1.5), .Double(2.5), .OctetString([1, 2, 3, 4, 5, 6]), .Text("AHU")
+        .BitString { unused: 2, octets: [0xfc] }, .Enumerated(3), .Date { year: 125, month: 1, day: 2, weekday: 4 }
+        .Time { hour: 1, minute: 2, second: 3, hundredth: 4 }, .Object(object_of(1, 7))
+    ]
+    for value in values {
+        let log = sent_nothing()
+        let seen = ""
+        provide { Wire.Memory(.WriteAccepts), Wire.Recorded(log) } {
+            let client = Client.new()
+            seen = word_of(mut client, plant_device(), [value.clone()], .None)
+        }
+        assert seen == "accepted"
+        let frames = frames_sent(move log)
+        // the BACnet/IP header (4), the network header (2), the APDU header (4), the object (5), the property (2), the opening tag (1)
+        let octets = std.bytes.Bytes.new()
+        push_value(mut octets, value)?
+        assert frames[0][18..frames[0].len() - 1] == std.bytes.Bytes.into_vec(move octets)
+    }
+}

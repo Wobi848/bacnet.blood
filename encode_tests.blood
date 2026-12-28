@@ -1,0 +1,125 @@
+namespace bacnet
+
+// The byte sequences are written out from ASHRAE 135, clause 20.2 (tags, lengths) and 20.2.2 to 20.2.14 (the
+// types), not taken from this program's output.
+
+/// The octets of one value, as `push_value` writes them.
+fn encoded(value: Value) -> Vec<u8> fails { Error } {
+    let out = std.bytes.Bytes.new()
+    push_value(mut out, value)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The value read back from its octets, which must be read to the end.
+fn decoded(octets: Vec<u8>) -> Value fails { BadMessage } {
+    let at: u64 = 0
+    let value = take_value(octets.view_of(), mut at)?
+    assert at == octets.len()
+    value
+}
+
+/// `count` octets that are all `octet`.
+fn filled(octet: u8, count: u64) -> Vec<u8> {
+    let octets: Vec<u8> = []
+    for _ in 0..count { octets.push(octet) }
+    octets
+}
+
+test "null and boolean" {
+    assert encoded(.Null)? == [0x00]
+    assert encoded(.Boolean(true))? == [0x11]
+    assert encoded(.Boolean(false))? == [0x10]
+}
+
+test "unsigned numbers take as few octets as they need" {
+    assert encoded(.Unsigned(0))? == [0x21, 0x00]
+    assert encoded(.Unsigned(255))? == [0x21, 0xff]
+    assert encoded(.Unsigned(256))? == [0x22, 0x01, 0x00]
+    assert encoded(.Unsigned(65535))? == [0x22, 0xff, 0xff]
+    assert encoded(.Unsigned(65536))? == [0x23, 0x01, 0x00, 0x00]
+    assert encoded(.Unsigned(4294967295))? == [0x24, 0xff, 0xff, 0xff, 0xff]
+    // more than 4 octets: the length is in an octet of its own
+    assert encoded(.Unsigned(4294967296))? == [0x25, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00]
+    assert encoded(.Unsigned(std.u64.MAX))? == [0x25, 0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+}
+
+test "signed numbers in two's complement, as few octets as they need" {
+    assert encoded(.Signed(0))? == [0x31, 0x00]
+    assert encoded(.Signed(127))? == [0x31, 0x7f]
+    assert encoded(.Signed(-1))? == [0x31, 0xff]
+    assert encoded(.Signed(-128))? == [0x31, 0x80]
+    assert encoded(.Signed(128))? == [0x32, 0x00, 0x80]
+    assert encoded(.Signed(-129))? == [0x32, 0xff, 0x7f]
+    assert encoded(.Signed(-32768))? == [0x32, 0x80, 0x00]
+    assert encoded(.Signed(std.i64.MIN))? == [0x35, 0x08, 0x80, 0, 0, 0, 0, 0, 0, 0]
+}
+
+test "real and double" {
+    assert encoded(.Real(72.0))? == [0x44, 0x42, 0x90, 0x00, 0x00]
+    assert encoded(.Real(-21.5))? == [0x44, 0xc1, 0xac, 0x00, 0x00]
+    assert encoded(.Double(72.0))? == [0x55, 0x08, 0x40, 0x52, 0, 0, 0, 0, 0, 0]
+}
+
+test "octet strings, with the three forms of a length" {
+    assert encoded(.OctetString([0x12, 0x34]))? == [0x62, 0x12, 0x34]
+    assert encoded(.OctetString([]))? == [0x60]
+    assert encoded(.OctetString([1, 2, 3, 4, 5]))? == [0x65, 5, 1, 2, 3, 4, 5]
+    let long = encoded(.OctetString(filled(7, 253)))?
+    assert long.len() == 255 && long[0] == 0x65 && long[1] == 253
+    let longer = encoded(.OctetString(filled(7, 300)))?
+    assert longer.len() == 304 && longer[0] == 0x65 && longer[1] == 254 && longer[2] == 0x01 && longer[3] == 0x2c
+}
+
+test "a text is UTF-8, the character set 0 in front" {
+    assert encoded(.Text("ABC"))? == [0x74, 0x00, 0x41, 0x42, 0x43]
+    assert encoded(.Text(""))? == [0x71, 0x00]
+    assert encoded(.Text("ü"))? == [0x73, 0x00, 0xc3, 0xbc]
+}
+
+test "bit strings, enumerations, dates, times and object identifiers" {
+    assert encoded(.BitString { unused: 5, octets: [0xa0] })? == [0x82, 0x05, 0xa0]
+    assert encoded(.BitString { unused: 0, octets: [] })? == [0x81, 0x00]
+    assert encoded(.Enumerated(5))? == [0x91, 0x05]
+    assert encoded(.Date { year: 92, month: 1, day: 24, weekday: 5 })? == [0xa4, 0x5c, 0x01, 0x18, 0x05]
+    assert encoded(.Time { hour: 17, minute: 35, second: 45, hundredth: 12 })? == [0xb4, 0x11, 0x23, 0x2d, 0x0c]
+    assert encoded(.Date { year: 255, month: 255, day: 255, weekday: 255 })? == [0xa4, 255, 255, 255, 255]
+    assert encoded(.Object(object_of(0, 2)))? == [0xc4, 0x00, 0x00, 0x00, 0x02]
+    assert encoded(.Object(object_of(8, 1001)))? == [0xc4, 0x02, 0x00, 0x03, 0xe9]
+}
+
+test "what the reader of values reads is what was written" {
+    let values: Vec<Value> = [
+        .Null, .Boolean(true), .Boolean(false), .Unsigned(0), .Unsigned(300), .Unsigned(std.u64.MAX), .Signed(-5), .Signed(70000)
+        .Signed(std.i64.MIN), .Signed(std.i64.MAX), .Real(21.5), .Real(-0.0), .Double(0.1), .Double(-1.0e300), .Text("Grüße ☃")
+        .Text(""), .Enumerated(0), .Enumerated(70000), .Object(object_of(2, 5)), .OctetString([0, 255, 3, 4, 5, 6]), .OctetString(filled(9, 400))
+        .BitString { unused: 3, octets: [0xa8, 0x08] }, .BitString { unused: 0, octets: [] }
+        .Date { year: 125, month: 14, day: 32, weekday: 255 }, .Time { hour: 23, minute: 59, second: 59, hundredth: 99 }
+    ]
+    for value in values {
+        let octets = encoded(value.clone())?
+        let back = decoded(octets)?
+        assert back.show() == value.show()
+        // the same type: writing what was read gives the same octets, tag included
+        assert encoded(back)? == octets
+    }
+}
+
+test "a real that is not a number is written as it is" {
+    let octets = encoded(.Real(std.f32.NAN))?
+    assert octets.len() == 5 && octets[0] == 0x44
+    assert decoded(octets)? is .Real(x) && x != x
+}
+
+test "what cannot be written faithfully is refused, and says why" {
+    assert (try encoded(.Tagged { number: 1, octets: [1] })) is .Err(Error.Unwritable { what: Unwritable.ContextTagged })
+    assert (try encoded(.Constructed { number: 1, values: [] })) is .Err(Error.Unwritable { what: Unwritable.Constructed })
+    assert (try encoded(.Unsupported("character set 2"))) is .Err(Error.Unwritable { what: Unwritable.Unsupported })
+    assert (try encoded(.BitString { unused: 8, octets: [0] })) is .Err(Error.Unwritable { what: Unwritable.BitString })
+    assert (try encoded(.BitString { unused: 1, octets: [] })) is .Err(Error.Unwritable { what: Unwritable.BitString })
+    assert (try encoded(.Date { year: 100, month: 15, day: 1, weekday: 1 })) is .Err(Error.Unwritable { what: Unwritable.Date })
+    assert (try encoded(.Date { year: 100, month: 1, day: 35, weekday: 1 })) is .Err(Error.Unwritable { what: Unwritable.Date })
+    assert (try encoded(.Date { year: 100, month: 1, day: 1, weekday: 8 })) is .Err(Error.Unwritable { what: Unwritable.Date })
+    assert (try encoded(.Time { hour: 24, minute: 0, second: 0, hundredth: 0 })) is .Err(Error.Unwritable { what: Unwritable.Time })
+    assert (try encoded(.Time { hour: 0, minute: 60, second: 0, hundredth: 0 })) is .Err(Error.Unwritable { what: Unwritable.Time })
+    assert (try encoded(.Time { hour: 0, minute: 0, second: 0, hundredth: 100 })) is .Err(Error.Unwritable { what: Unwritable.Time })
+}

@@ -1,0 +1,85 @@
+namespace bacnet
+
+// Written out from ASHRAE 135, clause 15.9 (WriteProperty) and clause 20.2, not taken from this program's output.
+
+fn parameters_of(property: u32, index: Option<u32>, values: Vec<Value>, priority: Option<u8>) -> Vec<u8> fails { Error } {
+    write_property_parameters(object_of(2, 5), property, index, values, priority)?
+}
+
+test "WriteProperty of a real at priority 8" {
+    let parameters = parameters_of(PROPERTY_PRESENT_VALUE, .None, [Value.Real(80.0)], .Some(8))?
+    assert parameters == [0x0c, 0x00, 0x80, 0x00, 0x05, 0x19, 0x55, 0x3e, 0x44, 0x42, 0xa0, 0x00, 0x00, 0x3f, 0x49, 0x08]
+}
+
+test "WriteProperty without a priority has none in it" {
+    let parameters = parameters_of(PROPERTY_PRESENT_VALUE, .None, [Value.Boolean(true)], .None)?
+    assert parameters == [0x0c, 0x00, 0x80, 0x00, 0x05, 0x19, 0x55, 0x3e, 0x11, 0x3f]
+}
+
+test "WriteProperty of an element of an array, with several values" {
+    let parameters = write_property_parameters(object_of(8, 1001), 76, .Some(3), [Value.Unsigned(1), Value.Enumerated(2)], .Some(16))?
+    assert parameters == [0x0c, 0x02, 0x00, 0x03, 0xe9, 0x19, 0x4c, 0x29, 0x03, 0x3e, 0x21, 0x01, 0x91, 0x02, 0x3f, 0x49, 0x10]
+}
+
+test "a property above one octet and an index above one octet" {
+    let parameters = parameters_of(300, .Some(256), [Value.Null], .None)?
+    assert parameters == [0x0c, 0x00, 0x80, 0x00, 0x05, 0x1a, 0x01, 0x2c, 0x2a, 0x01, 0x00, 0x3e, 0x00, 0x3f]
+}
+
+test "a priority outside 1 to 16 is refused" {
+    let priorities: Vec<u8> = [0, 17, 255]
+    for priority in priorities {
+        assert (try parameters_of(PROPERTY_PRESENT_VALUE, .None, [Value.Null], .Some(priority))) is .Err(Error.OutOfRange)
+    }
+    assert (try parameters_of(PROPERTY_PRESENT_VALUE, .None, [Value.Null], .Some(1))).is_ok()
+    assert (try parameters_of(PROPERTY_PRESENT_VALUE, .None, [Value.Null], .Some(16))).is_ok()
+}
+
+test "a write of no value is refused" {
+    assert (try parameters_of(PROPERTY_PRESENT_VALUE, .None, [], .None)) is .Err(Error.Unwritable { what: Unwritable.NoValue })
+}
+
+test "the request is a confirmed request for service 15 with the invoke ID" {
+    let parameters = parameters_of(PROPERTY_PRESENT_VALUE, .None, [Value.Real(80.0)], .Some(8))?
+    let frame = confirmed_request(.None, 9, WRITE_PROPERTY, parameters.view_of(), MAX_APDU_OCTETS)
+    assert frame.view_of().eq(b"\x81\x0a\x00\x1a\x01\x04\x02\x65\x09\x0f\x0c\x00\x80\x00\x05\x19\x55\x3e\x44\x42\xa0\x00\x00\x3f\x49\x08")
+}
+
+test "a request that does not fit the APDU of the device is refused" {
+    let parameters = parameters_of(PROPERTY_PRESENT_VALUE, .None, [Value.Text("0123456789012345678901234567890123456789")], .None)?
+    // the object (5), the property (2), the two tags (2), the text (a tag of 2 octets, the character set, 40 characters)
+    assert parameters.len() == 5 + 2 + 2 + 2 + 1 + 40
+    let size = 4 + parameters.len()
+    assert fits_apdu(parameters, size)
+    assert !fits_apdu(parameters, size - 1)
+}
+
+fn device_at(address: std.sys.SocketAddr, move station: Option<Station>) -> Device {
+    Device { id: object_of(8, 1001), address, station, max_apdu: .None }
+}
+
+test "a write is refused for what is no single device, or no object" {
+    let plant = device_at(plant_address(), .None)
+    assert (try check_write_target(plant, object_of(2, 5))).is_ok()
+    assert (try check_write_target(plant, ANY_DEVICE)) is .Err(Error.OutOfRange)
+    let everyone = device_at(std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), .None)
+    assert (try check_write_target(everyone, object_of(2, 5))) is .Err(Error.OutOfRange)
+    let group = device_at(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([224, 0, 0, 1]), 47808), .None)
+    assert (try check_write_target(group, object_of(2, 5))) is .Err(Error.OutOfRange)
+    let nowhere = device_at(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, 47808), .None)
+    assert (try check_write_target(nowhere, object_of(2, 5))) is .Err(Error.OutOfRange)
+    let every_network = device_at(plant_address(), .Some(Station { network: 65535, address: [9] }))
+    assert (try check_write_target(every_network, object_of(2, 5))) is .Err(Error.OutOfRange)
+    let whole_network = device_at(plant_address(), .Some(Station { network: 42, address: [] }))
+    assert (try check_write_target(whole_network, object_of(2, 5))) is .Err(Error.OutOfRange)
+    let behind_router = device_at(plant_address(), .Some(Station { network: 42, address: [9] }))
+    assert (try check_write_target(behind_router, object_of(2, 5))).is_ok()
+}
+
+test "a SimpleACK is read, with its invoke ID and its service" {
+    assert parse(b"\x81\x0a\x00\x09\x01\x00\x20\x09\x0f")?.answer is .SimpleAck { invoke, service } && invoke == 9 && service == 15
+}
+
+test "a SimpleACK that stops after the invoke ID is garbled, with its invoke ID known" {
+    assert parse(b"\x81\x0a\x00\x08\x01\x00\x20\x09")?.answer is .Garbled { invoke, .. } && invoke == 9
+}

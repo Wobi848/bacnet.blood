@@ -20,11 +20,11 @@ max_lines=400
 
 # The layers, lowest first; each is a list of files.
 layers=(
-    "tag.blood object_id.blood value.blood error.blood"
-    "device.blood message.blood network_message.blood query.blood bvlc.blood multiple.blood segment.blood"
+    "tag.blood object_id.blood value.blood error.blood encode.blood"
+    "device.blood message.blood write_request.blood network_message.blood query.blood bvlc.blood multiple.blood segment.blood"
     "wire.blood"
     "client.blood request.blood"
-    "search.blood read_many.blood names.blood several.blood foreign.blood router.blood who_has.blood entries.blood"
+    "search.blood read_many.blood names.blood several.blood foreign.blood router.blood who_has.blood entries.blood write_property.blood"
 )
 
 problems=0

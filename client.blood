@@ -1,9 +1,11 @@
-/// Searches for devices and reads from them, over any `Wire`. It can only search and read: there is
-/// no message that writes.
+/// Searches for devices, reads from them and writes to them, over any `Wire`. A request that writes is sent only
+/// when the caller calls `Client.write` or `Client.release`.
 namespace bacnet
 
 priv const DEFAULT_TIMEOUT_NS: u64 = NANOS_PER_SECOND
 priv const DEFAULT_ATTEMPTS: u64 = 3
+/// A write is sent once: see `Options.write_attempts`.
+priv const DEFAULT_WRITE_ATTEMPTS: u64 = 1
 /// Tseg of clause 5.4: how long a device waits for an acknowledgement of a segment, two seconds unless
 /// the network says otherwise.
 priv const DEFAULT_SEGMENT_TIMEOUT_NS: u64 = 2_000_000_000
@@ -15,6 +17,11 @@ pub struct Options {
     pub timeout_ns: u64 = DEFAULT_TIMEOUT_NS
     /// How often a request is sent before it counts as unanswered; at least one attempt is made.
     pub attempts: u64 = DEFAULT_ATTEMPTS
+    /// How often a write is sent before it counts as unconfirmed; at least one attempt is made. One unless the
+    /// caller says more: a write that is sent again with the same invoke ID is done again by a device that did
+    /// not see its answer get through, and it may undo what another writer wrote in between. Reading the value
+    /// back after an unconfirmed write is the safer way to find out; the standard's client sends it three times.
+    pub write_attempts: u64 = DEFAULT_WRITE_ATTEMPTS
     /// Tseg of ASHRAE 135, clause 5.4, in nanoseconds: while an answer comes in segments, the next
     /// one is waited for four times this long, and the whole answer for at most `MAX_ANSWER_SEGMENTS`
     /// times this long. A request whose answer stopped coming is sent again with a new invoke ID.
@@ -25,7 +32,7 @@ pub struct Options {
     pub max_apdu: u64 = MAX_APDU_OCTETS
 }
 
-/// One second per attempt, three attempts, two seconds for Tseg, answers of up to 1476 octets.
+/// One second per attempt, three attempts (a write one), two seconds for Tseg, answers of up to 1476 octets.
 pub fn Options.default() -> Options {
     Options {}
 }
@@ -77,6 +84,7 @@ priv fn Client.read_max_apdu(mut client: Client, device: Device) -> Option<u64> 
     match move ask_property(mut client, device, device.id, PROPERTY_MAX_APDU_LENGTH_ACCEPTED, .None)? {
         .Values(values) => if values.len() == 1 && values[0] is .Unsigned(octets) { .Some(octets) } else { .None }
         .Many(_) => .None
+        .Written => .None
         .Failed(_) => .None
     }
 }
@@ -89,6 +97,7 @@ pub fn Client.read(mut client: Client, device: Device, object: ObjectId, propert
         .Values(values) => values
         .Failed(error) => fail error
         .Many(_) => fail unasked_answer()
+        .Written => fail unasked_answer()
     }
 }
 

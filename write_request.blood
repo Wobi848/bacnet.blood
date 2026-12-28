@@ -1,0 +1,50 @@
+/// WriteProperty (ASHRAE 135, clause 15.9) as bytes, and what makes a write refused before it is sent. It knows no
+/// network; `Client.write` sends what it builds.
+namespace bacnet
+
+priv const LOWEST_PRIORITY: u8 = 16
+priv const HIGHEST_PRIORITY: u8 = 1
+/// The octets of a confirmed request's APDU before its parameters: the type and flags, the largest APDU, the invoke ID and the service.
+priv const CONFIRMED_HEADER_OCTETS: u64 = 4
+/// The limited broadcast address, 255.255.255.255.
+priv const ALL_ONES: u32 = 0xffff_ffff
+/// The first octet of the addresses of multicast groups (224.0.0.0 to 239.255.255.255).
+priv const FIRST_MULTICAST_OCTET: u8 = 224
+priv const LAST_MULTICAST_OCTET: u8 = 239
+
+/// The parameters of a WriteProperty: the object, the property, an array index if there is one, the values between
+/// the opening and the closing tag 3, and the priority if there is one. A priority outside 1 to 16 fails as
+/// `Error.OutOfRange`, no values and values that cannot be written as `Error.Unwritable`.
+priv fn write_property_parameters(object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>, priority: Option<u8>) -> Vec<u8> fails { Error } {
+    if priority is .Some(number) && (number < HIGHEST_PRIORITY || number > LOWEST_PRIORITY) { fail Error.OutOfRange }
+    if values.is_empty() { fail Error.Unwritable { what: Unwritable.NoValue } }
+    let parameters = std.bytes.Bytes.new()
+    parameters.push_byte(0x0c)
+    parameters.push_u32_be(object.bits())
+    push_context_number(mut parameters, 1, property)
+    if index is .Some(i) { push_context_number(mut parameters, 2, i) }
+    parameters.push_byte(0x3e)
+    for value in values { push_value(mut parameters, value)? }
+    parameters.push_byte(0x3f)
+    if priority is .Some(number) { push_context_number(mut parameters, 4, number.to_u32()) }
+    std.bytes.Bytes.into_vec(move parameters)
+}
+
+/// True when a confirmed request with these parameters is no longer than `limit` octets of APDU. A write is never
+/// segmented, so one that is longer is not sent.
+priv fn fits_apdu(parameters: Vec<u8>, limit: u64) -> bool {
+    CONFIRMED_HEADER_OCTETS + parameters.len() <= limit
+}
+
+/// Whether a write can go to this device and this object, and to nothing but one: not to the wildcard device
+/// (which every device would take for itself), not to a broadcast, a multicast or an unspecified address, not to
+/// every network or to a whole network behind a router. A directed broadcast of a subnet looks like any other
+/// address, because the mask is not known here: the caller names a device.
+priv fn check_write_target(device: Device, object: ObjectId) fails { Error } {
+    if object == ANY_DEVICE { fail Error.OutOfRange }
+    let .V4(ip) = device.address.ip() else { fail Error.OutOfRange }
+    let first = std.sys.Ipv4Addr.octets(ip)[0]
+    let is_group = first >= FIRST_MULTICAST_OCTET && first <= LAST_MULTICAST_OCTET
+    if ip.bits() == ALL_ONES || ip == std.sys.Ipv4Addr.UNSPECIFIED || is_group { fail Error.OutOfRange }
+    if device.station is .Some(station) && (station.network == ALL_NETWORKS || station.address.is_empty()) { fail Error.OutOfRange }
+}

@@ -1,0 +1,47 @@
+/// Writing one property of one object: `Client.write`, and `Client.release` for a priority written before.
+/// Nothing is written unless the caller calls one of them.
+namespace bacnet
+
+/// What a write came to when the device could be asked. A device that refused, rejected or aborted it is an
+/// `Error`, not an outcome.
+@derive(Copy, Eq)
+pub enum WriteOutcome {
+    /// The device answered with a SimpleACK: it did what was asked.
+    Accepted
+    /// Every attempt went unanswered. The write is NOT known to have failed: the request may have arrived and been
+    /// done, and only the answer been lost. Read the property back before writing again.
+    Unconfirmed
+}
+
+/// Writes `values` to `property` of `object` in `device`, to one element of an array with `index`, at `priority`
+/// (1 to 16, the highest first) when the object has a priority array; without one, the device takes the write as
+/// it takes any.
+///
+/// Nothing is sent, and the call fails, when the priority is not 1 to 16 or `object` is the wildcard device
+/// (`Error.OutOfRange`), when `values` is empty or holds a value that cannot be written as it is
+/// (`Error.Unwritable`), when the request would not fit the largest APDU the device accepts (`Error.TooLarge`:
+/// a write is never segmented), or when the device is the address of a broadcast or of a whole network
+/// (`Error.OutOfRange`). The request is always one frame to one device, never a broadcast.
+///
+/// A device that refuses fails as `Error.Device`, `Error.Rejected` or `Error.Aborted`. A device that does not
+/// answer is `WriteOutcome.Unconfirmed`, not an error: the write may have been done. A write is sent
+/// `Options.write_attempts` times, once unless the caller says more, always with the same invoke ID; see there
+/// for why. Only a SimpleACK from the device's address with that invoke ID counts as `Accepted`.
+pub fn Client.write(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>, priority: Option<u8>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, object)?
+    let parameters = write_property_parameters(object, property, index, values, priority)?
+    if !fits_apdu(parameters, request_limit(device)) { fail Error.TooLarge }
+    match move exchange(mut client, device, Request.Write(parameters))? {
+        .Written => WriteOutcome.Accepted
+        .Failed(Error.NoAnswer) => WriteOutcome.Unconfirmed
+        .Failed(error) => fail error
+        _ => fail unasked_answer()
+    }
+}
+
+/// Takes back what was written to the present value of `object` at `priority`, by writing Null there: the
+/// device uses the next lower priority that holds a value, or the relinquish default. The priority has to be
+/// named, 1 to 16 (`Error.OutOfRange` otherwise); nothing is guessed. The rest is as for `Client.write`.
+pub fn Client.release(mut client: Client, device: Device, object: ObjectId, priority: u8) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    client.write(device, object, PROPERTY_PRESENT_VALUE, .None, [Value.Null], .Some(priority))?
+}

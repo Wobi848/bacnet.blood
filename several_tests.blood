@@ -75,7 +75,7 @@ priv fn run_entries_of(members: Vec<Member>, devices: Vec<Device>, per_request: 
             true
         } catch {
             std.sys.IoError { .. } => false
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => false
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => false
         }
         // a run that failed has no jobs, so that the test that looks at them fails
         if !completed { jobs = [] }
@@ -236,7 +236,7 @@ test "the entries one device gives at once are those it gives alone" {
         let client = Client.new()
         let entries: Vec<Entry> = try { client.read_entries(device_of(members[0].clone()), plant_objects(), 2)? } catch {
             std.sys.IoError { .. } => []
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => []
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => []
         }
         entries
     }
@@ -297,7 +297,7 @@ test "a device that drops ReadPropertyMultiple is read one by one, as read_entri
         let client = Client.new()
         let entries: Vec<Entry> = try { client.read_entries(device_of(members[1].clone()), plant_objects(), 2)? } catch {
             std.sys.IoError { .. } => []
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => []
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => []
         }
         entries
     }
@@ -313,7 +313,7 @@ priv fn entries_alone(members: Vec<Member>, device: Device, per_request: u64) ->
         let client = Client.new()
         let read: Vec<Entry> = try { client.read_entries(device, plant_objects(), per_request)? } catch {
             std.sys.IoError { .. } => []
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => []
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => []
         }
         read
     }
