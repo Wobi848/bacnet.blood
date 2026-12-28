@@ -261,21 +261,30 @@ priv enum Attempt {
     Stalled
 }
 
+/// Whether a request cannot be sent to the device: a station address is in a field of one octet, so a longer one does not fit.
+priv fn Device.has_unsendable_station(device: Device) -> bool {
+    device.station is .Some(station) && station.address.len() > MAX_STATION_ADDRESS
+}
+
 /// Sends the request and waits for its answer, as often as `options` say.
 priv fn Client.exchange(mut client: Client, device: Device, request: Request) -> Reply needs { Wire } fails { std.sys.IoError } {
-    // a station address is in a field of one octet: a longer one cannot be sent
-    if device.station is .Some(station) && station.address.len() > MAX_STATION_ADDRESS { return .Failed(Error.TooLarge) }
-    let invoke = client.take_invoke()
-    let attempts = if client.options.attempts == 0 { 1 } else { client.options.attempts }
-    for _ in 0..attempts {
-        Wire.send(device.address, client.frame_of(device, request, invoke).view_of())?
-        match move client.await_reply(device, request, invoke)? {
+    if device.has_unsendable_station() { return .Failed(Error.TooLarge) }
+    let pending = Pending.begin(device.clone(), request.clone(), client.take_invoke())
+    for _ in 0..client.attempts() {
+        pending.restart(Wire.now(), client.options.timeout_ns)
+        Wire.send(device.address, client.frame_of(pending).view_of())?
+        match move client.await_reply(mut pending)? {
             .Replied(reply) => return reply
             .Silent => {}
-            .Stalled => invoke = client.take_invoke()
+            .Stalled => pending.invoke = client.take_invoke()
         }
     }
     .Failed(Error.NoAnswer)
+}
+
+/// How often a request is sent before it counts as unanswered.
+priv fn Client.attempts(client: Client) -> u64 {
+    if client.options.attempts == 0 { 1 } else { client.options.attempts }
 }
 
 priv fn Client.take_invoke(mut client: Client) -> u8 {
@@ -284,58 +293,99 @@ priv fn Client.take_invoke(mut client: Client) -> u8 {
     invoke
 }
 
-priv fn Client.frame_of(client: Client, device: Device, request: Request, invoke: u8) -> std.bytes.Bytes {
-    match request {
-        .One(question) => read_property_for(device.station, invoke, question.object, question.property, question.index, client.options.max_apdu)
-        .Many(specs) => multiple_request_for(device.station, invoke, specs.view_of(), client.options.max_apdu)
+priv fn Client.frame_of(client: Client, pending: Pending) -> std.bytes.Bytes {
+    match pending.request {
+        .One(question) => read_property_for(pending.device.station, pending.invoke, question.object, question.property, question.index, client.options.max_apdu)
+        .Many(specs) => multiple_request_for(pending.device.station, pending.invoke, specs.view_of(), client.options.max_apdu)
     }
 }
 
-/// Waits for the answer to the request `invoke`: `options.timeout_ns` for it to begin, and, when it
-/// comes in segments, four Tseg for each next segment that comes in order, and `MAX_ANSWER_SEGMENTS`
-/// Tseg for all of them. The segments are put together and acknowledged.
-priv fn Client.await_reply(mut client: Client, device: Device, request: Request, invoke: u8) -> Attempt needs { Wire } fails { std.sys.IoError } {
-    let assembly = start_assembly()
-    let end = Wire.now().saturating_add(client.options.timeout_ns)
-    let last_end = end
+/// A request that is sent and waits for its answer: one attempt of it. It is the one thing that
+/// `Client.exchange` (a request after the other) and `Client.exchange_all` (several at once) share.
+priv struct Pending {
+    device: Device
+    request: Request
+    invoke: u8
+    /// The segments of the answer that came so far.
+    assembly: Assembly
+    /// When the attempt gives up: the timeout for the answer to begin, and, once segments come in, four
+    /// Tseg for each next segment that comes in order, within `last_end`.
+    end: u64
+    /// When the whole of a segmented answer is too late: `MAX_ANSWER_SEGMENTS` Tseg after its first segment.
+    last_end: u64
+}
+
+priv fn Pending.begin(move device: Device, move request: Request, invoke: u8) -> Pending {
+    Pending { device, request, invoke, assembly: start_assembly(), end: 0, last_end: 0 }
+}
+
+/// A new attempt at `now`: no segments, and `timeout_ns` for the answer to begin. The invoke ID stays
+/// unless the caller changes it.
+priv fn Pending.restart(mut pending: Pending, now: u64, timeout_ns: u64) {
+    pending.assembly = start_assembly()
+    pending.end = now.saturating_add(timeout_ns)
+    pending.last_end = pending.end
+}
+
+/// Whether a frame from `address` that names `station` can be an answer to this request.
+priv fn Pending.is_awaited_from(pending: Pending, address: std.sys.SocketAddr, station: Option<Station>) -> bool {
+    address == pending.device.address && station == pending.device.station
+}
+
+/// What an attempt that ran out of time came to.
+priv fn Pending.silence(pending: Pending) -> Attempt {
+    if pending.assembly.count == 0 { .Silent } else { .Stalled }
+}
+
+/// Takes what a device answered (from the right address and station): the segments are put together and
+/// acknowledged, and the answer to this request is the result. `arrived` is when the datagram arrived: the wait for it
+/// may have been long, and the time of the next segment counts from it.
+priv fn Pending.accept(mut pending: Pending, options: Options, move answer: Answer, arrived: u64) -> Option<Reply> needs { Wire } fails { std.sys.IoError } {
+    let invoke = pending.invoke
+    let device = pending.device.clone()
+    let whole: Answer = match move answer {
+        .Segment { invoke: answered, sequence, window, more, service, data } if answered == invoke => {
+            let taken = pending.assembly.count
+            let reaction = match try accept_segment(mut pending.assembly, sequence, window, more, service, data.view_of()) {
+                .Ok(reaction) => reaction
+                .Err(error) => {
+                    if error is .TooLarge { Wire.send(device.address, abort_too_large(device.station, invoke).view_of())? }
+                    return .Some(.Failed(error))
+                }
+            }
+            if reaction.acknowledgement is .Some(acknowledgement) {
+                Wire.send(device.address, segment_ack(device.station, invoke, acknowledgement.sequence, acknowledgement.window, acknowledgement.negative).view_of())?
+            }
+            if !reaction.complete {
+                // only a segment that came in order gives the device more time
+                if pending.assembly.count > taken {
+                    if taken == 0 { pending.last_end = arrived.saturating_add(options.segment_timeout_ns.saturating_mul(MAX_ANSWER_SEGMENTS)) }
+                    pending.end = arrived.saturating_add(options.segment_timeout_ns.saturating_mul(SEGMENT_TIMEOUTS_WAITED))
+                    if pending.end > pending.last_end { pending.end = pending.last_end }
+                }
+                return .None
+            }
+            ack_of(invoke, pending.assembly.service, pending.assembly.data.view_of())
+        }
+        other => other
+    }
+    pending.request.reply_to(invoke, move whole)
+}
+
+/// Waits for the answer to the request: `options.timeout_ns` for it to begin, and, when it comes in
+/// segments, four Tseg for each next segment that comes in order, and `MAX_ANSWER_SEGMENTS` Tseg for all of them.
+priv fn Client.await_reply(mut client: Client, mut pending: Pending) -> Attempt needs { Wire } fails { std.sys.IoError } {
     loop {
         let now = Wire.now()
-        if now >= end { break }
-        let .Some(datagram) = Wire.receive(end - now)? else { continue }
+        if now >= pending.end { break }
+        let .Some(datagram) = Wire.receive(pending.end - now)? else { continue }
         // the time counts from the arrival: the wait for this datagram may have been long
         let arrived = Wire.now()
         let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
-        if source_of(datagram, incoming) != device.address { continue }
-        if incoming.station != device.station { continue }
-        let answer: Answer = match move incoming.answer {
-            .Segment { invoke: answered, sequence, window, more, service, data } if answered == invoke => {
-                let taken = assembly.count
-                let reaction = match try accept_segment(mut assembly, sequence, window, more, service, data.view_of()) {
-                    .Ok(reaction) => reaction
-                    .Err(error) => {
-                        if error is .TooLarge { Wire.send(device.address, abort_too_large(device.station, invoke).view_of())? }
-                        return .Replied(.Failed(error))
-                    }
-                }
-                if reaction.acknowledgement is .Some(acknowledgement) {
-                    Wire.send(device.address, segment_ack(device.station, invoke, acknowledgement.sequence, acknowledgement.window, acknowledgement.negative).view_of())?
-                }
-                if !reaction.complete {
-                    // only a segment that came in order gives the device more time
-                    if assembly.count > taken {
-                        if taken == 0 { last_end = arrived.saturating_add(client.options.segment_timeout_ns.saturating_mul(MAX_ANSWER_SEGMENTS)) }
-                        end = arrived.saturating_add(client.options.segment_timeout_ns.saturating_mul(SEGMENT_TIMEOUTS_WAITED))
-                        if end > last_end { end = last_end }
-                    }
-                    continue
-                }
-                ack_of(invoke, assembly.service, assembly.data.view_of())
-            }
-            other => other
-        }
-        if request.reply_to(invoke, move answer) is .Some(reply) { return .Replied(reply) }
+        if !pending.is_awaited_from(source_of(datagram, incoming), incoming.station) { continue }
+        if pending.accept(client.options, move incoming.answer, arrived)? is .Some(reply) { return .Replied(reply) }
     }
-    if assembly.count == 0 { .Silent } else { .Stalled }
+    pending.silence()
 }
 
 /// What the answer means for this request, or `.None` when it is not the answer to it.
