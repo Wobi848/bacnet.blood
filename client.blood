@@ -12,22 +12,22 @@ priv const DEFAULT_SEGMENT_TIMEOUT_NS: u64 = 2_000_000_000
 @derive(Copy, Eq)
 pub struct Options {
     /// How long one attempt waits for its answer, in nanoseconds.
-    pub timeout_ns: u64
+    pub timeout_ns: u64 = DEFAULT_TIMEOUT_NS
     /// How often a request is sent before it counts as unanswered; at least one attempt is made.
-    pub attempts: u64
+    pub attempts: u64 = DEFAULT_ATTEMPTS
     /// Tseg of ASHRAE 135, clause 5.4, in nanoseconds: while an answer comes in segments, the next
     /// one is waited for four times this long, and the whole answer for at most `MAX_ANSWER_SEGMENTS`
     /// times this long. A request whose answer stopped coming is sent again with a new invoke ID.
-    pub segment_timeout_ns: u64
+    pub segment_timeout_ns: u64 = DEFAULT_SEGMENT_TIMEOUT_NS
     /// The largest APDU, in octets, that answers may have: the device sends a longer answer in
     /// segments. The largest of 50, 128, 206, 480, 1024 and 1476 that is not above this is what the
     /// request says; below 50 it says 50. A small one makes devices segment more.
-    pub max_apdu: u64
+    pub max_apdu: u64 = MAX_APDU_OCTETS
 }
 
 /// One second per attempt, three attempts, two seconds for Tseg, answers of up to 1476 octets.
 pub fn Options.default() -> Options {
-    Options { timeout_ns: DEFAULT_TIMEOUT_NS, attempts: DEFAULT_ATTEMPTS, segment_timeout_ns: DEFAULT_SEGMENT_TIMEOUT_NS, max_apdu: MAX_APDU_OCTETS }
+    Options {}
 }
 
 /// The requests of one network connection (one `Wire`). It numbers the requests, which tells an
