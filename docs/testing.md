@@ -83,9 +83,9 @@ not a broken search), that `scan --bbmd` finds both, with and without a range, t
 that `bbmd` shows an entry registered by hand with its time to live (the BBMD counts 30 seconds of grace more) and the
 Broadcast Distribution Table, that a silent BBMD is reported, that out-of-range input is refused, and that the frame of
 a search of one remote network, with hops and a range, the question for routers to one network and the Who-Has for a name arrive as the
-standard encodes them, and that the reader deletes its entry at the BBMD right after the search, also when its output cannot be
+standard encodes them, and that the reader deletes its entry at the BBMD also when its output cannot be
 written (`/dev/full`) and when the search fails (a BBMD of `socat` and a shell script that registers the host and refuses to
-distribute). The router program of bacnet-stack is not built here (only its server), so there is no independent BACnet router: `routers` is checked against a
+distribute; there the BBMD sees registration, search and deletion in that order). That the deletion comes before the first line of output is not tested; the code does it in that order. The router program of bacnet-stack is not built here (only its server), so there is no independent BACnet router: `routers` is checked against a
 router made of `socat` and a shell script, which proves what the reader sends, hears and shows, not that the standard is read right;
 that is for the unit tests with the bytes of the standard. Who-Has is checked against the independent implementations: the controller of
 bacnetio and the server of bacnet-stack answer `find` by name and by identifier. Answers from behind a router are covered by the unit tests only. Both servers answered the search
