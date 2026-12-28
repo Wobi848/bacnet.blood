@@ -231,8 +231,8 @@ pub fn Client.read_next_entries_at_once(mut client: Client, mut jobs: Vec<Device
 /// The objects of the next request of the job: as many of the next `step` as fit one request to the device;
 /// none when even the first does not (`read_entry_batch` refuses it with `Error.TooLarge` in its entry).
 priv fn next_group(client: Client, job: DeviceEntries, step: u64) -> Vec<ReadSpec> {
-    let end = if job.cursor.done + step < job.cursor.objects.len() { job.cursor.done + step } else { job.cursor.objects.len() }
-    let specs = [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }] } for object in job.cursor.objects[job.cursor.done..end]]
+    let end = step_end(job.cursor, step)
+    let specs = entry_specs(job.cursor.objects[job.cursor.done..end])
     let groups = split_requests(specs.view_of(), request_limit(job.device))
     if groups.is_empty() || !fits_request(groups[0].view_of(), request_limit(job.device)) { return [] }
     groups[0].clone()

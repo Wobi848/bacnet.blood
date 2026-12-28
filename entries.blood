@@ -56,21 +56,23 @@ pub fn Client.read_entry(mut client: Client, device: Device, index: u32) -> Entr
         .Many(_) => []
         .Failed(error) => {
             if error is .NoAnswer { fail Error.NoAnswer }
-            problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error })
-            return Entry { object: .None, name: .None, present_value: [], problems }
+            return unlisted_entry(device, index, error)
         }
     }
     let .Some(first) = listed.get_cloned(0) else {
-        problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error: Error.BadMessage { why: "the entry is empty" } })
-        return Entry { object: .None, name: .None, present_value: [], problems }
+        return unlisted_entry(device, index, Error.BadMessage { why: "the entry is empty" })
     }
     let .Object(object) = first else {
-        problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error: Error.BadMessage { why: "the entry is not an object identifier" } })
-        return Entry { object: .None, name: .None, present_value: [], problems }
+        return unlisted_entry(device, index, Error.BadMessage { why: "the entry is not an object identifier" })
     }
     let name: Option<str> = if client.read_optional(device, object, PROPERTY_OBJECT_NAME, mut problems)? is .Some(values) { .Some(Value.show_list(values)) } else { .None }
     let present_value = client.read_optional(device, object, PROPERTY_PRESENT_VALUE, mut problems)? ?? []
     Entry { object: .Some(object), name, present_value, problems }
+}
+
+/// The entry of an index whose object is not known, with the reason as its problem.
+priv fn unlisted_entry(device: Device, index: u32, move error: Error) -> Entry {
+    Entry { object: .None, name: .None, present_value: [], problems: [object_list_problem(device, .Some(index), error)] }
 }
 
 /// The objects of a device's object list.
@@ -242,8 +244,8 @@ pub struct EntryBatch {
 /// in the entry; only a broken socket fails (and `Error` is declared for completeness, as with `read_many`).
 pub fn Client.read_entry_batch(mut client: Client, device: Device, mut cursor: EntryCursor, per_request: u64) -> EntryBatch needs { Wire } fails { std.sys.IoError, Error } {
     let step = if per_request == 0 || rejects_multiple(client, device) { 1 } else { per_request }
-    let end = if cursor.done + step < cursor.objects.len() { cursor.done + step } else { cursor.objects.len() }
-    let specs = [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }] } for object in cursor.objects[cursor.done..end]]
+    let end = step_end(cursor, step)
+    let specs = entry_specs(cursor.objects[cursor.done..end])
     let pieces: Vec<ObjectResult> = []
     let interrupted: Option<Error> = try {
         read_pieces(mut client, device, specs.view_of(), mut pieces)?
@@ -265,7 +267,7 @@ pub fn Client.read_entry_batch(mut client: Client, device: Device, mut cursor: E
 /// gives them). A refusal is kept in the entry; only a missing answer or a broken socket fails.
 pub fn Client.read_next_entries(mut client: Client, device: Device, mut cursor: EntryCursor, per_request: u64) -> Vec<Entry> needs { Wire } fails { std.sys.IoError, Error } {
     let step = at_least_one(per_request)
-    let end = if cursor.done + step < cursor.objects.len() { cursor.done + step } else { cursor.objects.len() }
+    let end = step_end(cursor, step)
     let before = cursor.done
     let entries: Vec<Entry> = []
     // whatever stops the call, the rows read so far are not given, so the cursor goes back to them
@@ -304,4 +306,14 @@ priv fn entry_of(result: ObjectResult) -> Entry {
         }
     }
     entry
+}
+
+/// Where a step of `step` objects from the cursor ends: after them, or at the end of the objects.
+priv fn step_end(cursor: EntryCursor, step: u64) -> u64 {
+    if cursor.done + step < cursor.objects.len() { cursor.done + step } else { cursor.objects.len() }
+}
+
+/// What is read of each of `objects` for its entry: its name and its present value.
+priv fn entry_specs(objects: [ObjectId]) -> Vec<ReadSpec> {
+    [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }] } for object in objects]
 }

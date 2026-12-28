@@ -98,8 +98,7 @@ priv fn take_multiple_answer(data: [u8], mut at: u64, invoke: u8) -> Answer fail
 }
 
 priv fn take_object_result(data: [u8], mut at: u64) -> ObjectResult fails { BadMessage } {
-    if take_context(data, mut at, 0)? != 4 { fail BadMessage { why: "an object identifier that is not 4 octets" } }
-    let object = ObjectId.from_bits(take_number(data, mut at, 4)?.to_u32())
+    let object = take_object_context(data, mut at, 0)?
     if take_tag(data, mut at)? != (Tag { number: 1, context: true, body: .Opening }) { fail BadMessage { why: "an object without its list of results" } }
     let results: Vec<PropertyResult> = []
     while !is_closing(data, at)? {
@@ -111,16 +110,13 @@ priv fn take_object_result(data: [u8], mut at: u64) -> ObjectResult fails { BadM
 }
 
 priv fn take_property_result(data: [u8], mut at: u64) -> PropertyResult fails { BadMessage } {
-    let property_length = take_context(data, mut at, 2)?
-    if property_length == 0 || property_length > 4 { fail BadMessage { why: "a property identifier of an impossible length" } }
-    let property = take_number(data, mut at, property_length)?.to_u32()
+    let property = take_property_number(data, mut at, 2)?
     let index: Option<u32> = .None
     let ahead = at
     let tag = take_tag(data, mut ahead)?
     if tag.context && tag.number == 3 && tag.body is .Content(length) {
-        if length == 0 || length > 4 { fail BadMessage { why: "an array index of an impossible length" } }
         at = ahead
-        index = .Some(take_number(data, mut at, length)?.to_u32())
+        index = .Some(take_array_index(data, mut at, length)?)
     }
     let outcome: Outcome = match move take_nested(data, mut at, 0)? {
         .Constructed { number: 4, values } => .Values(values.clone())

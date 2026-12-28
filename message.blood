@@ -306,16 +306,14 @@ priv fn take_unsigned(frame: [u8], mut at: u64) -> u64 fails { BadMessage } {
 }
 
 priv fn take_i_am(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
-    let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Am without its device" } }
-    if device.kind() != DEVICE_TYPE { fail BadMessage { why: "an I-Am for an object that is not a device" } }
+    let device = take_device(frame, mut at, "I-Am")?
     let max_apdu = take_unsigned(frame, mut at)?
     let _ = take_enumerated(frame, mut at)?
     .IAm { device, max_apdu, vendor: take_unsigned(frame, mut at)? }
 }
 
 priv fn take_i_have(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
-    let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without its device" } }
-    if device.kind() != DEVICE_TYPE { fail BadMessage { why: "an I-Have for an object that is not a device" } }
+    let device = take_device(frame, mut at, "I-Have")?
     let .Object(object) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without its object" } }
     let .Text(name) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without the object's name" } }
     .IHave { device, object, name }
@@ -324,17 +322,12 @@ priv fn take_i_have(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
 /// The object, property, array index and the values between the opening and the closing tag 3 of a
 /// ReadProperty answer.
 priv fn take_property_answer(frame: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
-    let object_length = take_context(frame, mut at, 0)?
-    if object_length != 4 { fail BadMessage { why: "an object identifier that is not 4 octets" } }
-    let object = ObjectId.from_bits(take_number(frame, mut at, object_length)?.to_u32())
-    let property_length = take_context(frame, mut at, 1)?
-    if property_length == 0 || property_length > 4 { fail BadMessage { why: "a property identifier of an impossible length" } }
-    let property = take_number(frame, mut at, property_length)?.to_u32()
+    let object = take_object_context(frame, mut at, 0)?
+    let property = take_property_number(frame, mut at, 1)?
     let tag = take_tag(frame, mut at)?
     let index: Option<u32> = .None
     if tag.context && tag.number == 2 && tag.body is .Content(length) {
-        if length == 0 || length > 4 { fail BadMessage { why: "an array index of an impossible length" } }
-        index = .Some(take_number(frame, mut at, length)?.to_u32())
+        index = .Some(take_array_index(frame, mut at, length)?)
         tag = take_tag(frame, mut at)?
     }
     if tag != (Tag { number: 3, context: true, body: .Opening }) { fail BadMessage { why: "an answer without a value" } }
@@ -348,4 +341,30 @@ priv fn take_property_answer(frame: [u8], mut at: u64, invoke: u8) -> Answer fai
 priv fn is_closing(frame: [u8], at: u64) -> bool fails { BadMessage } {
     let ahead = at
     take_tag(frame, mut ahead)?.body is .Closing
+}
+
+/// The object identifier in the context tag `number`, which must come next.
+priv fn take_object_context(frame: [u8], mut at: u64, number: u8) -> ObjectId fails { BadMessage } {
+    if take_context(frame, mut at, number)? != 4 { fail BadMessage { why: "an object identifier that is not 4 octets" } }
+    ObjectId.from_bits(take_number(frame, mut at, 4)?.to_u32())
+}
+
+/// The property identifier in the context tag `number`, which must come next.
+priv fn take_property_number(frame: [u8], mut at: u64, number: u8) -> u32 fails { BadMessage } {
+    let length = take_context(frame, mut at, number)?
+    if length == 0 || length > 4 { fail BadMessage { why: "a property identifier of an impossible length" } }
+    take_number(frame, mut at, length)?.to_u32()
+}
+
+/// The array index of `length` octets, the content of a context tag that was just read.
+priv fn take_array_index(frame: [u8], mut at: u64, length: u64) -> u32 fails { BadMessage } {
+    if length == 0 || length > 4 { fail BadMessage { why: "an array index of an impossible length" } }
+    take_number(frame, mut at, length)?.to_u32()
+}
+
+/// The device object an I-Am or an I-Have (`message`) starts with.
+priv fn take_device(frame: [u8], mut at: u64, message: str) -> ObjectId fails { BadMessage } {
+    let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an $message without its device" } }
+    if device.kind() != DEVICE_TYPE { fail BadMessage { why: "an $message for an object that is not a device" } }
+    device
 }
