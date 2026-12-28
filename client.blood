@@ -9,27 +9,6 @@ const DEFAULT_ATTEMPTS: u64 = 3
 const DEFAULT_SEGMENT_TIMEOUT_NS: u64 = 2_000_000_000
 /// How many times Tseg a client waits for the next segment of an answer (clause 5.4.5.2).
 const SEGMENT_TIMEOUTS_WAITED: u64 = 4
-/// What a request is limited to for a device whose maximum APDU is not known: every device of BACnet/IP
-/// takes this, and an APDU of a small device (MS/TP behind a router) that takes less says so in its I-Am.
-const UNKNOWN_DEVICE_APDU_OCTETS: u64 = 480
-
-/// A device as it can be reached: its object, its address, and its station when it sits behind a router.
-pub struct Device {
-    pub id: ObjectId
-    pub address: std.sys.SocketAddr
-    pub station: Option<Station>
-    /// The largest APDU the device accepts, as its I-Am says; `.None` when that is not known.
-    /// A request to the device stays within it (480 octets when it is not known).
-    pub max_apdu: Option<u64>
-}
-
-/// The octets of APDU a request to `device` may have.
-priv fn request_limit(device: Device) -> u64 {
-    let .Some(accepted) = device.max_apdu else { return UNKNOWN_DEVICE_APDU_OCTETS }
-    if accepted > MAX_APDU_OCTETS { return MAX_APDU_OCTETS }
-    if accepted < MIN_APDU_OCTETS { return MIN_APDU_OCTETS }
-    accepted
-}
 
 /// How long and how often a request is tried. The caller chooses; `Options.default()` is a sensible start.
 @derive(Copy, Eq)
@@ -51,30 +30,6 @@ pub struct Options {
 /// One second per attempt, three attempts, two seconds for Tseg, answers of up to 1476 octets.
 pub fn Options.default() -> Options {
     Options { timeout_ns: DEFAULT_TIMEOUT_NS, attempts: DEFAULT_ATTEMPTS, segment_timeout_ns: DEFAULT_SEGMENT_TIMEOUT_NS, max_apdu: MAX_APDU_OCTETS }
-}
-
-/// What went wrong with one property of one object while a list was being read; the list goes on.
-pub struct Problem {
-    pub object: ObjectId
-    pub property: u32
-    pub index: Option<u32>
-    pub error: Error
-}
-
-/// The problem as a line for a person, for example "analog-input 1: object-name: no answer".
-pub fn Problem.show(problem: Problem) -> str {
-    let place = if problem.index is .Some(index) { "${property_name(problem.property)}[$index]" } else { property_name(problem.property) }
-    "${problem.object.show()}: $place: ${problem.error.show()}"
-}
-
-priv fn property_name(property: u32) -> str {
-    match property {
-        PROPERTY_OBJECT_IDENTIFIER => "object-identifier"
-        PROPERTY_OBJECT_LIST => "object-list"
-        PROPERTY_OBJECT_NAME => "object-name"
-        PROPERTY_PRESENT_VALUE => "present-value"
-        other => "property $other"
-    }
 }
 
 /// The requests of one network connection (one `Wire`). It numbers the requests, which tells an
