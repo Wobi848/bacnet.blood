@@ -84,7 +84,7 @@ pub fn read(mut session: Session, object: ObjectId, property: u32, index: Option
     let invoke = session.next_invoke
     session.next_invoke = invoke.wrapping_add(1)
     let device = session.device
-    let request = read_property(device.station.clone(), invoke, object, property, index)
+    let request = read_property(device.station, invoke, object, property, index)
     for _ in 0..ATTEMPTS {
         Wire.send(device.address, request.view_of())?
         let end = Wire.now() + ANSWER_WAIT_NS

@@ -89,13 +89,13 @@ priv fn plant_answers(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
 /// The device at `at` answers a request sent to `to`, as itself or as the station behind it.
 priv fn answer_from(at: std.sys.SocketAddr, to: std.sys.SocketAddr, frame: [u8], source: Option<Station>) -> Vec<Datagram> {
     if to != at { return [] }
-    if is_who_is(frame) { return [Datagram { from: at.clone(), frame: i_am(PLANT_INSTANCE, source) }] }
+    if is_who_is(frame) { return [Datagram { from: at, frame: i_am(PLANT_INSTANCE, source) }] }
     if !is_read_property(frame) { return [] }
     let start = apdu_start(frame)
     let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
     let property = frame[start + 10]
     let index: Option<u64> = if frame.len() > start + 11 { .Some(frame[start + 12].to_u64()) } else { .None }
-    [Datagram { from: at.clone(), frame: answer(invoke_of(frame), object, property, index, source) }]
+    [Datagram { from: at, frame: answer(invoke_of(frame), object, property, index, source) }]
 }
 
 priv fn foreign_invoke(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {

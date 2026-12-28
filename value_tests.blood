@@ -85,17 +85,22 @@ test "an object identifier keeps its type and instance in 32 bits" {
     assert ObjectId.from_bits(0x023f_ffff) == id
     assert id.show() == "device 4194303"
     assert ObjectId { kind: 1000, instance: 1 }.show() == "type-1000 1"
+    assert ObjectId { kind: 27, instance: 1 }.show() == "trend-log-multiple 1"
+    assert ObjectId { kind: 25, instance: 1 }.show() == "event-log 1"
+    assert ObjectId { kind: 59, instance: 1 }.show() == "lift 1"
 }
 
 test "random octets never crash the value reader" (seed: u64, mut random: std.Tape) {
     let bytes: Vec<u8> = []
     for _ in 0..random.pick(40) { bytes.push(random.pick(256).to_u8()) }
     let at: u64 = 0
-    while at < bytes.len() {
+    let always_moves = true
+    while at < bytes.len() && always_moves {
         let before = at
         if (try take_value(bytes.view_of(), mut at)).is_err() { break }
-        assert at > before
+        always_moves = at > before
     }
+    assert always_moves
 }
 
 priv fn shown(bytes: [u8]) -> str {

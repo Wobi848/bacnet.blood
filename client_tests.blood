@@ -155,7 +155,9 @@ test "an entry read ends the run when the device stops answering" {
         let session = Session.open(plant_device())
         let outcome = try { read_entry(mut session, 1)?.name } catch {
             ReadError.NoAnswer => "no answer"
-            _ => "something else"
+            ReadError.NoProperty => "no such property"
+            ReadError.Declined(reason) => reason.clone()
+            std.sys.IoError { .. } => "the network failed"
         }
         assert outcome == "no answer"
     }
@@ -169,7 +171,9 @@ test "an answer without a value is noted, not trusted" {
         assert entry.problems == ["object list entry 1 is empty"]
         let counted = try { "${count_objects(mut session)?}" } catch {
             ReadError.Declined(reason) => reason.clone()
-            _ => "something else"
+            ReadError.NoAnswer => "no answer"
+            ReadError.NoProperty => "no such property"
+            std.sys.IoError { .. } => "the network failed"
         }
         assert counted == "the object list has no length"
     }
