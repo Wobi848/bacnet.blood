@@ -57,7 +57,7 @@ ip link add veth_host type veth peer name veth_router1
 ip link set veth_router1 netns "$router"
 ip addr add "$host_ip/24" dev veth_host
 # more own addresses, so that checks that run at the same time do not share a port
-for last in 3 4 5 6 7 8; do ip addr add "10.30.1.$last/24" dev veth_host; done
+for last in 3 4 5 6 7 8 9 10 11; do ip addr add "10.30.1.$last/24" dev veth_host; done
 ip link set veth_host up
 ip route add 10.30.2.0/24 via 10.30.1.1
 nsenter -t "$router" -n sh -c "
@@ -76,7 +76,7 @@ nsenter -t "$far" -n sh -c "
     ip route add default via 10.30.2.1"
 nsenter -t "$far_device" -n sh -c "
     ip link set lo up
-    ip addr add $device_ip/24 dev veth_device; ip addr add 10.30.2.9/24 dev veth_device; ip link set veth_device up
+    ip addr add $device_ip/24 dev veth_device; ip addr add 10.30.2.9/24 dev veth_device; ip addr add 10.30.2.8/24 dev veth_device; ip link set veth_device up
     ip route add default via 10.30.2.1"
 
 # Both servers are BBMDs as well as devices; only the first is asked to be one.
@@ -176,6 +176,25 @@ check_frames_on_the_wire() {
     wait "$receiver" || true
     [ "$(od -An -tx1 "$captured" | tr -d ' \n')" = "810a0011012003e80003100809071a012c" ] || fail "the search of network 1000 with a range arrived as '$(od -An -tx1 "$captured" | tr -d ' \n')'"
     echo "ok: a search of one remote network, with hops and a range, arrives as the standard encodes it"
+    # Who-Is-Router-To-Network for network 42 (clause 6.4.1: network layer message 0x80, type 0), and a
+    # Who-Has for an object name with the range and the network (clause 16.9, tag 3 holds the character set octet and the name)
+    rm -f "$captured"
+    nsenter -t "$far_device" -n timeout 6 socat -u UDP-RECV:47900,bind=10.30.2.9 "CREATE:$captured" 2>/dev/null &
+    receiver=$!
+    sleep 0.5
+    timeout 30 "$reader" routers --target 10.30.2.9 --unicast --network 42 --bind 10.30.1.5 --port 47900 --wait 1 >/dev/null 2>"$work/network.err" \
+        || fail "routers --network 42 failed: $(cat "$work/network.err")"
+    wait "$receiver" || true
+    [ "$(od -An -tx1 "$captured" | tr -d ' \n')" = "810a0009018000002a" ] || fail "the question for routers to network 42 arrived as '$(od -An -tx1 "$captured" | tr -d ' \n')'"
+    rm -f "$captured"
+    nsenter -t "$far_device" -n timeout 6 socat -u UDP-RECV:47900,bind=10.30.2.9 "CREATE:$captured" 2>/dev/null &
+    receiver=$!
+    sleep 0.5
+    timeout 30 "$reader" find AHU --target 10.30.2.9 --unicast --network 42 --from 7 --to 300 --bind 10.30.1.5 --port 47900 --wait 1 >/dev/null 2>"$work/network.err" \
+        || fail "find AHU in network 42 failed: $(cat "$work/network.err")"
+    wait "$receiver" || true
+    [ "$(od -An -tx1 "$captured" | tr -d ' \n')" = "810a00160120002a00ff100709071a012c3c00414855" ] || fail "the question for the name AHU arrived as '$(od -An -tx1 "$captured" | tr -d ' \n')'"
+    echo "ok: the question for routers to one network and the question for an object by name arrive as the standard encodes them"
 }
 
 # The reader deletes its entry at the BBMD right after the search, so that neither the naming of the
@@ -214,6 +233,49 @@ SCRIPT
     functions=$(tr '\n' ' ' <"$work/refusing.log")
     [ "$functions" = "05 09 08 " ] || fail "the BBMD got the functions '$functions', not registration, search, deletion (05 09 08): $(cat "$work/refused-search.err")"
     echo "ok: the entry at the BBMD is deleted when the search fails (the BBMD saw the registration, the search and the deletion in that order)"
+}
+
+# A router of our own in the far subnet, made of socat and a shell script; every question comes from an own address of its own, as
+# socat gives all datagrams of one sender to one child (the installed bacnet-stack has no
+# router program built, so there is no independent one): it answers a Who-Is-Router-To-Network for every
+# network or for network 42 with an I-Am-Router-To-Network naming 42 and 1000, and for any other network
+# with a Reject-Message-To-Network (reason 1). This checks what the reader asks, hears and shows from end
+# to end, not whether the standard is read right: the unit tests have the bytes of the standard.
+check_routers() {
+    local found code=0
+    cat >"$work/fake_router.sh" <<'SCRIPT'
+#!/bin/sh
+frame=$(dd bs=64 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
+iam='\201\012\000\013\001\200\001\000\052\003\350'
+case "$frame" in
+    810a00070180??) printf "$iam" ;;
+    810a0009018000002a) printf "$iam" ;;
+    810a00090180000???*)
+        high=$(printf '%s' "$frame" | cut -c15-16)
+        low=$(printf '%s' "$frame" | cut -c17-18)
+        # one printf, so that the reply is one datagram
+        printf "\\201\\012\\000\\012\\001\\200\\003\\001\\$(printf '%03o' "0x$high")\\$(printf '%03o' "0x$low")" ;;
+esac
+SCRIPT
+    chmod +x "$work/fake_router.sh"
+    nsenter -t "$far_device" -n timeout 25 socat -T5 "UDP-RECVFROM:47814,bind=10.30.2.8,fork" "SYSTEM:$work/fake_router.sh" 2>"$work/fake_router.err" &
+    sleep 0.5
+    found=$(timeout 30 "$reader" routers --target 10.30.2.8 --unicast --bind 10.30.1.9 --broadcast 10.30.1.255 --port 47814 --wait 1 2>"$work/routers.err") \
+        || fail "routers failed: $(cat "$work/routers.err")"
+    [ "$found" = "$(printf '10.30.2.8\t42,1000')" ] || fail "routers shows '$found' ($(cat "$work/routers.err"))"
+    grep -q "^1 router" "$work/routers.err" || fail "routers did not count 1 router: $(cat "$work/routers.err")"
+    found=$(timeout 30 "$reader" routers --target 10.30.2.8 --unicast --bind 10.30.1.10 --broadcast 10.30.1.255 --port 47814 --wait 1 --network 42 2>"$work/routers.err") \
+        || fail "routers --network 42 failed: $(cat "$work/routers.err")"
+    [ "$found" = "$(printf '10.30.2.8\t42,1000')" ] || fail "routers --network 42 shows '$found'"
+    found=$(timeout 30 "$reader" routers --target 10.30.2.8 --unicast --bind 10.30.1.11 --broadcast 10.30.1.255 --port 47814 --wait 1 --network 7 2>"$work/routers.err") \
+        || fail "routers --network 7 failed: $(cat "$work/routers.err")"
+    [ -z "$found" ] || fail "routers --network 7 lists '$found'"
+    grep -q "rejected a message to network 7: the router is not directly connected" "$work/routers.err" || fail "the rejection is not said in plain words: $(cat "$work/routers.err")"
+    grep -q "^0 router" "$work/routers.err" || fail "routers --network 7 did not count 0 routers: $(cat "$work/routers.err")"
+    timeout 30 "$reader" routers --bind 10.30.1.9 --broadcast 10.30.1.255 --port 47814 --wait 1 --network 0 >/dev/null 2>"$work/routers.err" || code=$?
+    [ "$code" = 1 ] || fail "routers --network 0 ended with exit code $code, not 1"
+    grep -q "out of range" "$work/routers.err" || fail "routers --network 0 does not say that something is out of range: $(cat "$work/routers.err")"
+    echo "ok: routers lists a router with its networks, says a rejection in plain words, and refuses a network that cannot be asked for"
 }
 
 # Out of range values are refused before anything is sent.
@@ -261,6 +323,7 @@ group_names=()
 group search search_checks
 group other other_checks
 group entry entry_checks
+group routers check_routers
 failed=""
 for index in "${!group_pids[@]}"; do
     wait "${group_pids[$index]}" || failed="$failed ${group_names[$index]}"

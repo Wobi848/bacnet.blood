@@ -113,6 +113,13 @@ test "a rejection is a result of its own, not a router" {
     }
 }
 
+test "a search for one network keeps the rejections of that network only" {
+    provide { Wire.Heard([heard_from(2, rejection_frame(1, 7)), heard_from(3, rejection_frame(1, 8))]) } {
+        let found = search_routers(address(255), .Broadcast, .Some(7), WAIT_NS)?
+        assert found.rejections.len() == 1 && found.rejections[0].network == 7
+    }
+}
+
 test "a search for routers with a network that cannot be used sends nothing" {
     let log = sent_nothing()
     provide { Wire.Heard([]), Wire.Recorded(log) } {
@@ -157,4 +164,5 @@ test "random octets in a network message never crash the parser" (seed: u64, mut
     frame.items.set(2, (length >> 8).to_u8())
     frame.items.set(3, (length & 0xff).to_u8())
     let _ = try parse(frame.view_of())
+    assert frame.len() >= 7
 }

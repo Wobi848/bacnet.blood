@@ -25,6 +25,7 @@ pub struct Router {
 }
 
 /// A router that could not pass a message on (Reject-Message-To-Network).
+@derive(Copy)
 pub struct Rejection {
     pub address: std.sys.SocketAddr
     /// The network the message was for.

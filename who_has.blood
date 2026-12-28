@@ -75,7 +75,7 @@ priv fn push_name(mut npdu: std.bytes.Bytes, name: str) fails { Error } {
 /// 4,096 are kept. It fails with `Error.OutOfRange` or `Error.TooLarge` for a name that cannot be
 /// sent (see `who_has_for`), and then sends nothing.
 pub fn find_object(target: std.sys.SocketAddr, delivery: Delivery, query: Query, wanted: Sought, wait_ns: u64) -> Vec<Holder> needs { Wire } fails { std.sys.IoError, Error } {
-    let request = who_has_for(delivery, query, wanted.clone())?
+    let request = who_has_for(delivery, query, wanted)?
     Wire.send(target, request.view_of())?
     let holders: Vec<Holder> = []
     for heard in collect_heard(wait_ns)? {

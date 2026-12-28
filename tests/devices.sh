@@ -186,6 +186,24 @@ check_scan() {
     echo "ok: scan finds device $id ($name) at $inner_ip, as bacnetio does"
 }
 
+# Who-Has: the device that has an object is found by its name and by its identifier, and a name that no device
+# has finds nothing. The device answers as the independent implementation does.
+check_find() {
+    local id=$1 port=$2 name=$3 found expected
+    expected=$(printf '%s\t%s\t\tdevice %s\t%s' "$id" "$inner_ip" "$id" "$name")
+    found=$(timeout 30 "$reader" find "$name" --target "$inner_ip" --unicast --broadcast "$inner_broadcast" --bind "$outer_ip" --port "$port" --wait 1 2>"$work/find-$id.err") \
+        || fail "find by name failed for device $id: $(cat "$work/find-$id.err")"
+    [ "$found" = "$expected" ] || fail "find '$name' shows '$found', not '$expected' ($(cat "$work/find-$id.err"))"
+    found=$(timeout 30 "$reader" find "device,$id" --target "$inner_ip" --unicast --broadcast "$inner_broadcast" --bind "$outer_ip" --port "$port" --wait 1 2>"$work/find-$id.err") \
+        || fail "find by identifier failed for device $id: $(cat "$work/find-$id.err")"
+    [ "$found" = "$expected" ] || fail "find device,$id shows '$found', not '$expected' ($(cat "$work/find-$id.err"))"
+    found=$(timeout 30 "$reader" find "no such object" --target "$inner_ip" --unicast --broadcast "$inner_broadcast" --bind "$outer_ip" --port "$port" --wait 1 2>"$work/find-$id.err") \
+        || fail "find of a missing object failed for device $id: $(cat "$work/find-$id.err")"
+    [ -z "$found" ] || fail "find of a name that no device has shows '$found'"
+    grep -q "^0 device" "$work/find-$id.err" || fail "find of a missing object did not count 0 devices: $(cat "$work/find-$id.err")"
+    echo "ok: find asks device $id ($name) for its name and its identifier and gets it, and nothing for an object it lacks"
+}
+
 check_broadcast_scan() {
     local found
     found=$(timeout 30 "$reader" scan --bind "$outer_ip" --wait 2 2>"$work/broadcast.err") \
@@ -382,6 +400,7 @@ group() {
 plant_checks() {
     check_device 1001 47808 AHU-01
     check_scan 1001 47808 AHU-01
+    check_find 1001 47808 AHU-01
     check_broadcast_scan
     check_broadcast_answer
     check_warning_without_broadcast
@@ -396,12 +415,14 @@ plant_checks() {
 controller_checks() {
     check_device 21 47809 'DDC_#21'
     check_scan 21 47809 'DDC_#21'
+    check_find 21 47809 'DDC_#21'
     check_read_modes 21 47809
 }
 
 stack_checks() {
     check_device 3001 47811 Stack-3001
     check_scan 3001 47811 Stack-3001
+    check_find 3001 47811 Stack-3001
     check_read_modes 3001 47811
 }
 
