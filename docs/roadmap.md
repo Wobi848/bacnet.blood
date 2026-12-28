@@ -1,12 +1,13 @@
 # blood-bacnet: concept and roadmap
 
-Status: proposal, 28 December 2026. Nothing here is fixed until the maintainer agrees.
+Status: agreed on 28 December 2026 as the way to start; the open questions below are still open.
 
 ## Goal
 
 A BACnet client library written entirely in [Blood](https://github.com/anomalyco/blood). Project
 `blood-bacnet`, package and namespace `bacnet`, MIT licence. A command line reader comes with it as
-an example. A tool with a window may follow later and would only use the public interface.
+an example. In the long run a complete BACnet browser in Blood is to be built on it, using only the
+public interface; that is not planned yet and depends on the decision after milestone 3.
 
 Not goals for now: being a BACnet device (server objects), a port of another library, use on real
 plants while Blood is pre-alpha.
