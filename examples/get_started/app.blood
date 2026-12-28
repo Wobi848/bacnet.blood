@@ -1,0 +1,13 @@
+namespace app
+
+pub fn main() needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let own = std.sys.Ipv4Addr.from_octets([192, 168, 1, 20])
+    provide { bacnet.Wire.Udp(own, 47808, .Limited) } {
+        let client = bacnet.Client.new()
+        let everyone = std.sys.SocketAddr.v4(bacnet.LIMITED_BROADCAST, 47808)
+        let devices = bacnet.search(everyone, .Broadcast, 3_000_000_000)?
+        for listed in client.name_devices(devices)? {
+            std.sys.Stdio.write_out("${listed.device.id.instance()}  ${listed.name ?? "-"}  ${listed.device.address.ip().text()}\n")?
+        }
+    }
+}

@@ -29,7 +29,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `router.blood` | `search_routers` |
 | | `who_has.blood` | Who-Has and I-Have: `find_object` |
 
-`examples/reader` is the command line. Tests sit beside the file they test as `*_tests.blood`; the in-memory
+`examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/`, the tests of the client's faults in `client/`.
 `readme_tests.blood` holds the code of the README and of the other pages, `mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.

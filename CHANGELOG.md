@@ -5,7 +5,7 @@ library does are in the [README](README.md) and `docs/`.
 
 ## Unreleased
 
-Nothing yet.
+- Docs: the README is rewritten to show in a minute what the library does (a banner, real output, a first program, a table of BACnet terms, the limits); what left it is in `docs/` (new page `docs/install.md`). Code blocks are marked `rust` for GitHub's colours, and the new workspace member `examples/get_started` is the program of the README.
 
 ## 0.3.0 - not published
 

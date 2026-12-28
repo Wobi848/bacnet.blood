@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" width="960" height="300" role="img" aria-labelledby="t">
+  <title id="t">bacnet.blood: one question goes out on the network line, and an air handler, a boiler and a room controller answer</title>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="40" y="70" font-size="62" font-weight="700" fill="#24292f">bacnet<tspan fill="#0f766e">.blood</tspan></text>
+    <text x="42" y="104" font-size="26" fill="#57606a">who is on the network, and what do they say?</text>
+    <g fill="none" stroke="#24292f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M40 250H920" stroke="#8c959f"/>
+      <rect x="40" y="208" width="64" height="42" rx="6"/>
+      <rect x="348" y="190" width="104" height="60" rx="6"/>
+      <circle cx="376" cy="220" r="16"/>
+      <path d="M376 206V234M362 220H390M416 205H440M416 220H440M416 235H440"/>
+      <rect x="592" y="186" width="56" height="64" rx="14"/>
+      <path d="M606 186V176M634 186V176"/>
+      <circle cx="620" cy="214" r="9"/>
+      <rect x="778" y="198" width="44" height="52" rx="6"/>
+      <rect x="786" y="206" width="28" height="16"/>
+      <path d="M792 238H794M806 238H808"/>
+    </g>
+    <text x="72" y="236" font-size="22" fill="#24292f" text-anchor="middle">app</text>
+    <g fill="#0f766e">
+      <text x="120" y="204" font-size="26" font-weight="700">Who-Is?</text>
+      <path d="M128 232l14 8-14 8zM164 232l14 8-14 8zM200 232l14 8-14 8zM236 232l14 8-14 8z"/>
+    </g>
+    <g fill="none" stroke="#0f766e" stroke-width="3" stroke-linejoin="round">
+      <path d="M368 118h64a6 6 0 0 1 6 6v20a6 6 0 0 1-6 6h-22l-10 10v-10h-32a6 6 0 0 1-6-6v-20a6 6 0 0 1 6-6z" transform="translate(0 6)"/>
+      <path d="M588 118h64a6 6 0 0 1 6 6v20a6 6 0 0 1-6 6h-22l-10 10v-10h-32a6 6 0 0 1-6-6v-20a6 6 0 0 1 6-6z" transform="translate(0 6)"/>
+      <path d="M768 118h64a6 6 0 0 1 6 6v20a6 6 0 0 1-6 6h-22l-10 10v-10h-32a6 6 0 0 1-6-6v-20a6 6 0 0 1 6-6z" transform="translate(0 6)"/>
+    </g>
+    <g fill="#0f766e" font-size="20" font-weight="700" text-anchor="middle">
+      <text x="400" y="146">I-Am</text>
+      <text x="620" y="146">I-Am</text>
+      <text x="800" y="146">I-Am</text>
+    </g>
+    <g fill="#57606a" font-size="22" text-anchor="middle">
+      <text x="400" y="282">air handler</text>
+      <text x="620" y="282">boiler</text>
+      <text x="800" y="282">room controller</text>
+    </g>
+  </g>
+</svg>

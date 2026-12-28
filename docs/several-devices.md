@@ -21,7 +21,7 @@ is silent when asked for its name took three attempts of a second each, twenty t
   they are told by the kind of the error (invalid, denied, not permitted, network or host unreachable, address not
   available). Any other error of the socket still fails the call.
 
-```blood
+```rust
 fn name_many_devices(mut client: bacnet.Client, devices: Vec<bacnet.Device>) -> Vec<bacnet.Named> needs { bacnet.Wire } fails { std.sys.IoError } {
     client.devices_at_once = 4
     client.name_devices(devices)?

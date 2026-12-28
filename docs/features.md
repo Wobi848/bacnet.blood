@@ -1,6 +1,6 @@
 # What the library can do
 
-Part of the [README](../README.md); what it cannot do is there.
+Part of the [README](../README.md); the short list of limits is there, the full one is at the end of this page.
 
 - Search for devices (Who-Is, I-Am), on this network, behind routers, and forwarded by a BBMD; only a range of
   device instances, or one remote network; and from another subnet as a foreign device registered with a BBMD
@@ -25,3 +25,33 @@ Part of the [README](../README.md); what it cannot do is there.
 - Encode and decode messages with no socket at all (`who_is`, `read_property`, `parse`), and run the
   client over any network you provide, such as one in memory.
 - Report failures as values you can match on (`Error`), never as texts.
+
+## What it cannot do
+
+Shown as such (never guessed), or ignored:
+
+- **Anything that writes.** There is no WriteProperty and no message that changes a device.
+- **Sending segments.** Requests are never segmented; an answer in segments is put together.
+- **Character sets** other than UTF-8, ISO 8859-1, UCS-2 and UCS-4 (IBM/Microsoft DBCS, JIS X 0208)
+  are `Value.Unsupported`, and so is an application tag number this library does not know.
+- **Naming the properties of a structure**: a value with context tags is a `Tagged` or `Constructed`
+  value that says its tag number, not what the standard calls the field.
+- **COV, alarms, trend logs, schedules.**
+- **Being a BBMD, and writing a BBMD's tables.** A BBMD's Broadcast Distribution Table is only read, never
+  written; there is no Write-Broadcast-Distribution-Table. Distribute-Broadcast-To-Network is sent for a search
+  only. A Forwarded-NPDU is understood (the device's address is the original source, not the BBMD), from any
+  sender, as before.
+- **A search of a remote network does not pick a router for you.** It sends a Who-Is for the network to the
+  address you give (a router, or a broadcast address a router hears); `search_routers` tells you which routers there
+  are. All of it was checked as bytes, in memory, as the frame that arrives, and against a router made of `socat` and a
+  shell script in `tests/subnets.sh`; the installed bacnet-stack 1.8.0 has no router program built (only its server),
+  so **no independent BACnet router has answered this library yet.**
+- **Anything that changes a router or a BBMD.** No Initialize-Routing-Table, Establish-Connection-To-Network or
+  Disconnect-Connection-To-Network; a router's own questions to us are not answered. BACnet/SC and MS/TP are not
+  supported either.
+- A device that can send its object list neither whole nor by index is not handled.
+- ALL, REQUIRED and OPTIONAL (the special property identifiers of ReadPropertyMultiple) are asked for as
+  they are and their long answers are put together from segments, but they are never read one by one (the
+  standard allows only ReadPropertyMultiple for them): a device that cannot answer them gives a failed
+  `Outcome` for them, and an answer of more than `MAX_ANSWER_OCTETS` is `TooLarge`.
+- IPv6.

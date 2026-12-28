@@ -26,7 +26,8 @@ in-memory network, and the code blocks of the README and of the other pages in t
 The network is the service `Wire` (send, receive, clock). Write a layer that answers from memory and
 `provide` it in a test; the tests of this repository do that (`memory/wire_tests.blood`, with devices in
 `simulated/device_tests.blood`), including lost, late, repeated and foreign answers. Time can be virtual too,
-since `Wire.now()` is part of the service. Encoding and decoding need no `Wire` at all.
+since `Wire.now()` is part of the service. Encoding and decoding need no `Wire` at all. `who_is(.Broadcast)` and `read_property(...)` give the bytes, `parse(frame)` reads what came back. The rest of the raw
+frames (ReadPropertyMultiple, the BBMD functions, the network layer) is private on purpose: the client builds them for you.
 
 ## Against real implementations
 
