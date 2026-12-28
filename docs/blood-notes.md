@@ -2,7 +2,7 @@
 
 Part of the [README](../README.md).
 
-Facts from building this with Blood 0.0.25 (it moved to 0.0.26 without a change of code; not measured again) on Linux x86-64, about 9,200 lines including tests and the example (the library and the example are about 3,800 of them). Measured again with the 0.3.0 code on 28 December 2026; the first two figures changed because the code grew, not because Blood did.
+Facts from building this with Blood 0.0.25 (it moved to 0.0.26 without a change of code; not measured again) on Linux x86-64, about 9,200 lines including tests and the example (the library and the example are about 3,800 of them). Measured again on 28 December 2026 with the code of 0.1.0.
 
 - **Compile time**: building the example takes about 2.7 s (the standard library comes precompiled);
   `blood check` and `blood lint` are instant on a warm store; the 304 tests run in about 1.2 s.

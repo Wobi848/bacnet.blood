@@ -4,43 +4,46 @@ A checklist for the maintainer for the day the repository goes public. Nothing h
 every command is for you to read first and then run. Publishing is public and cannot be undone: a pushed
 commit may be copied at once, even if the repository is deleted later.
 
-Replace `VERSION` by the version to publish (for example `v0.3.0`) and use the account and name
+Replace `VERSION` by the version to publish (`v0.1.0` for the first release) and use the account and name
 `Wobi848/bacnet.blood`.
 
 ## 1. Before
 
 Work on a clean checkout of `main`.
 
-- [ ] **History has no private data.** Look at what the history holds, not only at the files:
+- [x] **History has no private data.** Done: the history was rewritten to GitHub's no-reply address, and every
+  commit of `main` has it as author and committer. Run the three commands once more on the final `main`
+  (nothing found is the right result; any new commit after the rewrite must use the same address):
 
   ```sh
   git log --format='%an <%ae>%n%cn <%ce>' main | sort -u     # names and mail addresses of authors and committers
   git log -p main | grep -nE '/home/|/Users/|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[a-z]{2,}'
-  git log -p main | grep -nE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' | grep -v -E '192\.168\.10\.|127\.0\.0\.|0\.0\.0\.0|255\.255\.255\.255'
+  git log -p main | grep -nE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' | grep -v -E '192\.168\.|10\.(30|77|88|99)\.|127\.0\.0\.|0\.0\.0\.0|255\.255\.255\.255'
   ```
 
-  The author mail address is public once pushed. If it is a private one, use GitHub's no-reply address
-  (*Settings → Emails*) and rewrite the history **before** the first push, in a copy of the repository
-  (`git filter-repo --mailmap`), then check again. Every home path, real address and site name found by the
-  other two commands must go too, also from old commits.
+  The second command finds only the no-reply address and the lines of this page; the `10.x` addresses that the
+  third command lets pass are the test networks in `tests/`.
 - [ ] **Files in the tree.** `git ls-files` lists only what should be public. Search every file for local
   paths (`git grep -n -E '/home/|~/'`) and decide for each hit: a cache folder named in docs/testing.md for the
   simulators is a setting the reader can change; a path of your own machine is not. Notes meant only for
   yourself or for tools do not belong in the public tree.
 - [ ] **No captures, addresses or names of a real site** in `tests/`, in test data or in the docs.
 - [ ] **Install lines in the README.** They name `Wobi848/bacnet.blood` and the version of `package.blood`
-  already. Take out the one line that says the repository is not published yet (it ends with an HTML comment
-  that says so), and fix the sentences that say only a local clone was tried. After the push, try the line in an
+  already. Take out the one line of the README that says the repository is not published yet: the quote
+  that begins "Not published yet" and ends with the HTML comment `remove this line at the release`. Fix the
+  sentences that say only a local clone was tried (`docs/install.md`). After the push, try the line in an
   empty folder (step 3).
 - [ ] **Licence and versions.** `LICENSE` is the MIT text with the right year and name; `package.blood` and
-  `examples/reader/package.blood` have the version to publish; `CHANGELOG.md` has a section for it (move the
-  lines from *Unreleased*).
+  `examples/reader/package.blood` have the version to publish; `CHANGELOG.md` has the section `0.1.0` (and
+  *Unreleased* says "Nothing yet."). `tests/structure.sh` checks that the other versions (the install lines of the README and
+  of `docs/install.md`, the examples, the newest numbered section of the changelog) are the one of `package.blood`, and
+  that `BLOOD_VERSION` of the CI file is the `toolchain` of `workspace.blood`.
 - [ ] **CI.** `.github/workflows/ci.yml` could not be run on GitHub before. Read it again; the Blood version
   and checksum are in its `env` block and must match `toolchain` in `workspace.blood`. After the push, the
   first run must be green (step 3).
 - [ ] **Local checks pass:** `blood check && blood lint && blood test && tests/simulators.sh`.
-- [ ] **Compatibility.** Compare the public names with the last release (or say this is the first). Nothing
-  public was renamed or removed without a deprecation.
+- [x] **Compatibility.** This is the first release, so there is nothing to compare with. From the next release on,
+  nothing public may be renamed or removed without a deprecation.
 
 ## 2. Create the repository and push
 
