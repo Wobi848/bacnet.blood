@@ -1,0 +1,164 @@
+/// The `write` and `release` commands: one property of one object of one device, written only with `--yes`.
+/// Without it they read, say what they would write and send nothing.
+namespace bacnet_reader
+
+/// The property a write goes to when `--property` is not given: the present value.
+priv const PRESENT_VALUE_WORD: str = "present-value"
+/// The most that a priority is (1 is the highest).
+priv const LOWEST_PRIORITY: u8 = 16
+
+/// What a command is to write.
+priv struct Plan {
+    object: bacnet.ObjectId
+    property: u32
+    priority: Option<u8>
+    /// The value as the user typed it; `.None` for a release, which writes Null.
+    typed: Option<str>
+}
+
+/// The property of `--property`: a number, or the word `present-value`, which is also the default.
+priv fn property_of(text: Option<str>) -> Option<u32> {
+    let word = text ?? PRESENT_VALUE_WORD
+    if word == PRESENT_VALUE_WORD { return .Some(bacnet.PROPERTY_PRESENT_VALUE) }
+    let number: Option<u64> = try std.text.parse_u64(word)
+    if number is .Some(n) && n <= std.u32.MAX.to_u64() { .Some(n.to_u32()) } else { .None }
+}
+
+priv fn property_text(property: u32) -> str {
+    if property == bacnet.PROPERTY_PRESENT_VALUE { PRESENT_VALUE_WORD } else { "property $property" }
+}
+
+/// What a value is called in a refusal.
+priv fn kind_of(value: bacnet.Value) -> str {
+    match value {
+        .Null => "null"
+        .Boolean(_) => "a boolean"
+        .Unsigned(_) => "an unsigned number"
+        .Signed(_) => "a signed number"
+        .Real(_) => "a real number"
+        .Double(_) => "a double"
+        .Text(_) => "a text"
+        .Enumerated(_) => "an enumeration"
+        .Object(_) => "an object identifier"
+        .OctetString(_) => "an octet string"
+        .BitString { .. } => "a bit string"
+        .Date { .. } => "a date"
+        .Time { .. } => "a time"
+        .Tagged { .. } => "a value with a context tag"
+        .Constructed { .. } => "a constructed value"
+        .Unsupported(_) => "a value this program does not read"
+    }
+}
+
+/// `text` as a value of the type of `current`, or `.None` when it does not fit that type or the type is one that
+/// this command does not write (the library writes more; the command takes only what can be typed in one word).
+priv fn value_like(current: bacnet.Value, text: str) -> Option<bacnet.Value> {
+    match current {
+        .Real(_) => {
+            let number: Option<f32> = try std.num.parse_f32(text)
+            if number is .Some(x) && x.is_finite() { .Some(.Real(x)) } else { .None }
+        }
+        .Double(_) => {
+            let number: Option<f64> = try std.num.parse_f64(text)
+            if number is .Some(x) && x.is_finite() { .Some(.Double(x)) } else { .None }
+        }
+        .Unsigned(_) => {
+            let number: Option<u64> = try std.text.parse_u64(text)
+            if number is .Some(x) { .Some(.Unsigned(x)) } else { .None }
+        }
+        .Enumerated(_) => {
+            let number: Option<u64> = try std.text.parse_u64(text)
+            if number is .Some(x) { .Some(.Enumerated(x)) } else { .None }
+        }
+        .Signed(_) => {
+            let number: Option<i64> = try std.text.parse_i64(text)
+            if number is .Some(x) { .Some(.Signed(x)) } else { .None }
+        }
+        .Boolean(_) => if text == "true" { .Some(.Boolean(true)) } else if text == "false" { .Some(.Boolean(false)) } else { .None }
+        .Text(_) => .Some(.Text(text.clone()))
+        _ => .None
+    }
+}
+
+/// The value the plan writes, given what the property holds now: Null for a release, else the typed text in the
+/// type of what is there.
+priv fn value_of(plan: Plan, current: bacnet.Value) -> Option<bacnet.Value> {
+    if plan.typed is .Some(text) { return value_like(current, text) }
+    .Some(.Null)
+}
+
+/// What the property holds, as one value: a property that holds none or several is not one to write by a word.
+priv fn current_value(mut client: bacnet.Client, device: bacnet.Device, plan: Plan) -> Option<bacnet.Value> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let values = client.read(device, plan.object, plan.property, .None)?
+    if values.len() == 1 { .Some(values[0].clone()) } else { .None }
+}
+
+/// A plan from the words of the command line, or the reason it cannot be one.
+priv fn plan_of(object: str, property: Option<str>, priority: Option<u8>, typed: Option<str>) -> Plan fails { Refusal } {
+    let .Some(id) = bacnet.ObjectId.parse(object) else { fail Refusal { reason: "the object is TYPE,INSTANCE, for example analog-value,5 or 2,5" } }
+    if id == bacnet.ANY_DEVICE { fail Refusal { reason: "the wildcard device cannot be written to; name the object" } }
+    let .Some(number) = property_of(property) else { fail Refusal { reason: "--property is a number, or present-value" } }
+    if priority is .Some(level) && (level < 1 || level > LOWEST_PRIORITY) { fail Refusal { reason: "--priority is 1 to 16" } }
+    Plan { object: id, property: number, priority, typed: typed.clone() }
+}
+
+/// A command line that cannot be carried out, in words.
+priv struct Refusal {
+    reason: str
+}
+
+/// The `write` command; returns the exit code: 1 when the device did not answer and the write is not known to have failed.
+priv fn write_property(address: str, object: str, value: str, property: Option<str>, priority: Option<u8>, yes: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    try {
+        carry_out(plan_of(object, property, priority, .Some(value.clone()))?, address, yes, bind, port)?
+    } catch {
+        Refusal { reason } => complain(reason)
+        _ => ?
+    }
+}
+
+/// The `release` command: the priority has to be named.
+priv fn release_property(address: str, object: str, priority: Option<u8>, yes: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    if priority is .None { return complain("a release takes the priority to release, --priority 1 to 16; it is never guessed") }
+    try {
+        carry_out(plan_of(object, .None, priority, .None)?, address, yes, bind, port)?
+    } catch {
+        Refusal { reason } => complain(reason)
+        _ => ?
+    }
+}
+
+/// Reads the property, says what would be written, and writes it when `yes`; then reads it again.
+priv fn carry_out(plan: Plan, address: str, yes: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let .Some(before) = current_value(mut client, device, plan)? else { fail Refusal { reason: "the property holds no single value now; this command writes only a property that holds one" } }
+        let .Some(value) = value_of(plan, before) else { fail Refusal { reason: "the value does not fit: the property holds ${kind_of(before)} now (${before.show()}), and only a real, a double, an unsigned, a signed, an enumerated, a boolean (true or false) or a text is written by this command" } }
+        let priority = if plan.priority is .Some(level) { "priority $level" } else { "no priority" }
+        write_row(["will write", plan.object.show(), property_text(plan.property), value.show(), priority])?
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to write it")
+            return 0
+        }
+        write_row(["before", before.show()])?
+        let outcome = client.write(device, plan.object, plan.property, .None, [value], plan.priority)?
+        if outcome is .Unconfirmed { std.sys.Stdio.eprintln("bacnet_reader: the device did not answer: the write may or may not have been done; the value read back below says which") }
+        if outcome is .Accepted { write_row(["accepted"])? }
+        write_row(["after", read_back(mut client, device, plan)])?
+        if outcome is .Unconfirmed { 1 } else { 0 }
+    }
+}
+
+/// The value as it stands after the write, or why it could not be read.
+priv fn read_back(mut client: bacnet.Client, device: bacnet.Device, plan: Plan) -> str needs { bacnet.Wire } {
+    try {
+        bacnet.Value.show_list(client.read(device, plan.object, plan.property, .None)?)
+    } catch {
+        bacnet.Error.NoAnswer => "(no answer)"
+        std.sys.IoError { .. } => "(network error)"
+        error => "(cannot be read: ${error.show()})"
+    }
+}
