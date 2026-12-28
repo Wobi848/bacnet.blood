@@ -126,7 +126,8 @@ priv fn shown(bytes: [u8]) -> str {
 test "an object id refuses a type or an instance that does not fit in its bits" {
     assert ObjectId.new(8, 1001)? == object_of(8, 1001)
     assert ObjectId.new(MAX_OBJECT_TYPE, MAX_OBJECT_INSTANCE)?.kind() == MAX_OBJECT_TYPE
-    assert (try ObjectId.new(MAX_OBJECT_TYPE + 1, 1)) is .Err(_)
-    assert (try ObjectId.new(8, MAX_OBJECT_INSTANCE + 1)) is .Err(_)
+    assert (try ObjectId.new(MAX_OBJECT_TYPE + 1, 1)) is .Err(ObjectIdError.TypeTooLarge { kind: 0x400 })
+    assert (try ObjectId.new(8, MAX_OBJECT_INSTANCE + 1)) is .Err(ObjectIdError.InstanceTooLarge { instance: 0x40_0000 })
     assert (try ObjectId.new(8, 0x40_0001)) is .Err(_)
+    assert ObjectIdError.TypeTooLarge { kind: 1024 }.show() == "the object type 1024 is above 1023"
 }

@@ -14,12 +14,29 @@ pub const MAX_OBJECT_TYPE: u32 = 0x3ff
 /// The largest object instance number (22 bits); `ANY_DEVICE` is that instance of a device.
 pub const MAX_OBJECT_INSTANCE: u32 = 0x3f_ffff
 
-/// The object of this type (for example 8 for a device, `DEVICE_TYPE`) and instance. It fails when
-/// the type is above `MAX_OBJECT_TYPE` or the instance above `MAX_OBJECT_INSTANCE`.
-pub fn ObjectId.new(kind: u32, instance: u32) -> ObjectId fails { BadMessage } {
-    if kind > MAX_OBJECT_TYPE { fail BadMessage { why: "the object type $kind is above $MAX_OBJECT_TYPE" } }
-    if instance > MAX_OBJECT_INSTANCE { fail BadMessage { why: "the object instance $instance is above $MAX_OBJECT_INSTANCE" } }
+/// Why `ObjectId.new` refused its numbers.
+@derive(Copy, Eq)
+pub enum ObjectIdError {
+    /// The type number is above `MAX_OBJECT_TYPE`.
+    TypeTooLarge { kind: u32 }
+    /// The instance number is above `MAX_OBJECT_INSTANCE`.
+    InstanceTooLarge { instance: u32 }
+}
+
+/// The object of this type (for example 8 for a device, `DEVICE_TYPE`) and instance. It fails with
+/// `ObjectIdError` when the type is above `MAX_OBJECT_TYPE` or the instance above `MAX_OBJECT_INSTANCE`.
+pub fn ObjectId.new(kind: u32, instance: u32) -> ObjectId fails { ObjectIdError } {
+    if kind > MAX_OBJECT_TYPE { fail ObjectIdError.TypeTooLarge { kind } }
+    if instance > MAX_OBJECT_INSTANCE { fail ObjectIdError.InstanceTooLarge { instance } }
     ObjectId { bits: kind << 22 | instance }
+}
+
+/// The refusal of `ObjectId.new` as a sentence for a person.
+pub fn ObjectIdError.show(error: ObjectIdError) -> str {
+    match error {
+        .TypeTooLarge { kind } => "the object type $kind is above $MAX_OBJECT_TYPE"
+        .InstanceTooLarge { instance } => "the object instance $instance is above $MAX_OBJECT_INSTANCE"
+    }
 }
 
 /// The object type number, for example 8 for a device (`DEVICE_TYPE`).
