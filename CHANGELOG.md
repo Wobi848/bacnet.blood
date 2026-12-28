@@ -2,7 +2,31 @@
 
 ## Unreleased
 
-Towards 0.3.0: reading that shows its progress and can be stopped.
+Towards 0.3.0: reading that shows its progress and can be stopped, and finding devices in other subnets.
+
+- New: a Who-Is with a range of instances and for one remote network. `Query` (`Query.everyone()`, `.in_range(InstanceRange)`,
+  `.in_network(RemoteNetwork)`), `InstanceRange.new(low, high)` and `RemoteNetwork.new(number, hops)` (both checked,
+  failing with `Error.OutOfRange`), `who_is_for(delivery, query)` and `search_for(target, delivery, query, wait_ns)`, which
+  does not list a device that answers outside the range. `who_is` and `search` are unchanged (the search of everyone).
+- New: foreign device registration (annex J). `Client.register_foreign_device(own, bbmd, time_to_live)` gives a
+  `Registration`; `search_through(registration, query, wait_ns)` sends Distribute-Broadcast-To-Network and lists
+  the answers (also those that come as Forwarded-NPDU); `Client.keep_registered(mut registration)` is the renewal step the
+  caller calls (no thread); `Client.unregister(registration)` deletes the host's entry. A registration that runs out is
+  not renewed behind the caller's back: `search_through` fails with `Error.Expired` and sends nothing, and
+  `keep_registered` registers again. A BVLC-Result counts only from the BBMD asked.
+- New: `Client.read_broadcast_table(bbmd)` and `Client.read_foreign_table(bbmd)` (`BroadcastEntry`, `ForeignEntry`),
+  for diagnosis. There is no function that writes a table. The encoders `register_foreign_device`, `read_broadcast_table`,
+  `read_foreign_table`, `delete_foreign_entry` and `distribute_who_is`, and the constants `RESULT_...`, are public.
+- Changed, for exhaustive matches: `Error` has three new variants, `OutOfRange`, `BbmdRefused { code }` and
+  `Expired`, and `Answer` has three, `BvlcResult { code }`, `BroadcastTable { entries }` and `ForeignTable { entries }`.
+  A `match` or `catch` without a catch-all arm over either type has to name them. `parse` now reads BVLC-Result and the two
+  table Acks (it gave `Answer.Other` for every management function before); a frame of those functions with a
+  wrong length fails with `BadMessage`.
+- Example: `scan` takes `--from`, `--to`, `--network` (with `--hops`) and `--bbmd` (with `--ttl`); the new command `bbmd` shows a
+  BBMD's two tables.
+- Tests: `tests/simulators.sh` runs `tests/devices.sh` (the earlier checks) and the new `tests/subnets.sh` side by side, each in
+  a network namespace of its own. `subnets.sh` has two subnets joined by a router and the server of bacnet-stack as a BBMD:
+  a plain search from the other subnet finds nothing, a search as a foreign device finds the devices.
 
 - New: `ListCursor` and `Client.read_next_objects` read the object list step by step: the whole list in one
   request first, else the length and then 32 indexes at a time with ReadPropertyMultiple (one index at a time

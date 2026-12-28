@@ -23,6 +23,19 @@ fn find_devices_on_the_network(own_address: std.sys.Ipv4Addr, subnet_broadcast: 
     }
 }
 
+fn find_devices_of_one_network(router: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let query = bacnet.Query.everyone().in_network(bacnet.RemoteNetwork.new(42, bacnet.DEFAULT_HOPS)?)
+    bacnet.search_for(router, .Direct, query, 3_000_000_000)?
+}
+
+fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAddr, bbmd: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let registration = client.register_foreign_device(own, bbmd, 60)?
+    let query = bacnet.Query.everyone().in_range(bacnet.InstanceRange.new(1000, 2000)?)
+    let devices = bacnet.search_through(registration, query, 3_000_000_000)?
+    client.unregister(registration)?
+    devices
+}
+
 test "the search example finds the devices of a broadcast in memory" {
     provide { Wire.Memory(.Crowd) } {
         let devices = find_devices(address(255))?
@@ -45,6 +58,20 @@ test "the read_many example reads a name and a present value in one request in m
         let results = read_name_and_value(mut client, device, object_of(0, 1))?
         assert results.len() == 1 && results[0].results.len() == 2
         assert results[0].results[1].outcome is .Values(values) && Value.show_list(values) == "21.5"
+    }
+}
+
+test "the network example finds the devices that answer a search of one network in memory" {
+    provide { Wire.Memory(.Crowd) } {
+        assert find_devices_of_one_network(address(2))?.len() == 3
+    }
+}
+
+test "the foreign device example finds the device inside the range through a BBMD in memory" {
+    provide { Wire.MemoryBbmd(.Accepts) } {
+        let client = Client.new()
+        let devices = find_devices_through_a_bbmd(mut client, own_address(), bbmd_address())?
+        assert devices.len() == 1 && devices[0].id.instance() == PLANT_INSTANCE
     }
 }
 

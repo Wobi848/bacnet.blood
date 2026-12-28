@@ -10,7 +10,9 @@ namespace). Do not point it at a building you depend on. The version is pinned t
 
 ## What it can do
 
-- Search for devices (Who-Is, I-Am), on this network, behind routers, and forwarded by a BBMD.
+- Search for devices (Who-Is, I-Am), on this network, behind routers, and forwarded by a BBMD; only a range of
+  device instances, or one remote network; and from another subnet as a foreign device registered with a BBMD
+  (annex J), with a renewal you call yourself. Read a BBMD's two tables for diagnosis.
 - Read one property of one object (ReadProperty), many properties of many objects in one request
   (ReadPropertyMultiple, with an error of its own for each property), the list of a device's objects, and
   their names and present values; devices behind a router are asked through the router.
@@ -37,10 +39,15 @@ Shown as such (never guessed), or ignored:
 - **Naming the properties of a structure**: a value with context tags is a `Tagged` or `Constructed`
   value that says its tag number, not what the standard calls the field.
 - **COV, alarms, trend logs, schedules.**
-- **Foreign device registration and BBMD management.** A Forwarded-NPDU is understood (the
-  device's address is the original source, not the BBMD), but devices on other subnets are found only when a
-  BBMD forwards their answers to this host, or when the search is sent to a directed broadcast address.
-- Network layer messages (Who-Is-Router-To-Network and the like), BACnet/SC and MS/TP.
+- **Being a BBMD, and writing a BBMD's tables.** A BBMD's Broadcast Distribution Table is only read, never
+  written; there is no Write-Broadcast-Distribution-Table. Distribute-Broadcast-To-Network is sent for a search
+  only. A Forwarded-NPDU is understood (the device's address is the original source, not the BBMD), from any
+  sender, as before.
+- **A search of a remote network does not find a router for you.** It sends a Who-Is for the network to the
+  address you give (a router, or a broadcast address a router hears); it does not ask which router leads
+  there. It was checked only as bytes, in memory, and as the frame that arrives; no independent BACnet router was
+  at hand.
+- Other network layer messages (Who-Is-Router-To-Network and the like), BACnet/SC and MS/TP.
 - A device that can send its object list neither whole nor by index is not handled.
 - ALL, REQUIRED and OPTIONAL (the special property identifiers of ReadPropertyMultiple) are asked for as
   they are and their long answers are put together from segments, but they are never read one by one (the
@@ -103,6 +110,60 @@ fn find_devices_on_the_network(own_address: std.sys.Ipv4Addr, subnet_broadcast: 
     }
 }
 ```
+
+## Find devices in other subnets
+
+A search can ask for less, and reach further. `bacnet.Query` says what: `Query.everyone()` is the search above,
+`.in_range(InstanceRange.new(low, high)?)` asks only the devices from `low` to `high` (0 to 4,194,303, `low` not above
+`high`), and `.in_network(RemoteNetwork.new(number, hops)?)` directs the Who-Is at one network (1 to 65,534) behind a
+router, across at most `hops` routers (`DEFAULT_HOPS`, 255, is the usual). Out-of-range values fail with
+`Error.OutOfRange` and nothing is sent. `bacnet.search_for(target, delivery, query, wait_ns)` sends it; `search` is
+`search_for` with `Query.everyone()`. A device that answers although its instance is outside the range is not listed.
+A router adds the network of a device to its answer, so `Device.station` says where it sits; the search goes to the
+address you give, which is a router's (with `.Direct`) or a broadcast address that a router hears.
+
+```blood
+fn find_devices_of_one_network(router: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let query = bacnet.Query.everyone().in_network(bacnet.RemoteNetwork.new(42, bacnet.DEFAULT_HOPS)?)
+    bacnet.search_for(router, .Direct, query, 3_000_000_000)?
+}
+```
+
+Routers do not forward broadcasts, so a host on a subnet without a router to the devices cannot find them this way. A
+BBMD (annex J) can: a host that is **registered with a BBMD as a foreign device** sends its Who-Is to the BBMD
+(Distribute-Broadcast-To-Network), which broadcasts it in its own network and to the other BBMDs; the answers come back
+as Forwarded-NPDUs, or direct, and `search_through` lists them as `search_for` does.
+
+```blood
+fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAddr, bbmd: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let registration = client.register_foreign_device(own, bbmd, 60)?
+    let query = bacnet.Query.everyone().in_range(bacnet.InstanceRange.new(1000, 2000)?)
+    let devices = bacnet.search_through(registration, query, 3_000_000_000)?
+    client.unregister(registration)?
+    devices
+}
+```
+
+- `register_foreign_device(own, bbmd, time_to_live)` asks the BBMD to forward broadcasts to `own`, which is this
+  host's address **as the BBMD sees it** (after a NAT, the outside address). A time to live is 1 to 65,535 seconds.
+  The BBMD may refuse (`Error.BbmdRefused { code: RESULT_REGISTER_REFUSED }`: it takes no foreign devices, or its table is
+  full) or stay silent (`NoAnswer`). A result counts only when it comes from the BBMD that was asked, from that
+  address; anything else is ignored. Registration is made only when you call it.
+- **Renewal is a step you call.** There is no thread. `client.keep_registered(mut registration)` registers again when
+  half of the time to live has passed (`registration.is_due()`) and says whether it did; call it between other work
+  at least that often. A renewal that fails leaves the registration as it was.
+- **When the renewal is missed:** the BBMD forgets the host once the time to live and its grace period of 30 seconds
+  are over, and then forwards no broadcast to it. `search_through` does not wait for that: once the time to live has
+  passed it fails with `Error.Expired` and sends nothing (`registration.remaining_ns()` is 0). If the BBMD has
+  forgotten the host earlier (a restart), the search fails with `Error.BbmdRefused { code: RESULT_DISTRIBUTE_REFUSED }`.
+  Either way, `keep_registered` registers again.
+- `client.unregister(registration)` deletes the host's own entry (Delete-Foreign-Device-Table-Entry) when the program
+  is done. If the BBMD has no such entry it refuses with `RESULT_DELETE_ENTRY_REFUSED`.
+- `client.read_broadcast_table(bbmd)` and `client.read_foreign_table(bbmd)` give a BBMD's two tables, for diagnosis. A BBMD may
+  keep them to itself (`BbmdRefused`). Nothing writes a table.
+- What arrives from the network stays untrusted: the length of every frame and of every table entry is checked, a
+  broken frame is ignored, and a BVLC-Result counts only from the BBMD asked and only if it is an answer to the
+  request in hand.
 
 ## Read from a device
 
@@ -189,6 +250,9 @@ match on it:
 | `Segmented` | the segments of an answer contradict each other |
 | `TooLarge` | the answer is more than `MAX_ANSWER_OCTETS`, or the device cannot send it; a request that names `PROPERTY_ALL` and the like among more properties than one APDU holds; an object list of more than `MAX_LISTED_OBJECTS` objects; a station address of more than 255 octets (nothing is sent) |
 | `BadMessage { why }` | the answer cannot be read, or does not say what was asked |
+| `OutOfRange` | a range of instances, a network, a hop count or a time to live that cannot be used, or an address that is not IPv4 where one is needed; nothing is sent |
+| `BbmdRefused { code }` | a BBMD answered with a BVLC-Result that is not a success; `code` is one of the `RESULT_...` constants |
+| `Expired` | the time to live of a foreign device registration has passed (see above); nothing is sent |
 
 `error.show()` gives a sentence for a person. `parse` fails with `BadMessage` (a struct) for a frame that
 breaks the encoding; input from the network never crashes the program.
@@ -232,6 +296,10 @@ blood build bacnet_reader.main -o bacnet_reader
 
 # find devices (Who-Is; broadcast by default), one line per device: instance, name, address, network
 bacnet_reader scan [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S]
+                   [--from N] [--to N] [--network N [--hops N]] [--bbmd ADDRESS [--ttl S]]
+
+# show a BBMD's tables, one line per entry: "bdt" address mask, "fdt" address time-to-live seconds-left
+bacnet_reader bbmd ADDRESS [--bind IP] [--port N]
 
 # list the objects of one device: type and instance, name, present value
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
@@ -247,6 +315,14 @@ bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--
   `--broadcast` the program says on stderr that those answers are not heard. `--target` only says where
   the search goes (a device, or a directed broadcast into another subnet) and never changes what is heard;
   `--unicast --broadcast` sends to one device and still hears broadcast answers. `--wait` is at most 3600 seconds.
+- `--from` and `--to` ask only the devices of that range of instances (the one left out is the end of all instances).
+  `--network N` directs the search at the network N behind a router (`--target` says where it goes: the router's
+  address with `--unicast`, or a broadcast address the router hears); `--hops` is how many routers it may cross.
+  `--bbmd ADDRESS` (or `ADDRESS:PORT`) searches as a foreign device: it registers with the BBMD, searches through it for
+  `--wait` seconds, and deletes its entry again. It needs `--bind` with this host's address as the BBMD sees it, and
+  hears nothing else; `--ttl` (60 s) only matters when the entry cannot be deleted. The search is one request, so
+  the registration is not renewed. `bbmd` prints a BBMD's tables; a table the BBMD does not give is said on stderr
+  and makes the exit code 1.
 - A device that answers the search but not the read of its name is listed with an empty name and a
   warning on stderr; the others follow. Control characters in names from devices are shown as spaces.
 - `read` asks device instance 4194303 for its object identifier, reads the object list (index by index
@@ -282,7 +358,8 @@ The unit tests cover tags, values, frames (byte sequences written out from ASHRA
 frames, hostile lengths and random frames, the client's search and read over an in-memory network, and
 the examples of this README, which a test compares with the code here word for word.
 
-`tests/simulators.sh` builds the example, then starts `simulated_plant` (device 1001 AHU-01) and
+`tests/simulators.sh` builds the example and runs two parts side by side, each in a network namespace of its own:
+`tests/devices.sh` and `tests/subnets.sh`. The first starts `simulated_plant` (device 1001 AHU-01) and
 `simulated_controller` (device 21) from `~/.cache/bacnet-blood-simulators/debug`, and the server of
 bacnet-stack 1.8.0 (C, device 3001, `~/.cache/bacnet-stack/bin/bacserv`, run as a program; `BACNET_STACK=DIR`
 points to another folder), in a network namespace of its own (`unshare -Urn`, nothing reaches a real
@@ -291,8 +368,20 @@ three devices run side by side. `read` is also run with `--batch 1`, `--batch 50
 must list the same objects, and its requests are counted. It also checks a real broadcast I-Am sent with `socat` (which the
 script needs), that a second program on the same port fails in plain words, that a device on another
 network is not listed, and that `read` works while another program holds the broadcast address. How the
-values are compared is written at the top of the script. It fails when the simulators are missing;
+values are compared is written at the top of that script. It fails when the simulators are missing;
 `BACNET_SIMULATORS=DIR` points to another folder.
+
+`tests/subnets.sh` builds three subnets joined by a router (`ip_forward`, which does not forward broadcasts) and runs
+two servers of bacnet-stack 1.8.0, the first of which is a BBMD as well (it was built with BBMD support; no
+source was read): devices 3003 (the BBMD) and 3004 in the far subnet. It checks that a plain search from the host's
+subnet finds nothing (and that the same search from the router, in the far subnet, finds both devices, so the silence is
+not a broken search), that `scan --bbmd` finds both, with and without a range, that the entry is deleted at the end,
+that `bbmd` shows an entry registered by hand with its time to live (the BBMD counts 30 seconds of grace more) and the
+Broadcast Distribution Table, that a silent BBMD is reported, that out-of-range input is refused, and that the frame of
+a search of one remote network, with hops and a range, arrives as the standard encodes it. There is no independent
+BACnet router, so answers from behind a router are covered by the unit tests only. Both servers answered the search
+directly, not as Forwarded-NPDU: the relaying of an answer by the BBMD is covered by the BBMD in memory
+(`memory_bbmd_tests.blood`), which accepts, refuses, stays silent, forgets and lets a registration run out.
 
 The bacnet-stack server does not send segments: it answers a request that does not fit one APDU with an Abort
 for "segmentation not supported", also when built with `make server-segmentation`, so against it the reader
@@ -314,10 +403,13 @@ ending segments is covered by the unit tests (`segment_tests.blood`, and the in-
 | `segment.blood` | putting the segments of an answer together |
 | `error.blood` | `Error` |
 | `wire.blood` | the `Wire` service and its UDP layer `Wire.Udp` |
+| `query.blood` | `Query`, `InstanceRange`, `RemoteNetwork`: what a search asks |
+| `bvlc.blood` | the BACnet/IP functions of a BBMD and a foreign device, as bytes |
+| `foreign.blood` | `Registration`, `search_through`, the BBMD tables |
 | `client.blood` | `Client`, `Options`, `search`, reading one property and many |
 | `entries.blood` | the object list and a line for each object |
 | `examples/reader` | the command line |
-| `*_tests.blood`, `tests/` | tests; `memory_wire_tests.blood` and `simulated_device_tests.blood` and `simulated_multiple_tests.blood` are the in-memory network and its devices; `readme_tests.blood` holds the README's code |
+| `*_tests.blood`, `tests/` | tests; `memory_wire_tests.blood`, `simulated_device_tests.blood` and `simulated_multiple_tests.blood` are the in-memory network and its devices, `memory_bbmd_tests.blood` a BBMD in memory; `readme_tests.blood` holds the README's code |
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.
 

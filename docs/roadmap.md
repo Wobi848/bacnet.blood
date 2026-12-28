@@ -51,7 +51,10 @@ README names what it can and cannot do, and a review found nothing open.
 
 After milestone 3 we stop and decide whether Blood is good enough to go on. Decision of 28 December 2026: the
 maintainer said to go on. Version 0.3.0 begins with reading that shows its progress and can be stopped (object list
-and batches step by step).
+and batches step by step). Its second step is finding devices in other subnets: Who-Is with a range and for one remote
+network, foreign device registration with a BBMD (renewal as a step the caller calls) and reading a BBMD's tables, checked
+against the BBMD of bacnet-stack in a network namespace with two subnets and a router. Not yet done in milestone 4: Who-Has,
+routers (Who-Is-Router-To-Network and the like; no independent router is at hand to test against) and several requests at once.
 
 ## Tests
 
