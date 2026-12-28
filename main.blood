@@ -1,0 +1,103 @@
+/// A small BACnet/IP reader for the terminal: finds devices and lists a device's objects.
+namespace bacnet_blood
+
+const NANOS_PER_SECOND: u64 = 1_000_000_000
+
+/// Finds BACnet/IP devices and reads their objects. It never writes.
+@derive(cli.Command)
+pub enum Command {
+    /// List the devices that answer a search
+    Scan {
+        @cli.Command(help: "Address to search: a broadcast address or one device", default: "255.255.255.255")
+        target: str
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+        @cli.Command(help: "Seconds to wait for answers", default: "3")
+        wait: u64
+    }
+    /// List the objects of the device at an address, with name and present value
+    Read {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        match cli.parse<Command>(std.os.args())? {
+            .Scan { target, bind, port, wait } => scan(target, bind, port, wait)?
+            .Read { address, bind, port } => list_objects(address, bind, port)?
+        }
+        0
+    } catch {
+        std.sys.IoError { path, kind } => complain("network error $kind $path")
+        std.Malformed { .. } => complain("that is not an IPv4 address")
+        error: ReadError => complain(error.show())
+        usage: cli.Usage => cli.report(usage)
+    }
+}
+
+priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bacnet_blood: $problem")
+    1
+}
+
+priv fn scan(target: str, bind: str, port: u16, wait: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(target)?, port)
+    let socket = open_socket(std.sys.Ipv4Addr.parse(bind)?, port)?
+    defer std.sys.Net.close_quiet(move socket)
+    let devices = search(socket, address, wait * NANOS_PER_SECOND)?
+    for device in devices {
+        let name = match try read(socket, device, 1, device.id, PROPERTY_OBJECT_NAME, .None) {
+            .Ok(values) => show_all(values)
+            .Err(_) => ""
+        }
+        let behind = if device.station is .Some(station) { "\tnetwork ${station.network}" } else { "" }
+        std.sys.Stdio.write_out("${device.id.instance}\t$name\t${device.address.text()}$behind\n")?
+    }
+    std.sys.Stdio.eprintln("${devices.len()} device(s)")
+}
+
+priv fn list_objects(address: str, bind: str, port: u16) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, ReadError } {
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
+    let socket = open_socket(std.sys.Ipv4Addr.parse(bind)?, port)?
+    defer std.sys.Net.close_quiet(move socket)
+    let device = identify(socket, target)?
+    let invoke: u8 = 1
+    let counted = read(socket, device, invoke, device.id, PROPERTY_OBJECT_LIST, .Some(0))?
+    if counted.len() != 1 { fail ReadError.Declined("the object list has no length") }
+    let .Unsigned(count) = counted[0] else { fail ReadError.Declined("the object list has no length") }
+    for i in 1..=count {
+        invoke = invoke.wrapping_add(1)
+        let entry = read(socket, device, invoke, device.id, PROPERTY_OBJECT_LIST, .Some(i.to_u32()))?
+        if entry.len() != 1 { continue }
+        let .Object(object) = entry[0] else { continue }
+        invoke = invoke.wrapping_add(1)
+        let name = read_text(socket, device, invoke, object, PROPERTY_OBJECT_NAME)?
+        invoke = invoke.wrapping_add(1)
+        let value = read_text(socket, device, invoke, object, PROPERTY_PRESENT_VALUE)?
+        std.sys.Stdio.write_out("${object.show()}\t$name\t$value\n")?
+    }
+    std.sys.Stdio.eprintln("$count object(s) in device ${device.id.instance}")
+}
+
+/// A property as text; empty when the object does not have it, as a device has no present value.
+priv fn read_text(socket: std.os.Fd, device: Device, invoke: u8, object: ObjectId, property: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, ReadError } {
+    try {
+        show_all(read(socket, device, invoke, object, property, .None)?)
+    } catch {
+        ReadError.Declined(_) => ""
+        _ => ?
+    }
+}
+
+priv fn show_all(values: Vec<Value>) -> str {
+    let texts = [value.show() for value in values]
+    std.text.join(texts, ", ")
+}

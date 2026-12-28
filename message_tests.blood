@@ -1,0 +1,67 @@
+namespace bacnet_blood
+
+test "Who-Is goes to every network" {
+    assert who_is().view_of().eq(b"\x81\x0b\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
+}
+
+test "ReadProperty of a present value" {
+    let frame = read_property(.None, 7, ObjectId { kind: 0, instance: 5 }, PROPERTY_PRESENT_VALUE, .None)
+    assert frame.view_of().eq(b"\x81\x0a\x00\x11\x01\x04\x00\x05\x07\x0c\x0c\x00\x00\x00\x05\x19\x55")
+}
+
+test "ReadProperty behind a router, with an index above one octet" {
+    let station = Station { network: 42, address: [9] }
+    let frame = read_property(.Some(station), 1, ObjectId { kind: 8, instance: 1001 }, PROPERTY_OBJECT_LIST, .Some(300))
+    assert frame.view_of().eq(b"\x81\x0a\x00\x19\x01\x24\x00\x2a\x01\x09\xff\x00\x05\x01\x0c\x0c\x02\x00\x03\xe9\x19\x4c\x2a\x01\x2c")
+}
+
+test "I-Am from a device behind a router" {
+    let incoming = parse(b"\x81\x0b\x00\x1c\x01\x08\x00\x2a\x01\x09\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f\x81\x0b\x00\x00"[0..24]) catch { BadMessage { .. } => Incoming { station: .None, answer: .Other } }
+    // the frame above names the wrong length, so it is refused as a whole
+    assert incoming.answer is .Other
+    let good = parse(b"\x81\x0b\x00\x18\x01\x08\x00\x2a\x01\x09\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?
+    assert good.station is .Some(s) && s.network == 42 && s.address == [9]
+    assert good.answer is .IAm { device, vendor } && device.instance == 1001 && vendor == 15
+}
+
+test "a real present value" {
+    let incoming = parse(b"\x81\x0a\x00\x17\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x44\x41\xac\x00\x00\x3f")?
+    let .Property { invoke, values } = incoming.answer else { return assert false }
+    assert invoke == 7 && values.len() == 1 && values[0].show() == "21.5"
+}
+
+test "an error names class and code" {
+    let incoming = parse(b"\x81\x0a\x00\x0d\x01\x00\x50\x07\x0c\x91\x02\x91\x20")?
+    assert incoming.answer is .Refused { invoke, reason } && invoke == 7 && reason == "error class 2, code 32"
+}
+
+test "texts, signed numbers and long lengths" {
+    assert shown(b"\x75\x06\x00AHU-1") == "AHU-1"
+    assert shown(b"\x73\x05K\xfc") == "Kü"
+    assert shown(b"\x31\xff") == "-1"
+    assert shown(b"\x32\x01\x00") == "256"
+    assert shown(b"\x11") == "true"
+    assert shown(b"\xc4\x00\x80\x00\x02") == "analog-value 2"
+}
+
+test "every cut-off message is refused, none crashes" {
+    let whole = b"\x81\x0a\x00\x17\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x44\x41\xac\x00\x00\x3f"
+    for length in 0..whole.len() {
+        let cut = whole[0..length].to_vec()
+        if length > 3 { cut.items.set(3, length.to_u8()) }
+        assert (try parse(cut.view_of())).is_err()
+    }
+}
+
+test "random octets never crash the parser" (seed: u64, mut random: std.Tape) {
+    let frame: Vec<u8> = [0x81, 0x0a, 0, 0, 1, 0]
+    for _ in 0..random.pick(60) { frame.push(random.pick(256).to_u8()) }
+    frame.items.set(3, frame.len().to_u8())
+    let _ = try parse(frame.view_of())
+    assert frame.len() >= 6
+}
+
+priv fn shown(bytes: [u8]) -> str {
+    let at: u64 = 0
+    try { take_value(bytes, mut at)?.show() } catch { BadMessage { why } => why }
+}

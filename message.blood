@@ -1,0 +1,168 @@
+/// The messages this program sends and understands: BACnet/IP (annex J), the network header
+/// (clause 6) and the services Who-Is, I-Am and ReadProperty. There is no service that writes.
+namespace bacnet_blood
+
+const BACNET_IP: u8 = 0x81
+const FORWARDED: u64 = 0x04
+const UNICAST: u8 = 0x0a
+const BROADCAST: u8 = 0x0b
+const READ_PROPERTY: u8 = 12
+
+pub const PROPERTY_OBJECT_IDENTIFIER: u32 = 75
+pub const PROPERTY_OBJECT_LIST: u32 = 76
+pub const PROPERTY_OBJECT_NAME: u32 = 77
+pub const PROPERTY_PRESENT_VALUE: u32 = 85
+
+/// A device object's instance that every device answers as its own (clause 15.5.2).
+pub const ANY_DEVICE: ObjectId = ObjectId { kind: 8, instance: 0x3f_ffff }
+
+/// Where a device behind a router sits: its network and its address there.
+@derive(Eq)
+pub struct Station {
+    network: u16
+    address: Vec<u8>
+}
+
+pub enum Answer {
+    IAm { device: ObjectId, vendor: u64 }
+    Property { invoke: u8, values: Vec<Value> }
+    /// The device declined; `reason` is ready to be shown.
+    Refused { invoke: u8, reason: str }
+    /// Anything this program did not ask for.
+    Other
+}
+
+pub struct Incoming {
+    station: Option<Station>
+    answer: Answer
+}
+
+/// Who-Is to every device, on this network and behind routers.
+pub fn who_is() -> std.bytes.Bytes {
+    // to network 65535 (all), with 255 hops left
+    framed(BROADCAST, b"\x01\x20\xff\xff\x00\xff\x10\x08")
+}
+
+pub fn read_property(station: Option<Station>, invoke: u8, object: ObjectId, property: u32, index: Option<u32>) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    body.push_byte(1)
+    if station is .Some(s) {
+        // 0x24: a destination follows, an answer is expected
+        body.push_byte(0x24)
+        body.push_u16_be(s.network)
+        body.push_byte(s.address.len().to_u8())
+        body.push_bytes(s.address.view_of())
+        body.push_byte(255)
+    } else {
+        body.push_byte(0x04)
+    }
+    // a confirmed request that takes answers of up to 1476 octets, not segmented
+    body.push_bytes(b"\x00\x05")
+    body.push_byte(invoke)
+    body.push_byte(READ_PROPERTY)
+    body.push_byte(0x0c)
+    body.push_u32_be(object.bits())
+    push_context_number(mut body, 1, property)
+    if index is .Some(i) { push_context_number(mut body, 2, i) }
+    framed(UNICAST, body.view_of())
+}
+
+priv fn framed(function: u8, body: [u8]) -> std.bytes.Bytes {
+    let frame = std.bytes.Bytes.with_capacity(body.len() + 4)
+    frame.push_byte(BACNET_IP)
+    frame.push_byte(function)
+    frame.push_u16_be((body.len() + 4).to_u16())
+    frame.push_bytes(body)
+    frame
+}
+
+pub fn parse(frame: [u8]) -> Incoming fails { BadMessage } {
+    let at: u64 = 0
+    if take_number(frame, mut at, 1)? != BACNET_IP.to_u64() { fail BadMessage { why: "not BACnet/IP" } }
+    let function = take_number(frame, mut at, 1)?
+    if take_number(frame, mut at, 2)? != frame.len() { fail BadMessage { why: "the length does not match" } }
+    if function == FORWARDED {
+        let _ = take(frame, mut at, 6)?
+    } else if function != UNICAST.to_u64() && function != BROADCAST.to_u64() {
+        return Incoming { station: .None, answer: .Other }
+    }
+    if take_number(frame, mut at, 1)? != 1 { fail BadMessage { why: "an unknown protocol version" } }
+    let control = take_number(frame, mut at, 1)?
+    let routed_on = control & 0x20 != 0
+    if routed_on { let _ = take_station(frame, mut at)? }
+    let station: Option<Station> = if control & 0x08 != 0 { .Some(take_station(frame, mut at)?) } else { .None }
+    if routed_on { let _ = take(frame, mut at, 1)? }
+    // 0x80: a message between routers
+    let answer: Answer = if control & 0x80 != 0 { .Other } else { take_answer(frame, mut at)? }
+    Incoming { station, answer }
+}
+
+priv fn take_station(frame: [u8], mut at: u64) -> Station fails { BadMessage } {
+    let network = take_number(frame, mut at, 2)?.to_u16()
+    let length = take_number(frame, mut at, 1)?
+    Station { network, address: take(frame, mut at, length)?.to_vec() }
+}
+
+priv fn take_answer(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
+    let first = take_number(frame, mut at, 1)?
+    let second = take_number(frame, mut at, 1)?
+    let invoke = second.to_u8()
+    match first >> 4 {
+        1 if second == 0 => take_i_am(frame, mut at)?
+        3 if first & 8 != 0 => .Refused { invoke, reason: "the answer came in segments, not supported yet" }
+        3 => {
+            if take_number(frame, mut at, 1)? != READ_PROPERTY.to_u64() { return .Other }
+            .Property { invoke, values: take_property(frame, mut at)? }
+        }
+        5 => {
+            let _ = take(frame, mut at, 1)?
+            let class = take_enumerated(frame, mut at)?
+            let code = take_enumerated(frame, mut at)?
+            .Refused { invoke, reason: "error class $class, code $code" }
+        }
+        6 => .Refused { invoke, reason: "rejected, reason ${take_number(frame, mut at, 1)?}" }
+        7 => .Refused { invoke, reason: "aborted, reason ${take_number(frame, mut at, 1)?}" }
+        _ => .Other
+    }
+}
+
+priv fn take_enumerated(frame: [u8], mut at: u64) -> u64 fails { BadMessage } {
+    if take_value(frame, mut at)? is .Enumerated(n) { return n }
+    fail BadMessage { why: "an enumerated value is missing" }
+}
+
+priv fn take_unsigned(frame: [u8], mut at: u64) -> u64 fails { BadMessage } {
+    if take_value(frame, mut at)? is .Unsigned(n) { return n }
+    fail BadMessage { why: "an unsigned value is missing" }
+}
+
+priv fn take_i_am(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
+    let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Am without its device" } }
+    let _ = take_unsigned(frame, mut at)?
+    let _ = take_enumerated(frame, mut at)?
+    .IAm { device, vendor: take_unsigned(frame, mut at)? }
+}
+
+/// The values between the opening and the closing tag 3 of a ReadProperty answer.
+priv fn take_property(frame: [u8], mut at: u64) -> Vec<Value> fails { BadMessage } {
+    let object_length = take_context(frame, mut at, 0)?
+    let _ = take(frame, mut at, object_length)?
+    let property_length = take_context(frame, mut at, 1)?
+    let _ = take(frame, mut at, property_length)?
+    let tag = take_tag(frame, mut at)?
+    if tag.context && tag.number == 2 && tag.body is .Content(length) {
+        let _ = take(frame, mut at, length)?
+        tag = take_tag(frame, mut at)?
+    }
+    if tag != (Tag { number: 3, context: true, body: .Opening }) { fail BadMessage { why: "an answer without a value" } }
+    let values: Vec<Value> = []
+    while !is_closing(frame, at)? {
+        values.push(take_value(frame, mut at)?)
+    }
+    values
+}
+
+priv fn is_closing(frame: [u8], at: u64) -> bool fails { BadMessage } {
+    let ahead = at
+    take_tag(frame, mut ahead)?.body is .Closing
+}

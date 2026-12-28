@@ -1,0 +1,128 @@
+/// BACnet's application values and how they read as text.
+namespace bacnet_blood
+
+@derive(Copy, Eq)
+pub struct ObjectId {
+    kind: u32
+    instance: u32
+}
+
+/// Object type and instance share 32 bits: 10 for the type, 22 for the instance.
+pub fn ObjectId.from_bits(bits: u32) -> ObjectId {
+    ObjectId { kind: bits >> 22, instance: bits & 0x3f_ffff }
+}
+
+pub fn ObjectId.bits(id: ObjectId) -> u32 { id.kind << 22 | id.instance }
+
+pub enum Value {
+    Null
+    Boolean(bool)
+    Unsigned(u64)
+    Signed(i64)
+    Real(f32)
+    Double(f64)
+    Text(str)
+    Enumerated(u64)
+    Object(ObjectId)
+    /// A type this program does not interpret yet: its application tag and the raw octets.
+    Raw { tag: u8, octets: Vec<u8> }
+}
+
+/// The application value at `at`.
+pub fn take_value(bytes: [u8], mut at: u64) -> Value fails { BadMessage } {
+    let tag = take_tag(bytes, mut at)?
+    if tag.context { fail BadMessage { why: "a constructed value, not supported yet" } }
+    let .Content(length) = tag.body else { fail BadMessage { why: "a value without content" } }
+    match tag.number {
+        0 => .Null
+        1 => .Boolean(length == 1)
+        2 => .Unsigned(take_number(bytes, mut at, length)?)
+        3 => .Signed(take_signed(bytes, mut at, length)?)
+        4 if length == 4 => .Real(std.f32.from_bits(take_number(bytes, mut at, 4)?.to_u32()))
+        5 if length == 8 => .Double(std.f64.from_bits(take_number(bytes, mut at, 8)?))
+        7 => .Text(text_of(take(bytes, mut at, length)?)?)
+        9 => .Enumerated(take_number(bytes, mut at, length)?)
+        12 if length == 4 => .Object(ObjectId.from_bits(take_number(bytes, mut at, 4)?.to_u32()))
+        number => .Raw { tag: number, octets: take(bytes, mut at, length)?.to_vec() }
+    }
+}
+
+/// Two's complement in `length` octets.
+priv fn take_signed(bytes: [u8], mut at: u64, length: u64) -> i64 fails { BadMessage } {
+    if length == 0 { fail BadMessage { why: "a number without octets" } }
+    let raw = take_number(bytes, mut at, length)?
+    let is_negative = raw >> (8 * length - 1) == 1
+    if !is_negative { return raw.to_i64() }
+    let mask = std.u64.MAX >> (64 - 8 * length)
+    -(~raw & mask).to_i64() - 1
+}
+
+/// A character string: the first octet names the character set.
+priv fn text_of(content: [u8]) -> str fails { BadMessage } {
+    if content.len() == 0 { fail BadMessage { why: "a text without its character set" } }
+    let characters = content[1..content.len()]
+    match content[0] {
+        0 => std.text.from_utf8_lossy(characters)
+        5 => latin1(characters)
+        set => fail BadMessage { why: "character set $set is not supported yet" }
+    }
+}
+
+priv fn latin1(characters: [u8]) -> str {
+    let utf8 = std.bytes.Bytes.with_capacity(characters.len())
+    for c in characters {
+        if c < 0x80 { utf8.push_byte(c) } else {
+            utf8.push_byte(0xc0 | c >> 6)
+            utf8.push_byte(0x80 | c & 0x3f)
+        }
+    }
+    std.text.from_utf8_lossy(utf8.view_of())
+}
+
+pub fn Value.show(value: Value) -> str {
+    match value {
+        .Null => "null"
+        .Boolean(on) => if on { "true" } else { "false" }
+        .Unsigned(n) => "$n"
+        .Signed(n) => "$n"
+        .Real(x) => {
+            let text = ""
+            std.text.push_f32_shortest(mut text, x)
+            text
+        }
+        .Double(x) => {
+            let text = ""
+            std.text.push_f64_shortest(mut text, x)
+            text
+        }
+        .Text(text) => text.clone()
+        .Enumerated(n) => "$n"
+        .Object(id) => id.show()
+        .Raw { tag, octets } => "(type $tag, ${octets.len()} octets)"
+    }
+}
+
+/// The names of the object types a plant mostly has; others show their number.
+pub fn ObjectId.show(id: ObjectId) -> str {
+    let kind = match id.kind {
+        0 => "analog-input"
+        1 => "analog-output"
+        2 => "analog-value"
+        3 => "binary-input"
+        4 => "binary-output"
+        5 => "binary-value"
+        6 => "calendar"
+        8 => "device"
+        10 => "file"
+        12 => "loop"
+        13 => "multi-state-input"
+        14 => "multi-state-output"
+        15 => "notification-class"
+        17 => "schedule"
+        19 => "multi-state-value"
+        20 => "trend-log"
+        29 => "structured-view"
+        other => "type-$other"
+    }
+    "$kind ${id.instance}"
+}
