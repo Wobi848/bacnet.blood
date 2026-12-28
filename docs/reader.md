@@ -54,7 +54,7 @@ bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--
 - `read` asks device instance 4194303 for its object identifier, reads the object list (index by index
   if the device cannot send it whole), then asks for the names and present values 20 objects at a time
   with ReadPropertyMultiple (`--batch N` for another number). An object without a present value shows an
-  empty field. `--one-by-one` reads as the first version did: the length, each index, and each
+  empty field. `--one-by-one` reads the plain way: the length, each index, and each
   property in a request of its own. `--max-apdu N` is the largest answer in octets that the device may send
   in one piece (`Options.max_apdu`, default 1476); a device with more to say sends segments. `--bind` and
   `--port` are as for `scan`.
@@ -62,9 +62,9 @@ bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--
 
   | Device | Objects | `read` | `read --one-by-one` |
   |---|---|---|---|
-  | bacnetio plant | 26 | 4 | 80 |
-  | bacnetio controller | 181 | 12 | 545 |
-  | bacnet-stack server | 72 | 6 | 218 |
+  | bacnetio plant | 26 | 5 | 81 |
+  | bacnetio controller | 181 | 13 | 546 |
+  | bacnet-stack server | 72 | 7 | 219 |
 
   Each count includes the request that asks the device which one it is.
 - `read` does not reach devices behind a router yet: it needs the device's own IP address.

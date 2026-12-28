@@ -10,7 +10,7 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   name (Who-Has, I-Have), with the range and the network of a `Query`.
 - Read from many devices at the same time over the one socket (no threads): one request open per device, at most eight
   devices at once (you can change that), and a silent device holds up only itself. Naming the devices of a search
-  uses it: twenty silent devices no longer cost a minute.
+  uses it: twenty silent devices cost three waves of three seconds, not a minute.
 - Read one property of one object (ReadProperty), many properties of many objects in one request
   (ReadPropertyMultiple, with an error of its own for each property), the list of a device's objects, and
   their names and present values; devices behind a router are asked through the router.
@@ -40,7 +40,7 @@ Shown as such (never guessed), or ignored:
 - **Being a BBMD, and writing a BBMD's tables.** A BBMD's Broadcast Distribution Table is only read, never
   written; there is no Write-Broadcast-Distribution-Table. Distribute-Broadcast-To-Network is sent for a search
   only. A Forwarded-NPDU is understood (the device's address is the original source, not the BBMD), from any
-  sender, as before.
+  sender.
 - **A search of a remote network does not pick a router for you.** It sends a Who-Is for the network to the
   address you give (a router, or a broadcast address a router hears); `search_routers` tells you which routers there
   are. All of it was checked as bytes, in memory, as the frame that arrives, and against a router made of `socat` and a

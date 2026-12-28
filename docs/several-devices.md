@@ -13,8 +13,7 @@ is silent when asked for its name took three attempts of a second each, twenty t
   taken as 1). A device with a request open, silent ones included, counts.
 - **A silent device holds up only itself.** Its attempts (`Options`) run beside the others; the others are answered
   while it is waited for. The twenty silent devices cost three waves of three seconds (8 + 8 + 4), not a minute.
-- **Each answer goes to the request it belongs to**, matched by the address, the station and the invoke ID (and, as
-  before, by what was asked); a stray, late or foreign datagram is dropped. Segmented answers are put together as before.
+- **Each answer goes to the request it belongs to**, matched by the address, the station and the invoke ID (and by what was asked); a stray, late or foreign datagram is dropped. Segmented answers are put together as for one device.
 - A device that refuses, is silent or cannot be sent to fails only its own reading (`Outcome.Failed`, `Problem`,
   `DeviceEntries.interrupted`). Cannot be sent to is a station address of more than 255 octets (`Error.TooLarge`) or an
   address that the socket refuses (no route, port 0; `Error.Unreachable`); `std.sys.IoError` does not name the address, so
@@ -51,8 +50,7 @@ limit), waits for the next datagram or for the nearest end of an attempt, and ha
 that sender. It is the simplest thing that works over any `Wire`, also the in-memory one with its virtual clock (so the tests
 are exact: they check how many devices were open at once and that no device was asked twice), because the only
 thing it needs from the network is `receive` with a timeout. Tasks sharing one socket would need an
-arrival to be routed to the right task, which is this loop, plus a socket layer that can be shared. The request after the other of today's
-functions and the loop use the same code for one open request (the segments, the acknowledgements, the times), and
-nothing about the functions of today changed. What is not done at once is whatever needs a decision in the middle (the
+arrival to be routed to the right task, which is this loop, plus a socket layer that can be shared. The functions that ask one device after the other
+and the loop use the same code for one open request (the segments, the acknowledgements, the times). What is not done at once is whatever needs a decision in the middle (the
 halving and the single reads of `read_many`): re-writing those as steps would have been a second implementation of the
 same rules, so they stay with the one-device functions.

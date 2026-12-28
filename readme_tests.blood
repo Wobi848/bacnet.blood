@@ -94,7 +94,7 @@ test "the entries example reads the entries of the devices that answer in memory
     let state = new_crowd()
     let jobs = provide { Wire.Crowd(members.clone(), state) } {
         let client = Client.new()
-        let jobs: Vec<DeviceEntries> = [DeviceEntries.new(device_of(member.clone()), plant_objects()) for member in members]
+        let jobs: Vec<DeviceEntries> = [DeviceEntries.new(device_of(member), plant_objects()) for member in members]
         let done = try {
             read_entries_of_many_devices(mut client, mut jobs)?
             true

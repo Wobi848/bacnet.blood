@@ -284,11 +284,11 @@ priv fn read_from_plant(mut client: Client) needs { Wire } {
     let listed: Option<ObjectList> = try client.list_objects(device)
     if listed is .Some(list) {
         assert list.objects.len() <= MAX_LISTED_OBJECTS
-        let entries_of: Option<Vec<Entry>> = try client.read_entries(device, list.objects.clone(), 3)
+        let entries_of: Option<Vec<Entry>> = try client.read_entries(device, list.objects, 3)
         if entries_of is .Some(entries) { assert entries.len() <= list.objects.len() }
     }
     let reads: Vec<DeviceRead> = [DeviceRead { device: device.clone(), object, property: PROPERTY_OBJECT_NAME, index: .None }, DeviceRead { device: device.clone(), object, property: PROPERTY_PRESENT_VALUE, index: .None }]
-    let outcomes_of: Option<Vec<Outcome>> = try client.read_at_once(reads.clone())
+    let outcomes_of: Option<Vec<Outcome>> = try client.read_at_once(reads)
     if outcomes_of is .Some(outcomes) { assert outcomes.len() == reads.len() }
 }
 

@@ -31,7 +31,7 @@ priv fn read_pieces(mut client: Client, device: Device, specs: [ReadSpec], mut p
             for spec in group { pieces.push(refused_result(spec, Error.TooLarge)) }
             continue
         }
-        client.read_group(device, group.clone(), mut pieces)?
+        client.read_group(device, group, mut pieces)?
     }
 }
 

@@ -10,7 +10,7 @@ priv fn read_name_of(member: Member) -> DeviceRead {
 
 test "a device that the socket refuses to send to fails alone with Unreachable, nothing is waited for" {
     let members: Vec<Member> = [member(1, .Prompt), member(2, .NoRoute), member(3, .BadPort), member(4, .Prompt)]
-    let run = run_reads(members.clone(), [read_name_of(member.clone()) for member in members])
+    let run = run_reads(members.clone(), [read_name_of(member) for member in members])
     assert run.outcomes.len() == 4
     assert run.outcomes[0] is .Values(_) && run.outcomes[3] is .Values(_)
     assert run.outcomes[1] is .Failed(Error.Unreachable) && run.outcomes[2] is .Failed(Error.Unreachable)
@@ -30,7 +30,7 @@ test "a device that the socket refuses to send to is read alone: the call fails 
         let client = Client.new()
         let device = device_of(members[0].clone())
         let found: Option<Error> = try {
-            let _ = client.read_name(device.clone(), device.id)?
+            let _ = client.read_name(device, device.id)?
             Option.None
         } catch {
             std.sys.IoError { .. } => Option.None
@@ -44,7 +44,7 @@ test "a device that the socket refuses to send to is read alone: the call fails 
 
 test "an error of the socket itself fails the call of several devices, whichever device it came with" {
     let members: Vec<Member> = [member(1, .Prompt), member(2, .SocketBroken), member(3, .Prompt)]
-    let run = run_reads(members.clone(), [read_name_of(member.clone()) for member in members])
+    let run = run_reads(members.clone(), [read_name_of(member) for member in members])
     // a failed run has no outcomes
     assert run.outcomes.is_empty()
 }

@@ -2,7 +2,7 @@
 
 Part of the [README](../README.md).
 
-Facts from building this with Blood 0.0.25 (it moved to 0.0.26 without a change of code; not measured again) on Linux x86-64, about 9,200 lines including tests and the example (the library and the example are about 3,800 of them). Measured again with the 0.3.0 code on 28 December 2026; the first two figures changed because the code grew, not because Blood did.
+Facts from building this with Blood 0.0.25 (it moved to 0.0.26 without a change of code; not measured again) on Linux x86-64, about 9,200 lines including tests and the example (the library and the example are about 3,800 of them). Measured again on 28 December 2026 with the code of 0.1.0.
 
 - **Compile time**: building the example takes about 2.7 s (the standard library comes precompiled);
   `blood check` and `blood lint` are instant on a warm store; the 304 tests run in about 1.2 s.
@@ -16,8 +16,8 @@ Facts from building this with Blood 0.0.25 (it moved to 0.0.26 without a change 
   One refusal was not helpful: a layer taking a function pointer as constructor argument died with
   `[lower] unsupported construct: invalid_bir (rule 34)`; the in-memory network takes an enum instead.
 - **Missing or awkward in the library**: `SO_REUSEADDR` can only be set through `std.os.Libc.setsockopt`,
-  which forces `ffi: Ffi {}` on the package and on everyone who adds it. That was the way the first
-  version listened for broadcasts; it also shared the port with other programs. Binding the second
+  which forces `ffi: Ffi {}` on the package and on everyone who adds it. That would also have shared
+  the port with other programs. Binding the second
   socket to the broadcast addresses needs neither (see below); `std.os.Fd` is linear, so a list of sockets cannot be
   closed in a `for` loop (two named sockets are used); no UDP receive with a timeout (a poller is opened, registered and
   waited on for every datagram); no `to_str` on integers (interpolation does it); `Vec` has no
@@ -25,7 +25,7 @@ Facts from building this with Blood 0.0.25 (it moved to 0.0.26 without a change 
   device in a single thread, so the tests use a layer of their own; `--help` prints
   `Usage: command <COMMAND>` instead of the program's name.
 - **Library packages**: a repository can be a workspace and its root package at once
-  (`workspace.blood` with `members: [".", "examples/reader"]`); `caps` in `package.blood` bound what the
+  (`workspace.blood` with `members: [".", "examples/get_started", "examples/reader"]`); `caps` in `package.blood` bound what the
   package may provide, and a dependent names them again in `Dep { caps }`. Fields can be
   marked `pub` or `priv` one by one, so `Client` keeps its invoke counter to itself. A struct with a
   counter must not be `@derive(Copy)`: list it under `"affine"` in `blood-lint.json`. A layer's `let`

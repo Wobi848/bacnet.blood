@@ -6,7 +6,10 @@
 #      -> services, one way); the names come from `blood map`;
 #   3. every page of docs/ is named in readme_tests.blood, which checks the Blood blocks of the pages;
 #   4. every top-level item and every field of a struct in a library file says `pub` or `priv`
-#      (a bare item is public in Blood today).
+#      (a bare item is public in Blood today);
+#   5. the version of package.blood is the one of the install lines (README.md, docs/install.md), of every example
+#      package and of the newest numbered section of CHANGELOG.md, and BLOOD_VERSION of the CI file is the
+#      `toolchain` of workspace.blood.
 # It needs Blood on the PATH and no network. Usage: tests/structure.sh
 set -eu
 
@@ -112,6 +115,24 @@ for file in "${library[@]}"; do
         }
     ' "$file")
 done
+
+# 5
+quoted_after() { sed -n "s/^[[:space:]]*$1: \"\\([^\"]*\\)\".*/\\1/p" "$2" | head -1; }
+version=$(quoted_after version package.blood)
+[ -n "$version" ] || complain "package.blood has no version"
+for file in examples/*/package.blood; do
+    [ "$(quoted_after version "$file")" = "$version" ] || complain "$file says version $(quoted_after version "$file"), package.blood says $version"
+done
+for file in README.md docs/install.md; do
+    while read -r found; do
+        [ "$found" = "v$version" ] || complain "$file has an install line for $found, package.blood says $version"
+    done < <(grep -oE '(tag: "|bacnet\.blood@)v[0-9][^" ]*' "$file" | sed -E 's/^(tag: "|bacnet\.blood@)//')
+done
+newest=$(sed -n 's/^## \([0-9][0-9.]*\)\( .*\)\{0,1\}$/\1/p' CHANGELOG.md | head -1)
+[ "$newest" = "$version" ] || complain "the newest numbered section of CHANGELOG.md is ${newest:-missing}, package.blood says $version"
+toolchain=$(quoted_after toolchain workspace.blood)
+ci_version=$(quoted_after BLOOD_VERSION .github/workflows/ci.yml)
+[ "$ci_version" = "$toolchain" ] || complain ".github/workflows/ci.yml has BLOOD_VERSION ${ci_version:-missing}, workspace.blood has toolchain ${toolchain:-missing}"
 
 [ "$problems" -eq 0 ] || { echo "structure.sh: FAILED: $problems problem(s)" >&2; exit 1; }
 echo "ok: structure"

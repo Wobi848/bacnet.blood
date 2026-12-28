@@ -13,7 +13,7 @@ tests/structure.sh
 program. About 300 tests run in a couple of seconds. They work on byte sequences written out from
 ASHRAE 135, on frames that are cut, hostile or changed (`mutation_tests.blood`), and on a network
 in memory. `tests/structure.sh` needs only a shell and `blood map`: it checks the rules in [layout.md](layout.md) that the
-compiler does not (no file over 400 lines, no file that uses a name of a higher layer, `pub` or `priv` on every item and field). CI runs these four commands.
+compiler does not (no file over 400 lines, no file that uses a name of a higher layer, `pub` or `priv` on every item and field), and that the versions agree (`package.blood`, the install lines, the examples, the changelog, and the Blood version of CI and of `workspace.blood`). CI runs these four commands.
 
 The unit tests cover tags, values, frames (byte sequences written out from ASHRAE 135), cut-off frames,
 hostile lengths and random frames, valid frames that are cut, repeated, flipped or set to telling octets
