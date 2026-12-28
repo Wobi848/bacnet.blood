@@ -1,6 +1,6 @@
 Package {
     name: "bacnet"
-    version: "0.3.0"
+    version: "0.1.0"
     caps: [.Net, .Clock]
     test_caps: [.Fs]
 }
