@@ -1,0 +1,67 @@
+/// Why a request to a device failed, as values a caller can match on.
+namespace bacnet
+
+/// The error class of a device's Error PDU for a property (ASHRAE 135, clause 18).
+pub const ERROR_CLASS_PROPERTY: u64 = 2
+/// The error code that says the object has no such property.
+pub const ERROR_CODE_UNKNOWN_PROPERTY: u64 = 32
+
+/// What went wrong with one request. A broken socket is not in here: it fails as `std.sys.IoError`.
+@derive(Eq)
+pub enum Error {
+    /// Every attempt went unanswered within the timeout.
+    NoAnswer
+    /// The device understood the request and refused it (an Error PDU); `class` and `code` are
+    /// the numbers of ASHRAE 135, clause 18.
+    Device { class: u64, code: u64 }
+    /// The device rejected the request (a Reject PDU); `reason` is the number of clause 18.
+    Rejected { reason: u64 }
+    /// The device aborted the request (an Abort PDU); `reason` is the number of clause 18.
+    Aborted { reason: u64 }
+    /// The device answers in segments, which this library cannot put together yet.
+    Segmented
+    /// The device's answer does not follow the encoding, or does not say what the request asked for.
+    BadMessage { why: str }
+}
+
+/// The error as a sentence for a person, for example "no answer" or
+/// "error class property, code unknown-property".
+pub fn Error.show(error: Error) -> str {
+    match error {
+        .NoAnswer => "no answer"
+        .Device { class, code } => error_text(class, code)
+        .Rejected { reason } => "the device rejected the request, reason $reason"
+        .Aborted { reason } => "the device aborted the request, reason $reason"
+        .Segmented => "the answer comes in segments, which is not supported"
+        .BadMessage { why } => "the answer cannot be read ($why)"
+    }
+}
+
+/// True when a device says the object has no such property (an object may lack a present value).
+pub fn Error.is_unknown_property(error: Error) -> bool {
+    error is .Device { class, code } && class == ERROR_CLASS_PROPERTY && code == ERROR_CODE_UNKNOWN_PROPERTY
+}
+
+/// An error class and code as text, with the names that matter when reading.
+priv fn error_text(class: u64, code: u64) -> str {
+    let class_name = match class {
+        0 => "device"
+        1 => "object"
+        2 => "property"
+        3 => "resources"
+        4 => "security"
+        5 => "services"
+        6 => "vt"
+        7 => "communication"
+        other => "$other"
+    }
+    let code_name = match code {
+        27 => "read-access-denied"
+        31 => "unknown-object"
+        32 => "unknown-property"
+        42 => "property-is-not-an-array"
+        50 => "invalid-array-index"
+        other => "$other"
+    }
+    "error class $class_name, code $code_name"
+}

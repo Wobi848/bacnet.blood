@@ -30,86 +30,88 @@ test "a search of one address finds the device that answers" {
 
 test "a device is asked for its identifier when it sends no I-Am" {
     provide { Wire.Memory(.Healthy) } {
-        let session = Session.open_at(plant_address())
-        identify(mut session)?
-        assert session.device.id.kind == 8 && session.device.id.instance == PLANT_INSTANCE
-        assert session.device.address == plant_address()
+        let client = Client.new()
+        let device = client.identify(plant_address())?
+        assert device.id.kind == 8 && device.id.instance == PLANT_INSTANCE
+        assert device.address == plant_address() && device.station is .None
     }
 }
 
 test "a present value is read" {
     provide { Wire.Memory(.Healthy) } {
-        let session = Session.open(plant_device())
-        assert read_outcome(mut session, ObjectId { kind: 0, instance: 1 }, PROPERTY_PRESENT_VALUE) == "21.5"
+        let client = Client.new()
+        assert read_outcome(mut client, ObjectId { kind: 0, instance: 1 }, PROPERTY_PRESENT_VALUE) == "21.5"
     }
 }
 
 test "a lost answer is asked for again" {
     provide { Wire.Memory(.FirstRequestLost) } {
-        let session = Session.open(plant_device())
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+        let client = Client.new()
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
         // the lost request cost one wait
-        assert Wire.now() == ANSWER_WAIT_NS
+        assert Wire.now() == Options.default().timeout_ns
     }
 }
 
 test "an answer with a foreign invoke ID is ignored" {
     provide { Wire.Memory(.ForeignInvoke) } {
-        let session = Session.open(plant_device())
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+        let client = Client.new()
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
     }
 }
 
 test "a late answer to an earlier request is not taken for the answer to the next one" {
     provide { Wire.Memory(.LateDuplicate) } {
-        let session = Session.open_at(plant_address())
-        identify(mut session)?
+        let client = Client.new()
+        let device = client.identify(plant_address())?
         // the object list's length, asked after identify, is not answered by identify's second answer
-        assert count_objects(mut session)? == 5
-        assert session.next_invoke == 2
+        assert client.count_objects(device)? == 5
+        assert client.next_invoke == 2
     }
 }
 
 test "an answer for another property, object or index is ignored" {
     for scenario in [Scenario.WrongProperty, Scenario.WrongObject, Scenario.WrongIndex] {
         provide { Wire.Memory(scenario) } {
-            let session = Session.open(plant_device())
-            assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
-            let at_index = Session.open(plant_device())
-            assert count_objects(mut at_index)? == 5
+            let client = Client.new()
+            assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+            assert client.count_objects(plant_device())? == 5
         }
     }
 }
 
 test "an answer from a station the device is not at is ignored" {
     provide { Wire.Memory(.ForeignStation) } {
-        let session = Session.open(plant_device())
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+        let client = Client.new()
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
     }
 }
 
-test "an answer that cannot be read is reported for its property, and the list goes on" {
+test "an answer that cannot be read is a bad message for its property, and the list goes on" {
     provide { Wire.Memory(.GarbledName) } {
-        let session = Session.open(plant_device())
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == "the answer cannot be read (the message ends too early)"
+        let client = Client.new()
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == "the answer cannot be read (the message ends too early)"
+        assert client.read_failure(plant_id(), PROPERTY_OBJECT_NAME) == .BadMessage { why: "the message ends too early" }
         // the name is lost, the present value and the next object are not
-        let entry = read_entry(mut session, 2)?
+        let entry = client.read_entry(plant_device(), 2)?
         assert entry.object is .Some(object) && object.show() == "analog-input 1"
-        assert entry.value == "21.5" && entry.name == ""
-        assert entry.problems == ["analog-input 1: name: the answer cannot be read (the message ends too early)"]
-        assert entry_line(mut session, 3) == "binary-value 2||1|1"
+        assert entry.present_value.len() == 1 && entry.present_value[0].show() == "21.5" && entry.name is .None
+        assert entry.problems.len() == 1
+        assert entry.problems[0].show() == "analog-input 1: object-name: the answer cannot be read (the message ends too early)"
+        assert entry_line(mut client, 3) == "binary-value 2||1|1"
     }
 }
 
-test "a device that answers a search but no read is listed with an empty name, and the others go on" {
+test "a device that answers a search but no read is listed without a name, and the others go on" {
     provide { Wire.Memory(.OneDeaf) } {
         let devices = search(address(255), true, WAIT_NS)?
         assert devices.len() == 2
-        let named = name_devices(devices)?
+        let client = Client.new()
+        let named = client.name_devices(devices)?
         assert named.len() == 2
-        assert named[0].device.id.instance == 21 && named[0].name == ""
-        assert named[0].problems == ["device 21: no answer to the request for its name"]
-        assert named[1].device.id.instance == PLANT_INSTANCE && named[1].name == PLANT_NAME && named[1].problems.is_empty()
+        assert named[0].device.id.instance == 21 && named[0].name is .None
+        assert named[0].problems.len() == 1 && named[0].problems[0].show() == "device 21: object-name: no answer"
+        assert named[1].device.id.instance == PLANT_INSTANCE && named[1].name == .Some(PLANT_NAME) && named[1].problems.is_empty()
     }
 }
 
@@ -117,54 +119,75 @@ test "a device that a BBMD forwards is found at its own address" {
     provide { Wire.Memory(.Forwarded) } {
         let devices = search(address(255), true, WAIT_NS)?
         assert devices.len() == 1 && devices[0].address == address(5)
-        let session = Session.open(devices[0].clone())
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+        let client = Client.new()
+        assert read_name_outcome(mut client, devices[0].clone()) == PLANT_NAME
     }
 }
 
 test "an answer from a foreign address is ignored" {
     provide { Wire.Memory(.ForeignSender) } {
-        let session = Session.open(plant_device())
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+        let client = Client.new()
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
     }
 }
 
-test "an error answer is a refusal in words" {
+test "an error answer is an error with class and code" {
     provide { Wire.Memory(.RefusesEverything) } {
-        let session = Session.open(plant_device())
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == "error class object, code unknown-object"
+        let client = Client.new()
+        assert client.read_failure(plant_id(), PROPERTY_OBJECT_NAME) == .Device { class: 1, code: 31 }
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == "error class object, code unknown-object"
     }
 }
 
-test "a reject is a refusal in words" {
+test "a reject is an error of its own, with its reason" {
     provide { Wire.Memory(.Rejects) } {
-        let session = Session.open(plant_device())
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == "the device rejected the request, reason 9"
+        let client = Client.new()
+        assert client.read_failure(plant_id(), PROPERTY_OBJECT_NAME) == .Rejected { reason: 9 }
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == "the device rejected the request, reason 9"
     }
 }
 
 test "an object without the property is told apart from other refusals" {
     provide { Wire.Memory(.Healthy) } {
-        let session = Session.open(plant_device())
-        assert read_outcome(mut session, ObjectId { kind: 20, instance: 3 }, PROPERTY_PRESENT_VALUE) == "no such property"
+        let client = Client.new()
+        let failure = client.read_failure(ObjectId { kind: 20, instance: 3 }, PROPERTY_PRESENT_VALUE)
+        assert failure.is_unknown_property()
+        assert !(Error.NoAnswer).is_unknown_property()
     }
 }
 
 test "no answer is retried three times, then reported" {
     provide { Wire.Memory(.Silent) } {
-        let session = Session.open(plant_device())
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == "no answer"
-        assert Wire.now() == 3 * ANSWER_WAIT_NS
+        let client = Client.new()
+        assert client.read_failure(plant_id(), PROPERTY_OBJECT_NAME) == .NoAnswer
+        assert Wire.now() == 3 * Options.default().timeout_ns
+    }
+}
+
+test "the caller chooses the timeout and the attempts" {
+    provide { Wire.Memory(.Silent) } {
+        let client = Client.new()
+        client.options = Options { timeout_ns: 250_000_000, attempts: 5 }
+        assert client.read_failure(plant_id(), PROPERTY_OBJECT_NAME) == .NoAnswer
+        assert Wire.now() == 5 * 250_000_000
+    }
+}
+
+test "a request is sent at least once, and a huge timeout does not overflow" {
+    provide { Wire.Memory(.Healthy) } {
+        let client = Client.new()
+        client.options = Options { timeout_ns: std.u64.MAX, attempts: 0 }
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
     }
 }
 
 test "each read has an invoke ID of its own, and the numbers wrap" {
     provide { Wire.Memory(.Healthy) } {
-        let session = Session { device: plant_device(), next_invoke: 255 }
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
-        assert session.next_invoke == 0
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
-        assert session.next_invoke == 1
+        let client = Client { options: Options.default(), next_invoke: 255 }
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+        assert client.next_invoke == 0
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+        assert client.next_invoke == 1
     }
 }
 
@@ -172,54 +195,54 @@ test "a device behind a router is asked through the router" {
     provide { Wire.Memory(.BehindRouter) } {
         let devices = search(address(255), true, WAIT_NS)?
         assert devices.len() == 1 && devices[0].address == address(2)
-        let session = Session.open(devices[0].clone())
-        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+        let client = Client.new()
+        assert read_name_outcome(mut client, devices[0].clone()) == PLANT_NAME
     }
 }
 
 test "the object list has a length" {
     provide { Wire.Memory(.Healthy) } {
-        let session = Session.open(plant_device())
-        assert count_objects(mut session)? == 5
+        let client = Client.new()
+        assert client.count_objects(plant_device())? == 5
     }
 }
 
 test "entries carry type, name and present value, empty where there is none" {
     provide { Wire.Memory(.Healthy) } {
-        let session = Session.open(plant_device())
-        assert entry_line(mut session, 1) == "device 1001|AHU-01||0"
-        assert entry_line(mut session, 2) == "analog-input 1|Supply air temp|21.5|0"
-        assert entry_line(mut session, 3) == "binary-value 2|Filter alarm|1|0"
-        assert entry_line(mut session, 4) == "trend-log 3|Fault log||0"
+        let client = Client.new()
+        assert entry_line(mut client, 1) == "device 1001|AHU-01||0"
+        assert entry_line(mut client, 2) == "analog-input 1|Supply air temp|21.5|0"
+        assert entry_line(mut client, 3) == "binary-value 2|Filter alarm|1|0"
+        assert entry_line(mut client, 4) == "trend-log 3|Fault log||0"
     }
 }
 
 test "one object that refuses does not end the list" {
     provide { Wire.Memory(.Healthy) } {
-        let session = Session.open(plant_device())
+        let client = Client.new()
         // object 5 will not say its name; its value is still read
-        assert entry_line(mut session, 5) == "analog-value 4||7.0|1"
-        assert entry_line(mut session, 2) == "analog-input 1|Supply air temp|21.5|0"
+        assert entry_line(mut client, 5) == "analog-value 4||7.0|1"
+        assert entry_line(mut client, 2) == "analog-input 1|Supply air temp|21.5|0"
     }
 }
 
 test "an object list entry the device refuses is noted, not fatal" {
     provide { Wire.Memory(.Healthy) } {
-        let session = Session.open(plant_device())
-        let entry = read_entry(mut session, 6)?
+        let client = Client.new()
+        let entry = client.read_entry(plant_device(), 6)?
         assert entry.object is .None
         assert entry.problems.len() == 1
-        assert entry.problems[0] == "object list entry 6: error class property, code invalid-array-index"
+        assert entry.problems[0].error == .Device { class: 2, code: 50 }
+        assert entry.problems[0].show() == "device 1001: object-list[6]: error class property, code invalid-array-index"
     }
 }
 
 test "an entry read ends the run when the device stops answering" {
     provide { Wire.Memory(.Silent) } {
-        let session = Session.open(plant_device())
-        let outcome = try { read_entry(mut session, 1)?.name } catch {
-            ReadError.NoAnswer => "no answer"
-            ReadError.NoProperty => "no such property"
-            ReadError.Declined(reason) => reason.clone()
+        let client = Client.new()
+        let outcome = try { client.read_entry(plant_device(), 1)?.name ?? "" } catch {
+            Error.NoAnswer => "no answer"
+            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } => "refused"
             std.sys.IoError { .. } => "the network failed"
         }
         assert outcome == "no answer"
@@ -228,14 +251,13 @@ test "an entry read ends the run when the device stops answering" {
 
 test "an answer without a value is noted, not trusted" {
     provide { Wire.Memory(.NoValues) } {
-        let session = Session.open(plant_device())
-        let entry = read_entry(mut session, 1)?
+        let client = Client.new()
+        let entry = client.read_entry(plant_device(), 1)?
         assert entry.object is .None
-        assert entry.problems == ["object list entry 1 is empty"]
-        let counted = try { "${count_objects(mut session)?}" } catch {
-            ReadError.Declined(reason) => reason.clone()
-            ReadError.NoAnswer => "no answer"
-            ReadError.NoProperty => "no such property"
+        assert entry.problems.len() == 1 && entry.problems[0].error == .BadMessage { why: "the entry is empty" }
+        let counted = try { "${client.count_objects(plant_device())?}" } catch {
+            Error.BadMessage { why } => why.clone()
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented => "other"
             std.sys.IoError { .. } => "the network failed"
         }
         assert counted == "the object list has no length"
@@ -251,27 +273,57 @@ priv fn plant_device() -> Device {
 }
 
 /// The values of one read as text, or the failure in words.
-priv fn read_outcome(mut session: Session, object: ObjectId, property: u32) -> str needs { Wire } {
+priv fn read_outcome(mut client: Client, object: ObjectId, property: u32) -> str needs { Wire } {
     try {
-        std.text.join([value.show() for value in read(mut session, object, property, .None)?], ", ")
+        Value.show_list(client.read(plant_device(), object, property, .None)?)
     } catch {
-        ReadError.NoAnswer => "no answer"
-        ReadError.NoProperty => "no such property"
-        ReadError.Declined(reason) => reason.clone()
+        Error.NoAnswer => "no answer"
+        Error.Device { class, code } => Error.Device { class, code }.show()
+        Error.Rejected { reason } => Error.Rejected { reason }.show()
+        Error.Aborted { reason } => Error.Aborted { reason }.show()
+        Error.Segmented => Error.Segmented.show()
+        Error.BadMessage { why } => Error.BadMessage { why: why.clone() }.show()
         std.sys.IoError { .. } => "the network failed"
     }
 }
 
-/// An entry as `object|name|value|number of problems`.
-priv fn entry_line(mut session: Session, index: u32) -> str needs { Wire } {
+/// The failure of one read; the read must fail.
+priv fn Client.read_failure(mut client: Client, object: ObjectId, property: u32) -> Error needs { Wire } {
     try {
-        let entry = read_entry(mut session, index)?
-        let object = if entry.object is .Some(id) { id.show() } else { "-" }
-        "$object|${entry.name}|${entry.value}|${entry.problems.len()}"
+        let _ = client.read(plant_device(), object, property, .None)?
+        Error.BadMessage { why: "the read did not fail" }
     } catch {
-        ReadError.NoAnswer => "no answer"
-        ReadError.NoProperty => "no such property"
-        ReadError.Declined(reason) => reason.clone()
+        Error.NoAnswer => Error.NoAnswer
+        Error.Device { class, code } => Error.Device { class, code }
+        Error.Rejected { reason } => Error.Rejected { reason }
+        Error.Aborted { reason } => Error.Aborted { reason }
+        Error.Segmented => Error.Segmented
+        Error.BadMessage { why } => Error.BadMessage { why: why.clone() }
+        std.sys.IoError { .. } => Error.BadMessage { why: "the network failed" }
+    }
+}
+
+/// The name of the plant's device object read from `device`, or the failure in words.
+priv fn read_name_outcome(mut client: Client, device: Device) -> str needs { Wire } {
+    try {
+        client.read_name(device, plant_id())?
+    } catch {
+        Error.NoAnswer => "no answer"
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } => "refused"
+        std.sys.IoError { .. } => "the network failed"
+    }
+}
+
+/// An entry as `object|name|present value|number of problems`.
+priv fn entry_line(mut client: Client, index: u32) -> str needs { Wire } {
+    try {
+        let entry = client.read_entry(plant_device(), index)?
+        let object = if entry.object is .Some(id) { id.show() } else { "-" }
+        let name = entry.name ?? ""
+        "$object|$name|${Value.show_list(entry.present_value)}|${entry.problems.len()}"
+    } catch {
+        Error.NoAnswer => "no answer"
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } => "refused"
         std.sys.IoError { .. } => "the network failed"
     }
 }

@@ -152,6 +152,11 @@ pub fn Value.show(value: Value) -> str {
     }
 }
 
+/// Several values as one text, separated by commas.
+pub fn Value.show_list(values: Vec<Value>) -> str {
+    std.text.join([value.show() for value in values], ", ")
+}
+
 /// The object type names of ASHRAE 135-2020; a type of a later edition or of a vendor shows its number.
 pub fn ObjectId.show(id: ObjectId) -> str {
     let kind = match id.kind {

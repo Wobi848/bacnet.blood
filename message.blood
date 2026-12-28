@@ -32,37 +32,14 @@ pub enum Answer {
     Garbled { invoke: u8, why: str }
     /// An Error PDU: the device understood the request and says why it cannot do it.
     Error { invoke: u8, class: u64, code: u64 }
-    /// A Reject or Abort PDU, or an answer in segments; `reason` is ready to be shown.
-    Refused { invoke: u8, reason: str }
+    /// A Reject PDU, with the reason number of clause 18.
+    Reject { invoke: u8, reason: u64 }
+    /// An Abort PDU, with the reason number of clause 18.
+    Abort { invoke: u8, reason: u64 }
+    /// A ReadProperty answer that comes in segments, which is not supported.
+    Segmented { invoke: u8 }
     /// Anything this program did not ask for.
     Other
-}
-
-pub const ERROR_CLASS_PROPERTY: u64 = 2
-pub const ERROR_CODE_UNKNOWN_PROPERTY: u64 = 32
-
-/// An error class and code as text, with the names that matter when reading.
-pub fn error_text(class: u64, code: u64) -> str {
-    let class_name = match class {
-        0 => "device"
-        1 => "object"
-        2 => "property"
-        3 => "resources"
-        4 => "security"
-        5 => "services"
-        6 => "vt"
-        7 => "communication"
-        other => "$other"
-    }
-    let code_name = match code {
-        27 => "read-access-denied"
-        31 => "unknown-object"
-        32 => "unknown-property"
-        42 => "property-is-not-an-array"
-        50 => "invalid-array-index"
-        other => "$other"
-    }
-    "error class $class_name, code $code_name"
 }
 
 pub struct Incoming {
@@ -166,7 +143,7 @@ priv fn take_answer(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
 
 priv fn take_confirmed_answer(frame: [u8], mut at: u64, first: u64, invoke: u8) -> Answer fails { BadMessage } {
     match first >> 4 {
-        3 if first & 8 != 0 => .Refused { invoke, reason: "the answer comes in segments, which is not supported" }
+        3 if first & 8 != 0 => .Segmented { invoke }
         3 => {
             if take_number(frame, mut at, 1)? != READ_PROPERTY.to_u64() { return .Other }
             take_property_answer(frame, mut at, invoke)?
@@ -177,8 +154,8 @@ priv fn take_confirmed_answer(frame: [u8], mut at: u64, first: u64, invoke: u8) 
             let code = take_enumerated(frame, mut at)?
             .Error { invoke, class, code }
         }
-        6 => .Refused { invoke, reason: "the device rejected the request, reason ${take_number(frame, mut at, 1)?}" }
-        7 => .Refused { invoke, reason: "the device aborted the request, reason ${take_number(frame, mut at, 1)?}" }
+        6 => .Reject { invoke, reason: take_number(frame, mut at, 1)? }
+        7 => .Abort { invoke, reason: take_number(frame, mut at, 1)? }
         _ => .Other
     }
 }

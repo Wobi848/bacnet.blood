@@ -2,56 +2,72 @@
 /// no message that writes.
 namespace bacnet
 
-pub const ATTEMPTS: u64 = 3
-pub const ANSWER_WAIT_NS: u64 = 1_000_000_000
+const DEFAULT_TIMEOUT_NS: u64 = 1_000_000_000
+const DEFAULT_ATTEMPTS: u64 = 3
 
-/// A device as it can be reached: its address, and its station when it sits behind a router.
+/// A device as it can be reached: its object, its address, and its station when it sits behind a router.
 pub struct Device {
-    id: ObjectId
-    address: std.sys.SocketAddr
-    station: Option<Station>
+    pub id: ObjectId
+    pub address: std.sys.SocketAddr
+    pub station: Option<Station>
 }
 
-pub enum ReadError {
-    /// Every attempt went unanswered.
-    NoAnswer
-    /// The device says it has no such property (an object may lack a present value).
-    NoProperty
-    /// The device refused; the text is ready to be shown.
-    Declined(str)
+/// How long and how often a request is tried. The caller chooses; `Options.default()` is a sensible start.
+@derive(Copy, Eq)
+pub struct Options {
+    /// How long one attempt waits for its answer, in nanoseconds.
+    pub timeout_ns: u64
+    /// How often a request is sent before it counts as unanswered; at least one attempt is made.
+    pub attempts: u64
 }
 
-pub fn ReadError.show(error: ReadError) -> str {
-    match error {
-        .NoAnswer => "no answer"
-        .NoProperty => "the object does not have this property"
-        .Declined(reason) => reason.clone()
+/// One second per attempt, three attempts.
+pub fn Options.default() -> Options {
+    Options { timeout_ns: DEFAULT_TIMEOUT_NS, attempts: DEFAULT_ATTEMPTS }
+}
+
+/// What went wrong with one property of one object while a list was being read; the list goes on.
+pub struct Problem {
+    pub object: ObjectId
+    pub property: u32
+    pub index: Option<u32>
+    pub error: Error
+}
+
+/// The problem as a line for a person, for example "analog-input 1: object-name: no answer".
+pub fn Problem.show(problem: Problem) -> str {
+    let place = if problem.index is .Some(index) { "${property_name(problem.property)}[$index]" } else { property_name(problem.property) }
+    "${problem.object.show()}: $place: ${problem.error.show()}"
+}
+
+priv fn property_name(property: u32) -> str {
+    match property {
+        PROPERTY_OBJECT_IDENTIFIER => "object-identifier"
+        PROPERTY_OBJECT_LIST => "object-list"
+        PROPERTY_OBJECT_NAME => "object-name"
+        PROPERTY_PRESENT_VALUE => "present-value"
+        other => "property $other"
     }
 }
 
-/// A device and the invoke ID its next request carries; the ID tells an answer from a stray one.
-/// One session (or one counter handed on) serves all requests of a socket: a late answer to an
-/// earlier request must not carry the ID of a later one.
-pub struct Session {
-    device: Device
-    next_invoke: u8
+/// The requests of one network connection (one `Wire`). It numbers the requests, which tells an
+/// answer from a stray or a late one, so use one `Client` for all requests over one `Wire`.
+pub struct Client {
+    /// The timeout and the attempts of every request this client makes; change them as needed.
+    pub options: Options
+    priv next_invoke: u8
 }
 
-pub fn Session.open(move device: Device) -> Session {
-    Session { device, next_invoke: 0 }
-}
-
-/// A session with a device known only by its address; `identify` finds out which device it is.
-pub fn Session.open_at(address: std.sys.SocketAddr) -> Session {
-    Session.open(Device { id: ANY_DEVICE, address, station: .None })
+pub fn Client.new() -> Client {
+    Client { options: Options.default(), next_invoke: 0 }
 }
 
 /// Sends Who-Is to `target`, as a broadcast frame or (`broadcast` unset) a frame to one device, and
-/// collects the devices that answer within `wait_ns`, by instance.
+/// collects the devices that answer within `wait_ns`, ordered by instance.
 pub fn search(target: std.sys.SocketAddr, broadcast: bool, wait_ns: u64) -> Vec<Device> needs { Wire } fails { std.sys.IoError } {
     Wire.send(target, who_is(broadcast).view_of())?
     let found: Vec<Device> = []
-    let end = Wire.now() + wait_ns
+    let end = Wire.now().saturating_add(wait_ns)
     loop {
         let now = Wire.now()
         if now >= end { break }
@@ -80,15 +96,14 @@ priv fn source_of(datagram: Datagram, incoming: Incoming) -> std.sys.SocketAddr 
     datagram.from
 }
 
-/// Asks the device of `session` which device it is, for a device whose I-Am does not arrive, and
-/// puts the answer into the session.
-pub fn identify(mut session: Session) needs { Wire } fails { std.sys.IoError, ReadError } {
-    let values = read(mut session, ANY_DEVICE, PROPERTY_OBJECT_IDENTIFIER, .None)?
+/// The device at `address`, found by asking it which device it is, for a device whose I-Am does not arrive.
+pub fn Client.identify(mut client: Client, address: std.sys.SocketAddr) -> Device needs { Wire } fails { std.sys.IoError, Error } {
+    let unknown = Device { id: ANY_DEVICE, address, station: .None }
+    let values = client.read(unknown, ANY_DEVICE, PROPERTY_OBJECT_IDENTIFIER, .None)?
     if values.len() == 1 && values[0] is .Object(id) && id.kind == DEVICE_TYPE {
-        session.device.id = id
-        return
+        return Device { id, address, station: .None }
     }
-    fail ReadError.Declined("the answer does not name a device")
+    fail Error.BadMessage { why: "the answer does not name a device" }
 }
 
 /// What a request asks for, to check that an answer is about that and not about something else.
@@ -105,16 +120,30 @@ priv fn Question.is_answered_by(question: Question, object: ObjectId, property: 
     is_asked_object && property == question.property && index == question.index
 }
 
-/// One property of one object, as the values the device answers with.
-pub fn read(mut session: Session, object: ObjectId, property: u32, index: Option<u32>) -> Vec<Value> needs { Wire } fails { std.sys.IoError, ReadError } {
-    let invoke = session.next_invoke
-    session.next_invoke = invoke.wrapping_add(1)
-    let device = session.device
+/// One property of one object (of one element of it, with `index`), as the values the device
+/// answers with. It fails with `Error.NoAnswer` after all attempts, or with the device's refusal.
+pub fn Client.read(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>) -> Vec<Value> needs { Wire } fails { std.sys.IoError, Error } {
+    match move client.ask(device, object, property, index)? {
+        .Values(values) => values
+        .Failed(error) => fail error
+    }
+}
+
+/// What a device answered to one read, apart from a broken socket.
+priv enum Reply {
+    Values(Vec<Value>)
+    Failed(Error)
+}
+
+priv fn Client.ask(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>) -> Reply needs { Wire } fails { std.sys.IoError } {
+    let invoke = client.next_invoke
+    client.next_invoke = invoke.wrapping_add(1)
     let question = Question { object, property, index }
     let request = read_property(device.station, invoke, object, property, index)
-    for _ in 0..ATTEMPTS {
+    let attempts = if client.options.attempts == 0 { 1 } else { client.options.attempts }
+    for _ in 0..attempts {
         Wire.send(device.address, request.view_of())?
-        let end = Wire.now() + ANSWER_WAIT_NS
+        let end = Wire.now().saturating_add(client.options.timeout_ns)
         loop {
             let now = Wire.now()
             if now >= end { break }
@@ -123,91 +152,60 @@ pub fn read(mut session: Session, object: ObjectId, property: u32, index: Option
             if source_of(datagram, incoming) != device.address { continue }
             if incoming.station != device.station { continue }
             match move incoming.answer {
-                .Property { invoke: answered, object: got, property: got_property, index: got_index, values } if answered == invoke && question.is_answered_by(got, got_property, got_index) => return values
-                .Garbled { invoke: answered, why } if answered == invoke => fail ReadError.Declined("the answer cannot be read ($why)")
-                .Error { invoke: answered, class, code } if answered == invoke => fail refusal(class, code)
-                .Refused { invoke: answered, reason } if answered == invoke => fail ReadError.Declined(reason)
+                .Property { invoke: answered, object: got, property: got_property, index: got_index, values } if answered == invoke && question.is_answered_by(got, got_property, got_index) => return .Values(values)
+                .Garbled { invoke: answered, why } if answered == invoke => return .Failed(Error.BadMessage { why })
+                .Error { invoke: answered, class, code } if answered == invoke => return .Failed(Error.Device { class, code })
+                .Reject { invoke: answered, reason } if answered == invoke => return .Failed(Error.Rejected { reason })
+                .Abort { invoke: answered, reason } if answered == invoke => return .Failed(Error.Aborted { reason })
+                .Segmented { invoke: answered } if answered == invoke => return .Failed(Error.Segmented)
                 _ => {}
             }
         }
     }
-    fail ReadError.NoAnswer
+    .Failed(Error.NoAnswer)
 }
 
-priv fn refusal(class: u64, code: u64) -> ReadError {
-    if class == ERROR_CLASS_PROPERTY && code == ERROR_CODE_UNKNOWN_PROPERTY { return ReadError.NoProperty }
-    ReadError.Declined(error_text(class, code))
+/// The name of an object.
+pub fn Client.read_name(mut client: Client, device: Device, object: ObjectId) -> str needs { Wire } fails { std.sys.IoError, Error } {
+    Value.show_list(client.read(device, object, PROPERTY_OBJECT_NAME, .None)?)
 }
 
-/// What a device answered to a read, apart from the failures that end the whole run.
-priv enum Fetched {
-    Values(Vec<Value>)
-    /// The object has no such property, which is nothing to complain about.
-    Missing
-    /// The device refused; the text says why.
-    Refused(str)
-}
-
-/// A read whose refusal by the device is data; a missing answer and a broken socket still fail.
-priv fn fetch(mut session: Session, object: ObjectId, property: u32, index: Option<u32>) -> Fetched needs { Wire } fails { std.sys.IoError, ReadError } {
-    try {
-        Fetched.Values(read(mut session, object, property, index)?)
-    } catch {
-        ReadError.NoProperty => Fetched.Missing
-        ReadError.Declined(reason) => Fetched.Refused(reason.clone())
-        _ => ?
-    }
-}
-
-/// The values as one text, or an empty one; a refusal is noted in `problems` under `what`.
-priv fn text_or_note(fetched: Fetched, what: str, mut problems: Vec<str>) -> str {
-    match fetched {
-        .Values(values) => std.text.join([value.show() for value in values], ", ")
-        .Missing => ""
-        .Refused(reason) => {
-            problems.push("$what: $reason")
-            ""
+/// The values of a property that an object may lack. A refusal of the device is noted in
+/// `problems` and gives `.None`, and so does a missing property, which is nothing to note;
+/// only a missing answer or a broken socket fails.
+priv fn Client.read_optional(mut client: Client, device: Device, object: ObjectId, property: u32, mut problems: Vec<Problem>) -> Option<Vec<Value>> needs { Wire } fails { std.sys.IoError, Error } {
+    match move client.ask(device, object, property, .None)? {
+        .Values(values) => .Some(values)
+        .Failed(error) => {
+            if error is .NoAnswer { fail Error.NoAnswer }
+            if !error.is_unknown_property() { problems.push(Problem { object, property, index: .None, error }) }
+            .None
         }
     }
 }
 
-/// The name of an object, or an empty text with the reason in `problems`.
-pub fn read_name(mut session: Session, object: ObjectId, mut problems: Vec<str>) -> str needs { Wire } fails { std.sys.IoError, ReadError } {
-    text_or_note(fetch(mut session, object, PROPERTY_OBJECT_NAME, .None)?, "${object.show()}: name", mut problems)
-}
-
-/// A device of a search with its name, which is empty when the device would not give it.
+/// A device of a search with its name.
 pub struct Named {
-    device: Device
-    name: str
+    pub device: Device
+    /// `.None` when the device would not give it; `problems` says why.
+    pub name: Option<str>
     /// What went wrong with this device, to be shown without ending the search.
-    problems: Vec<str>
+    pub problems: Vec<Problem>
 }
 
 /// The names of `devices`, in their order. A device that answers a search but not a read is listed
-/// with an empty name and a problem; only a broken socket fails.
-pub fn name_devices(devices: Vec<Device>) -> Vec<Named> needs { Wire } fails { std.sys.IoError } {
+/// without a name and with a problem; only a broken socket fails.
+pub fn Client.name_devices(mut client: Client, devices: Vec<Device>) -> Vec<Named> needs { Wire } fails { std.sys.IoError } {
     let named: Vec<Named> = []
-    let next_invoke: u8 = 0
     for device in devices {
-        let session = Session { device: device.clone(), next_invoke }
-        let problems: Vec<str> = []
-        let name = try { read_name(mut session, device.id, mut problems)? } catch {
-            ReadError.NoAnswer => {
-                problems.push("${device.id.show()}: no answer to the request for its name")
-                ""
+        let problems: Vec<Problem> = []
+        let name: Option<str> = match move client.ask(device, device.id, PROPERTY_OBJECT_NAME, .None)? {
+            .Values(values) => .Some(Value.show_list(values))
+            .Failed(error) => {
+                problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_NAME, index: .None, error })
+                .None
             }
-            ReadError.NoProperty => {
-                problems.push("${device.id.show()}: the device has no name")
-                ""
-            }
-            ReadError.Declined(reason) => {
-                problems.push(reason.clone())
-                ""
-            }
-            _ => ?
         }
-        next_invoke = session.next_invoke
         named.push(Named { device: device.clone(), name, problems })
     }
     named
@@ -216,40 +214,42 @@ pub fn name_devices(devices: Vec<Device>) -> Vec<Named> needs { Wire } fails { s
 /// One line of an object list.
 pub struct Entry {
     /// `.None` when the device would not say which object this is.
-    object: Option<ObjectId>
-    name: str
+    pub object: Option<ObjectId>
+    pub name: Option<str>
     /// Empty when the object has no present value.
-    value: str
+    pub present_value: Vec<Value>
     /// What the device refused, to be shown without ending the list.
-    problems: Vec<str>
+    pub problems: Vec<Problem>
 }
 
 /// The number of objects in the device's object list.
-pub fn count_objects(mut session: Session) -> u64 needs { Wire } fails { std.sys.IoError, ReadError } {
-    let values = read(mut session, session.device.id, PROPERTY_OBJECT_LIST, .Some(0))?
+pub fn Client.count_objects(mut client: Client, device: Device) -> u64 needs { Wire } fails { std.sys.IoError, Error } {
+    let values = client.read(device, device.id, PROPERTY_OBJECT_LIST, .Some(0))?
     if values.len() == 1 && values[0] is .Unsigned(count) { return count }
-    fail ReadError.Declined("the object list has no length")
+    fail Error.BadMessage { why: "the object list has no length" }
 }
 
-/// The object at `index` (counting from 1) of the object list, with its name and present value.
+/// The object at `index` (counting from 1) of the device's object list, with its name and present value.
 /// A refusal of one object is kept in the entry; only a missing answer or a broken socket fails.
-pub fn read_entry(mut session: Session, index: u32) -> Entry needs { Wire } fails { std.sys.IoError, ReadError } {
-    let problems: Vec<str> = []
-    let listed = fetch(mut session, session.device.id, PROPERTY_OBJECT_LIST, .Some(index))?
-    let .Values(values) = listed else {
-        let _ = text_or_note(listed, "object list entry $index", mut problems)
-        if problems.is_empty() { problems.push("object list entry $index: the object has no such property") }
-        return Entry { object: .None, name: "", value: "", problems }
+pub fn Client.read_entry(mut client: Client, device: Device, index: u32) -> Entry needs { Wire } fails { std.sys.IoError, Error } {
+    let problems: Vec<Problem> = []
+    let listed = match move client.ask(device, device.id, PROPERTY_OBJECT_LIST, .Some(index))? {
+        .Values(values) => values
+        .Failed(error) => {
+            if error is .NoAnswer { fail Error.NoAnswer }
+            problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error })
+            return Entry { object: .None, name: .None, present_value: [], problems }
+        }
     }
-    let .Some(first) = values.get_cloned(0) else {
-        problems.push("object list entry $index is empty")
-        return Entry { object: .None, name: "", value: "", problems }
+    let .Some(first) = listed.get_cloned(0) else {
+        problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error: Error.BadMessage { why: "the entry is empty" } })
+        return Entry { object: .None, name: .None, present_value: [], problems }
     }
     let .Object(object) = first else {
-        problems.push("object list entry $index is not an object identifier")
-        return Entry { object: .None, name: "", value: "", problems }
+        problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error: Error.BadMessage { why: "the entry is not an object identifier" } })
+        return Entry { object: .None, name: .None, present_value: [], problems }
     }
-    let name = read_name(mut session, object, mut problems)?
-    let value = text_or_note(fetch(mut session, object, PROPERTY_PRESENT_VALUE, .None)?, "${object.show()}: present value", mut problems)
-    Entry { object: .Some(object), name, value, problems }
+    let name: Option<str> = if client.read_optional(device, object, PROPERTY_OBJECT_NAME, mut problems)? is .Some(values) { .Some(Value.show_list(values)) } else { .None }
+    let present_value = client.read_optional(device, object, PROPERTY_PRESENT_VALUE, mut problems)? ?? []
+    Entry { object: .Some(object), name, present_value, problems }
 }
