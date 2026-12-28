@@ -44,7 +44,7 @@ priv fn list_step(mut client: Client, mut cursor: ListCursor) -> str needs { Wir
         "ok"
     } catch {
         Error.NoAnswer => "no answer"
-        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => "refused"
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => "refused"
         std.sys.IoError { .. } => "network"
     }
 }
@@ -224,7 +224,7 @@ test "list_objects gives what the steps give" {
     let seen: (u64, u64, Option<u32>) = provide { Wire.LongList(device), Wire.Recorded(log) } {
         let client = Client.new()
         let list = try { client.list_objects(plant_device_of_tests())? } catch {
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => ObjectList { objects: [], problems: [] }
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => ObjectList { objects: [], problems: [] }
             std.sys.IoError { .. } => ObjectList { objects: [], problems: [] }
         }
         (list.objects.len(), list.problems.len(), if list.problems.len() == 1 { list.problems[0].index } else { .None })
@@ -256,7 +256,7 @@ priv fn run_batches(device: LongDevice, count: u64, per_request: u64, limit: u64
         while !cursor.is_finished() && sizes.len() < limit {
             // a failure other than a silent device shows as a batch that is interrupted by something else
             let batch = try { client.read_entry_batch(plant_device_of_tests(), mut cursor, per_request)? } catch {
-                Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => EntryBatch { entries: [], interrupted: .Some(Error.TooLarge) }
+                Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => EntryBatch { entries: [], interrupted: .Some(Error.TooLarge) }
                 std.sys.IoError { .. } => EntryBatch { entries: [], interrupted: .Some(Error.TooLarge) }
             }
             sizes.push(batch.entries.len())
@@ -322,7 +322,7 @@ test "read_next_entries still gives all or nothing, and leaves the cursor where 
         let cursor = EntryCursor.new([object_of(0, i.to_u32()) for i in 1..=6])
         let failed = try { client.read_next_entries(plant_device_of_tests(), mut cursor, 6)?.len() } catch {
             Error.NoAnswer => 999
-            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => 998
+            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => 998
             std.sys.IoError { .. } => 997
         }
         assert failed == 999 && cursor.done == 0
@@ -358,7 +358,7 @@ test "read_next_entries leaves the cursor where it was when the socket breaks in
         assert client.read_next_entries(plant_device_of_tests(), mut cursor, 1)?.len() == 1
         let failed = try { client.read_next_entries(plant_device_of_tests(), mut cursor, 20)?.len() } catch {
             std.sys.IoError { .. } => 997
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => 999
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => 999
         }
         assert failed == 997 && cursor.done == 1
     }

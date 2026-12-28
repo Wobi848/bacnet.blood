@@ -76,6 +76,13 @@ pub enum Answer {
     /// confirmed service the answer belongs to, `sequence` the segment's number (counting from 0,
     /// modulo 256), `window` how many segments the device sends before it wants a SegmentACK.
     Segment { invoke: u8, sequence: u8, window: u8, more: bool, service: u8, data: Vec<u8> }
+    /// A BVLC-Result of a BBMD (annex J.2.1): `code` is 0 for success, else a refusal (`RESULT_REGISTER_REFUSED`
+    /// and the like). Who sent it is for the caller to check; `Client` accepts it only from the BBMD it asked.
+    BvlcResult { code: u16 }
+    /// The Broadcast Distribution Table a BBMD gave (Read-Broadcast-Distribution-Table-Ack).
+    BroadcastTable { entries: Vec<BroadcastEntry> }
+    /// The Foreign Device Table a BBMD gave (Read-Foreign-Device-Table-Ack).
+    ForeignTable { entries: Vec<ForeignEntry> }
     /// Anything this library did not ask for or does not understand.
     Other
 }
@@ -99,10 +106,10 @@ pub enum Delivery {
 }
 
 /// Who-Is to every device, on this network and behind routers, sent as `delivery` says. The caller
-/// says which; the address it is sent to says nothing about the network's mask.
+/// says which; the address it is sent to says nothing about the network's mask. For a range of
+/// instances or one remote network, see `who_is_for`.
 pub fn who_is(delivery: Delivery) -> std.bytes.Bytes {
-    // to network 65535 (all), with 255 hops left
-    framed(if delivery is .Broadcast { BROADCAST } else { UNICAST }, b"\x01\x20\xff\xff\x00\xff\x10\x08")
+    who_is_for(delivery, Query.everyone())
 }
 
 /// ReadProperty for `property` of `object`, or of one element (`index`) of an array property. With a
@@ -198,9 +205,8 @@ pub fn parse(frame: [u8]) -> Incoming fails { BadMessage } {
     if take_number(frame, mut at, 1)? != BACNET_IP.to_u64() { fail BadMessage { why: "not BACnet/IP" } }
     let function = take_number(frame, mut at, 1)?
     if take_number(frame, mut at, 2)? != frame.len() { fail BadMessage { why: "the length does not match" } }
-    // the BVLC management functions are not supported
     if function != UNICAST.to_u64() && function != BROADCAST.to_u64() && function != FORWARDED.to_u64() {
-        return Incoming { forwarded_from: .None, station: .None, answer: .Other }
+        return Incoming { forwarded_from: .None, station: .None, answer: take_management(frame, function)? }
     }
     let forwarded_from: Option<std.sys.SocketAddr> = if function == FORWARDED.to_u64() { .Some(take_origin(frame, mut at)?) } else { .None }
     if take_number(frame, mut at, 1)? != 1 { fail BadMessage { why: "an unknown protocol version" } }
