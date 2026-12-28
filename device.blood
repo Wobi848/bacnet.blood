@@ -3,7 +3,7 @@ namespace bacnet
 
 /// What a request is limited to for a device whose maximum APDU is not known: every device of BACnet/IP
 /// takes this, and an APDU of a small device (MS/TP behind a router) that takes less says so in its I-Am.
-const UNKNOWN_DEVICE_APDU_OCTETS: u64 = 480
+priv const UNKNOWN_DEVICE_APDU_OCTETS: u64 = 480
 
 /// A device as it can be reached: its object, its address, and its station when it sits behind a router.
 pub struct Device {

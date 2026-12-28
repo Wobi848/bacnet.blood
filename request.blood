@@ -2,7 +2,7 @@
 namespace bacnet
 
 /// How many times Tseg a client waits for the next segment of an answer (clause 5.4.5.2).
-const SEGMENT_TIMEOUTS_WAITED: u64 = 4
+priv const SEGMENT_TIMEOUTS_WAITED: u64 = 4
 
 /// What a request asks for, to check that an answer is about that and not about something else.
 @derive(Copy)

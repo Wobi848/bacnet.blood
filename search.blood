@@ -48,7 +48,7 @@ priv fn collect_devices(query: Query, wait_ns: u64, bbmd: Option<std.sys.SocketA
 }
 
 /// The most frames `collect_heard` keeps; the rest of what arrives is dropped, so that a flood costs time and not memory.
-const MAX_HEARD: u64 = 8192
+priv const MAX_HEARD: u64 = 8192
 
 /// Every frame that can be read and arrives within `wait_ns`, in order of arrival. A frame that cannot be
 /// read is skipped.

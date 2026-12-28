@@ -2,11 +2,11 @@
 /// no message that writes.
 namespace bacnet
 
-const DEFAULT_TIMEOUT_NS: u64 = NANOS_PER_SECOND
-const DEFAULT_ATTEMPTS: u64 = 3
+priv const DEFAULT_TIMEOUT_NS: u64 = NANOS_PER_SECOND
+priv const DEFAULT_ATTEMPTS: u64 = 3
 /// Tseg of clause 5.4: how long a device waits for an acknowledgement of a segment, two seconds unless
 /// the network says otherwise.
-const DEFAULT_SEGMENT_TIMEOUT_NS: u64 = 2_000_000_000
+priv const DEFAULT_SEGMENT_TIMEOUT_NS: u64 = 2_000_000_000
 
 /// How long and how often a request is tried. The caller chooses; `Options.default()` is a sensible start.
 @derive(Copy, Eq)

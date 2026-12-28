@@ -2,20 +2,20 @@
 /// bytes. It knows no network. There is no function that writes a Broadcast Distribution Table.
 namespace bacnet
 
-const RESULT: u8 = 0x00
-const READ_BROADCAST_TABLE: u8 = 0x02
-const READ_BROADCAST_TABLE_ACK: u8 = 0x03
-const REGISTER_FOREIGN_DEVICE: u8 = 0x05
-const READ_FOREIGN_TABLE: u8 = 0x06
-const READ_FOREIGN_TABLE_ACK: u8 = 0x07
-const DELETE_FOREIGN_ENTRY: u8 = 0x08
-const DISTRIBUTE_BROADCAST: u8 = 0x09
+priv const RESULT: u8 = 0x00
+priv const READ_BROADCAST_TABLE: u8 = 0x02
+priv const READ_BROADCAST_TABLE_ACK: u8 = 0x03
+priv const REGISTER_FOREIGN_DEVICE: u8 = 0x05
+priv const READ_FOREIGN_TABLE: u8 = 0x06
+priv const READ_FOREIGN_TABLE_ACK: u8 = 0x07
+priv const DELETE_FOREIGN_ENTRY: u8 = 0x08
+priv const DISTRIBUTE_BROADCAST: u8 = 0x09
 /// The octets of the header every BVLC frame starts with: type, function, length.
-const BVLC_HEADER_OCTETS: u64 = 4
+priv const BVLC_HEADER_OCTETS: u64 = 4
 /// The octets of a BVLC-Result (header and result code).
-const RESULT_OCTETS: u64 = 6
+priv const RESULT_OCTETS: u64 = 6
 /// One entry of either table: an IPv4 address and a port (6 octets) and 4 octets more.
-const TABLE_ENTRY_OCTETS: u64 = 10
+priv const TABLE_ENTRY_OCTETS: u64 = 10
 
 /// The result code of a BVLC-Result that says the BBMD did what was asked.
 pub const RESULT_SUCCESS: u16 = 0x0000
@@ -53,25 +53,25 @@ pub struct ForeignEntry {
 
 /// Register-Foreign-Device (annex J.5.2): asks the BBMD to forward its broadcasts to the sender for
 /// `time_to_live` seconds.
-pub fn register_foreign_device(time_to_live: u16) -> std.bytes.Bytes {
+priv fn register_foreign_device(time_to_live: u16) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     body.push_u16_be(time_to_live)
     framed(REGISTER_FOREIGN_DEVICE, body.view_of())
 }
 
 /// Read-Broadcast-Distribution-Table (annex J.2.2).
-pub fn read_broadcast_table() -> std.bytes.Bytes {
+priv fn read_broadcast_table() -> std.bytes.Bytes {
     framed(READ_BROADCAST_TABLE, b"")
 }
 
 /// Read-Foreign-Device-Table (annex J.2.6).
-pub fn read_foreign_table() -> std.bytes.Bytes {
+priv fn read_foreign_table() -> std.bytes.Bytes {
     framed(READ_FOREIGN_TABLE, b"")
 }
 
 /// Delete-Foreign-Device-Table-Entry (annex J.2.9) for the entry of `address`. It fails with
 /// `Error.OutOfRange` for an address that is not IPv4.
-pub fn delete_foreign_entry(address: std.sys.SocketAddr) -> std.bytes.Bytes fails { Error } {
+priv fn delete_foreign_entry(address: std.sys.SocketAddr) -> std.bytes.Bytes fails { Error } {
     let body = std.bytes.Bytes.new()
     let .V4(ip) = address.ip() else { fail Error.OutOfRange }
     body.push_u32_be(ip.bits())
@@ -82,7 +82,7 @@ pub fn delete_foreign_entry(address: std.sys.SocketAddr) -> std.bytes.Bytes fail
 /// Distribute-Broadcast-To-Network (annex J.5.5) of a Who-Is: the BBMD sends it as a broadcast on its
 /// own network and to the other BBMDs, as if the sender stood there. Only a registered foreign
 /// device may ask.
-pub fn distribute_who_is(query: Query) -> std.bytes.Bytes {
+priv fn distribute_who_is(query: Query) -> std.bytes.Bytes {
     framed(DISTRIBUTE_BROADCAST, who_is_npdu(query).view_of())
 }
 

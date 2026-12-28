@@ -2,13 +2,13 @@
 /// tests can put a device simulated in memory in place of the UDP socket.
 namespace bacnet
 
-const MAX_FRAME: u64 = 1500
-const NANOS_PER_SECOND: u64 = 1_000_000_000
+priv const MAX_FRAME: u64 = 1500
+priv const NANOS_PER_SECOND: u64 = 1_000_000_000
 /// 255.255.255.255, the limited broadcast address.
 pub const LIMITED_BROADCAST: std.sys.Ipv4Addr = std.sys.Ipv4Addr { addr: 0xffff_ffff }
-const SENDER: u64 = 1
-const LIMITED_LISTENER: u64 = 2
-const SUBNET_LISTENER: u64 = 3
+priv const SENDER: u64 = 1
+priv const LIMITED_LISTENER: u64 = 2
+priv const SUBNET_LISTENER: u64 = 3
 
 /// One datagram that arrived, and who sent it.
 pub struct Datagram {

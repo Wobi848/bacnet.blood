@@ -97,7 +97,7 @@ pub fn Client.list_objects(mut client: Client, device: Device) -> ObjectList nee
 
 /// How many indexes of the object list are read with one ReadPropertyMultiple: an index takes 5 octets
 /// in the request and 12 in the answer, so the answer fits the 480 octets that every device accepts.
-const INDEXES_PER_REQUEST: u64 = 32
+priv const INDEXES_PER_REQUEST: u64 = 32
 
 /// Where `Client.read_next_objects` is in the object list of a device.
 pub struct ListCursor {

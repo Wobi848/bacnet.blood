@@ -6,7 +6,7 @@ namespace bacnet
 
 /// The most routers (and the most rejections) a search lists; what more answers is not kept, so that a
 /// flood of answers cannot grow the list without end.
-const MAX_LISTED_ROUTERS: u64 = 1024
+priv const MAX_LISTED_ROUTERS: u64 = 1024
 
 /// A router: where it is, and the networks it says it reaches.
 pub struct Router {

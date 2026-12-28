@@ -16,7 +16,7 @@ pub const MAX_OBJECT_INSTANCE: u32 = 0x3f_ffff
 /// The object type number of a device object.
 pub const DEVICE_TYPE: u32 = 8
 /// A device object's instance that every device answers as its own (clause 15.5.2).
-pub const ANY_DEVICE: ObjectId = ObjectId { bits: 8 << 22 | MAX_OBJECT_INSTANCE }
+priv const ANY_DEVICE: ObjectId = ObjectId { bits: 8 << 22 | MAX_OBJECT_INSTANCE }
 
 
 /// Why `ObjectId.new` refused its numbers.

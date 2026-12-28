@@ -2,12 +2,12 @@
 /// with the network header of clause 6.2). It knows no network.
 namespace bacnet
 
-const ALL_NETWORKS: u16 = 0xffff
-const LOWEST_NETWORK: u16 = 1
-const HIGHEST_NETWORK: u16 = 0xfffe
-const LOW_LIMIT_TAG: u8 = 0
-const HIGH_LIMIT_TAG: u8 = 1
-const WHO_IS: u8 = 8
+priv const ALL_NETWORKS: u16 = 0xffff
+priv const LOWEST_NETWORK: u16 = 1
+priv const HIGHEST_NETWORK: u16 = 0xfffe
+priv const LOW_LIMIT_TAG: u8 = 0
+priv const HIGH_LIMIT_TAG: u8 = 1
+priv const WHO_IS: u8 = 8
 
 /// The hop count of a search that says nothing else: a router drops the message when it is used up,
 /// and 255 is the standard's start value for a message that has to cross routers.
@@ -96,7 +96,7 @@ pub fn Query.accepts_station(query: Query, station: Option<Station>) -> bool {
 }
 
 /// Who-Is as `query` says, sent as `delivery` says. See `who_is` for the search of everyone.
-pub fn who_is_for(delivery: Delivery, query: Query) -> std.bytes.Bytes {
+priv fn who_is_for(delivery: Delivery, query: Query) -> std.bytes.Bytes {
     framed(function_of(delivery), who_is_npdu(query).view_of())
 }
 
