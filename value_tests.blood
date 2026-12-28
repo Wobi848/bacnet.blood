@@ -193,6 +193,12 @@ test "an object identifier keeps its type and instance in 32 bits" {
     assert object_of(27, 1).show() == "trend-log-multiple 1"
     assert object_of(25, 1).show() == "event-log 1"
     assert object_of(59, 1).show() == "lift 1"
+    assert object_of(60, 1).show() == "staging 1"
+    assert object_of(61, 1).show() == "audit-log 1"
+    assert object_of(62, 1).show() == "audit-reporter 1"
+    assert object_of(63, 1).show() == "color 1"
+    assert object_of(64, 1).show() == "color-temperature 1"
+    assert object_of(65, 1).show() == "type-65 1"
 }
 
 test "random octets never crash the value reader" (seed: u64, mut random: std.Tape) {

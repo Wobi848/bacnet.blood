@@ -1,10 +1,10 @@
 /// The object list of a device and a line for each of its objects, as few requests as the device allows.
 namespace bacnet
 
-/// How many objects `read_entries` asks about in one request. A request names an object in 11
-/// octets, so this stays far below the smallest APDU a device takes, and its answer (a name and a
-/// value per object) is mostly small enough to fit in one APDU; if not, the request is halved.
-const OBJECTS_PER_REQUEST: u64 = 20
+/// How many objects `read_entries` is best asked to read in one request: a request names an object in
+/// 11 octets, so it stays far below the smallest APDU a device takes, and the answer (a name and a
+/// value per object) mostly fits in one APDU; if not, the request is halved.
+pub const OBJECTS_PER_REQUEST: u64 = 20
 
 /// The values of a property that an object may lack. A refusal of the device is noted in
 /// `problems` and gives `.None`, and so does a missing property, which is nothing to note;
@@ -120,14 +120,15 @@ priv fn object_list_problem(device: Device, index: Option<u32>, move error: Erro
 }
 
 /// A line for each of `objects`, in their order, with name and present value, asked for with
-/// ReadPropertyMultiple, `OBJECTS_PER_REQUEST` objects at a time (see `read_many` for what happens
-/// when a device does not take that). A refusal is kept in the entry; only a missing answer or a
-/// broken socket fails.
-pub fn Client.read_entries(mut client: Client, device: Device, objects: Vec<ObjectId>) -> Vec<Entry> needs { Wire } fails { std.sys.IoError, Error } {
+/// ReadPropertyMultiple, `per_request` objects at a time (at least one; `OBJECTS_PER_REQUEST` is a
+/// good start, see `read_many` for what happens when a device cannot answer that many in one
+/// piece). A refusal is kept in the entry; only a missing answer or a broken socket fails.
+pub fn Client.read_entries(mut client: Client, device: Device, objects: Vec<ObjectId>, per_request: u64) -> Vec<Entry> needs { Wire } fails { std.sys.IoError, Error } {
     let entries: Vec<Entry> = []
+    let step = if per_request == 0 { 1 } else { per_request }
     let first: u64 = 0
     while first < objects.len() {
-        let end = if first + OBJECTS_PER_REQUEST < objects.len() { first + OBJECTS_PER_REQUEST } else { objects.len() }
+        let end = if first + step < objects.len() { first + step } else { objects.len() }
         let specs = [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }] } for object in objects[first..end]]
         for result in client.read_many(device, specs)? { entries.push(entry_of(result)) }
         first = end

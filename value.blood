@@ -376,6 +376,11 @@ pub fn ObjectId.show(id: ObjectId) -> str {
         57 => "elevator-group"
         58 => "escalator"
         59 => "lift"
+        60 => "staging"
+        61 => "audit-log"
+        62 => "audit-reporter"
+        63 => "color"
+        64 => "color-temperature"
         other => "type-$other"
     }
     "$kind ${id.instance()}"

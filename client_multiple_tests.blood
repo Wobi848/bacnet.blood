@@ -175,7 +175,7 @@ test "entries come from ReadPropertyMultiple, as the one-by-one read gives them"
             let client = Client.new()
             let device = plant_device_of_tests()
             let list = client.list_objects(device)?
-            let entries = client.read_entries(device, list.objects)?
+            let entries = client.read_entries(device, list.objects, OBJECTS_PER_REQUEST)?
             assert entries.len() == 5
             for index in 0..entries.len() {
                 let single = client.read_entry(device, (index + 1).to_u32())?
@@ -195,7 +195,7 @@ test "entries of more objects than one request holds are asked for in several" {
         let client = Client.new()
         let objects: Vec<ObjectId> = []
         for _ in 0..(2 * OBJECTS_PER_REQUEST + 5) { objects.push(object_of(0, 1)) }
-        let entries = client.read_entries(plant_device_of_tests(), objects)?
+        let entries = client.read_entries(plant_device_of_tests(), objects, OBJECTS_PER_REQUEST)?
         assert entries.len() == 45
         assert entries[44].name == .Some("Supply air temp")
     }
@@ -204,7 +204,7 @@ test "entries of more objects than one request holds are asked for in several" {
 test "a silent device ends the entries with no answer" {
     provide { Wire.Memory(.Silent) } {
         let client = Client.new()
-        let outcome = try { "${client.read_entries(plant_device_of_tests(), [object_of(0, 1)])?.len()}" } catch {
+        let outcome = try { "${client.read_entries(plant_device_of_tests(), [object_of(0, 1)], OBJECTS_PER_REQUEST)?.len()}" } catch {
             Error.NoAnswer => Error.NoAnswer.show()
             Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => "refused"
             std.sys.IoError { .. } => "the network failed"
