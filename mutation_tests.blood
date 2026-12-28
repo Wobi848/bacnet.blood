@@ -1,0 +1,357 @@
+namespace bacnet
+
+// Valid frames, changed the way a broken device or network could change them (cut, repeated, one bit
+// flipped, an octet set to a telling value such as 0, 127, 128 or 255, a piece left out), with the
+// length of the frame mostly made right again so that the parsers meet the change and not just a wrong
+// length. They go to every parser and to a running client: nothing may trap, hang or grow without
+// bound. The seeds are fixed, so a failure can be run again.
+
+const SEEDS: u64 = 2000
+/// The most sends and receives of one run of a client; a client that needs more is taken as one that does not end.
+const OPERATION_BUDGET: u64 = 20000
+
+/// An octet that sits on an edge of the encoding: empty, one, the largest short length (4), the long
+/// forms (5), the sign bit, and the largest.
+priv fn telling_octet(mut rng: std.rand.Rng) -> u8 {
+    let octets: Vec<u8> = [0, 1, 4, 5, 6, 7, 8, 15, 127, 128, 129, 253, 254, 255]
+    octets[rng.below(octets.len())]
+}
+
+/// Where a piece of up to eight octets that starts at `at` ends, within `length`.
+priv fn piece_end_of(length: u64, at: u64, mut rng: std.rand.Rng) -> u64 {
+    let end = at + 1 + rng.below(8)
+    if end < length { end } else { length }
+}
+
+/// `frame` changed in one to three ways. The length of a BACnet/IP frame is put right again in three
+/// of four cases.
+priv fn mutated(frame: [u8], mut rng: std.rand.Rng) -> Vec<u8> {
+    let out: Vec<u8> = frame.to_vec()
+    for _ in 0..1 + rng.below(3) {
+        if out.is_empty() { break }
+        let at = rng.below(out.len())
+        match rng.below(6) {
+            0 => out.truncate_zeroize(at)
+            1 => {
+                let piece_end = piece_end_of(out.len(), at, mut rng)
+                let piece = out[at..piece_end].to_vec()
+                let rest = out[piece_end..out.len()].to_vec()
+                out.truncate_zeroize(piece_end)
+                out.append_cloned(piece)
+                out.append_cloned(rest)
+            }
+            2 => out.items.set(at, out[at] ^ (1 << rng.below(8)).to_u8())
+            3 => out.items.set(at, telling_octet(mut rng))
+            4 => {
+                // one octet repeated many times: a list that goes on and on
+                let rest = out[at..out.len()].to_vec()
+                out.truncate_zeroize(at)
+                for _ in 0..1 + rng.below(300) { out.push(rest[0]) }
+                out.append_cloned(rest)
+            }
+            _ => {
+                let piece_end = piece_end_of(out.len(), at, mut rng)
+                let rest = out[piece_end..out.len()].to_vec()
+                out.truncate_zeroize(at)
+                out.append_cloned(rest)
+            }
+        }
+    }
+    if out.len() >= 4 && out[0] == 0x81 && rng.below(4) != 0 { out.put_u16_be(2, out.len().to_u16()) }
+    out
+}
+
+/// The requests the plant answers by name, as the client sends them.
+priv fn confirmed_requests() -> Vec<Vec<u8>> {
+    let plant = object_of(8, PLANT_INSTANCE)
+    let both: Vec<PropertyRef> = [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }]
+    let multiple: Option<std.bytes.Bytes> = try read_property_multiple(.None, 6, [ReadSpec { object: object_of(0, 1), properties: both }])
+    [
+        read_property(.None, 3, plant, PROPERTY_OBJECT_NAME, .None).view_of().to_vec()
+        read_property(.None, 4, plant, PROPERTY_OBJECT_LIST, .Some(1)).view_of().to_vec()
+        read_property(.None, 5, plant, PROPERTY_OBJECT_LIST, .None).view_of().to_vec()
+        (multiple ?? std.bytes.Bytes.new()).view_of().to_vec()
+    ]
+}
+
+/// Valid frames of every kind the library reads: what the plant of the in-memory network answers in
+/// several of its states, and the frames of a BBMD, a router and an I-Have.
+priv fn valid_frames() -> Vec<Vec<u8>> {
+    let frames: Vec<Vec<u8>> = confirmed_requests()
+    frames.push(who_is(.Broadcast).view_of().to_vec())
+    let confirmed: Vec<Scenario> = [.Healthy, .Segmented, .Forwarded, .BehindRouter, .RefusesEverything, .Rejects, .SmallBuffer, .GarbledName]
+    for scenario in confirmed {
+        for request in confirmed_requests() { frames.append_cloned(answers_to(scenario, request.view_of())) }
+    }
+    for scenario in [Scenario.Healthy, .Crowd, .Forwarded, .BehindRouter] { frames.append_cloned(answers_to(scenario, who_is(.Broadcast).view_of())) }
+    let registered: u64 = 0
+    for request in [register_foreign_device(60).view_of().to_vec(), read_broadcast_table().view_of().to_vec(), read_foreign_table().view_of().to_vec()] {
+        for reply in bbmd_reply(.Accepts, 0, request.view_of(), mut registered) { frames.push(reply.clone()) }
+    }
+    frames.push(result_frame(RESULT_REGISTER_REFUSED))
+    frames.push(router_frame([42, 7]))
+    frames.push(rejection_frame(1, 42))
+    frames.push(i_have(object_of(0, 1), "Supply air temp", .None))
+    frames.push(handed_on(address(3), i_am(21, .None).view_of()))
+    frames
+}
+
+/// The frames the devices of the in-memory network answer to `request` in `scenario`.
+priv fn answers_to(scenario: Scenario, request: [u8]) -> Vec<Vec<u8>> {
+    let pending = no_transaction()
+    [datagram.frame.clone() for datagram in play(scenario, 0, plant_address(), request, mut pending)]
+}
+
+/// What a parsed frame leads to when it is shown: the text of every value, object and error in it.
+priv fn shown_length(incoming: Incoming) -> u64 {
+    match incoming.answer {
+        .IAm { device, .. } => device.show().len()
+        .Property { object, values, .. } => object.show().len() + Value.show_list(values).len()
+        .Multiple { results, .. } => {
+            let length: u64 = 0
+            for result in results {
+                length += result.object.show().len()
+                for property in result.results {
+                    match property.outcome {
+                        .Values(values) => length += Value.show_list(values).len()
+                        .Failed(error) => length += error.show().len()
+                    }
+                }
+            }
+            length
+        }
+        .Error { class, code, .. } => Error.Device { class, code }.show().len()
+        .BvlcResult { code } => Error.BbmdRefused { code }.show().len()
+        .RouterRejected { reason, network } => Rejection { address: address(1), network, reason }.show().len()
+        .IHave { device, object, name } => device.show().len() + object.show().len() + printable_text(name).len()
+        _ => 0
+    }
+}
+
+test "valid frames are read before they are changed" {
+    let frames = valid_frames()
+    assert frames.len() > 30
+    let read: u64 = 0
+    for frame in frames { if (try parse(frame.view_of())) is .Ok(_) { read += 1 } }
+    assert read * 10 >= frames.len() * 8
+}
+
+test "valid frames that are cut, repeated, flipped or set to telling octets never crash the parsers" {
+    let frames = valid_frames()
+    let read: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        for frame in frames {
+            let changed = mutated(frame.view_of(), mut rng)
+            if (try parse(changed.view_of())) is .Ok(incoming) {
+                read += 1
+                let _ = shown_length(incoming)
+            }
+        }
+    }
+    // the changes leave a good part of the frames readable, so the deeper code was reached
+    assert read > 0
+}
+
+test "the segments of an answer, left out, repeated and mixed up, are put together within the limits" {
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let assembly = start_assembly()
+        for _ in 0..200 {
+            let sequence = if rng.below(3) == 0 { telling_octet(mut rng) } else { rng.below(8).to_u8() }
+            let window = if rng.below(4) == 0 { telling_octet(mut rng) } else { 4 }
+            let service = if rng.below(10) == 0 { telling_octet(mut rng) } else { 12 }
+            let data = std.rand.stream_bytes(seed, 1 + rng.below(1500))
+            let _ = try accept_segment(mut assembly, sequence, window, rng.below(10) != 0, service, data.view_of())
+            assert assembly.data.len() <= MAX_ANSWER_OCTETS && assembly.count <= MAX_ANSWER_SEGMENTS
+        }
+    }
+}
+
+priv fn plant_values() -> Vec<Vec<u8>> {
+    [
+        b"\x00".to_vec()
+        b"\x11".to_vec()
+        b"\x21\x05".to_vec()
+        b"\x32\xff\xfe".to_vec()
+        b"\x44\x41\xac\x00\x00".to_vec()
+        b"\x55\x08\x40\x35\x00\x00\x00\x00\x00\x00".to_vec()
+        b"\x75\x05\x00AHU-1".to_vec()
+        b"\x82\x04\xa0".to_vec()
+        b"\x91\x03".to_vec()
+        b"\xa4\x7e\x0c\x1c\x05".to_vec()
+        b"\xb4\x0c\x1e\x00\x00".to_vec()
+        b"\xc4\x00\x00\x00\x05".to_vec()
+        b"\x3e\x21\x01\x4e\x91\x02\x4f\x3f".to_vec()
+        b"\x2d\x08\x00\x00\x00\x00\x00\x00\x00\x00".to_vec()
+        b"\x65\x06\x00\xe4\xe4\xe4\xe4".to_vec()
+    ]
+}
+
+test "values that are cut, repeated, flipped or set to telling octets never crash the value reader" {
+    let values = plant_values()
+    let read: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        for value in values {
+            let changed = mutated(value.view_of(), mut rng)
+            let at: u64 = 0
+            while at < changed.len() {
+                let one = try take_value(changed.view_of(), mut at)
+                let .Ok(shown) = one else { break }
+                read += 1
+                let _ = shown.show().len()
+            }
+        }
+    }
+    assert read > 0
+}
+
+test "object texts that are changed never crash the object reader" {
+    let texts: Vec<str> = ["analog-input,1", "analog-input 1", "0,1", "type-99 5", "device 4194303", "binary-value, 12"]
+    let read: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        for text in texts {
+            let changed = mutated(std.bytes.of_str(text).view_of(), mut rng)
+            let object = ObjectId.parse(std.text.from_utf8_lossy(changed.view_of()))
+            read += if object is .Some(found) { found.show().len() } else { 0 }
+        }
+    }
+    assert read > 0
+}
+
+/// A count shared with a layer, for the test to see how many sends and receives a client made.
+priv fn counted() -> std.sync.Shared<std.sync.Mutex<u64>> {
+    std.sync.Shared.new_mutex<u64>(0)
+}
+
+priv fn final_count(move counter: std.sync.Shared<std.sync.Mutex<u64>>) -> u64 {
+    match std.sync.Shared.try_unwrap_mutex<u64>(move counter) {
+        .Ok(count) => count
+        .Err(handle) => {
+            std.sync.Shared.release_mutex<u64>(move handle)
+            0
+        }
+    }
+}
+
+/// What the network behind it hands out, changed in most cases, drawn from the word in `state` (the seed
+/// at first); a run that sends and receives more than
+/// `OPERATION_BUDGET` times is broken off with a broken socket, so that a client that does not end is seen.
+priv layer Wire.Mutated(state: std.sync.Shared<std.sync.Mutex<u64>>, counter: std.sync.Shared<std.sync.Mutex<u64>>): Wire needs { Wire } {
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        count_operation(counter)?
+        Wire.send(to, frame)?
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        count_operation(counter)?
+        let heard = Wire.receive(timeout_ns)?
+        let .Some(datagram) = heard else { return .None }
+        let frame = std.sync.Shared.with_mutex<u64, Vec<u8>>(state) { mut word =>
+            let rng = std.rand.seeded(word)
+            word = rng.next()
+            if rng.below(5) == 0 { return datagram.frame.clone() }
+            mutated(datagram.frame.view_of(), mut rng)
+        }
+        .Some(Datagram { from: datagram.from, frame })
+    }
+    ..
+}
+
+priv fn count_operation(counter: std.sync.Shared<std.sync.Mutex<u64>>) fails { std.sys.IoError } {
+    let operations = std.sync.Shared.with_mutex<u64, u64>(counter) { mut count =>
+        count += 1
+        count
+    }
+    if operations > OPERATION_BUDGET { fail std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, path: "" } }
+}
+
+/// Every call of the client that reads from a device, one after the other; whatever fails is as good as what works.
+priv fn read_from_plant(mut client: Client) needs { Wire } {
+    let device = plant_device()
+    let object = object_of(0, 1)
+    let _: Option<Device> = try client.identify(plant_address())
+    let _: Option<Vec<Value>> = try client.read(device, object, PROPERTY_PRESENT_VALUE, .None)
+    let _: Option<str> = try client.read_name(device, object)
+    let _: Option<Vec<ObjectResult>> = try client.read_many(device, [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_ALL, index: .None }] }, ReadSpec { object: device.id, properties: [PropertyRef { property: PROPERTY_OBJECT_LIST, index: .None }] }])
+    let listed: Option<ObjectList> = try client.list_objects(device)
+    if listed is .Some(list) { let _: Option<Vec<Entry>> = try client.read_entries(device, list.objects.clone(), 3) }
+    let _: Option<Vec<Outcome>> = try client.read_at_once([DeviceRead { device: device.clone(), object, property: PROPERTY_OBJECT_NAME, index: .None }, DeviceRead { device: device.clone(), object, property: PROPERTY_PRESENT_VALUE, index: .None }])
+}
+
+priv fn operations_reading(scenario: Scenario, seed: u64) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    provide { Wire.Memory(scenario), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        read_from_plant(mut client)
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+test "a client reading from a device whose answers are changed does not crash and comes to an end" {
+    let scenarios: Vec<Scenario> = [.Healthy, .Segmented, .SmallBuffer, .NoMultiple, .BehindRouter, .WholeListAborted, .SegmentsEndless, .SegmentsDrip]
+    for scenario in scenarios {
+        for seed in 0..60 {
+            assert operations_reading(scenario, seed) <= OPERATION_BUDGET
+        }
+    }
+}
+
+/// The BBMD calls of the client, one after the other.
+priv fn talk_to_bbmd(mut client: Client) needs { Wire } {
+    let registered: Option<Registration> = try client.register_foreign_device(own_address(), bbmd_address(), 60)
+    if registered is .Some(registration) {
+        let _: Option<Vec<Device>> = try search_through(mut registration, Query.everyone(), WAIT_NS)
+        let _: Option<bool> = try client.keep_registered(mut registration)
+        let _: Option<()> = try client.unregister(registration)
+    }
+    let _: Option<Vec<BroadcastEntry>> = try client.read_broadcast_table(bbmd_address())
+    let _: Option<Vec<ForeignEntry>> = try client.read_foreign_table(bbmd_address())
+}
+
+/// The searches that collect what is heard, all of them over the same list of frames.
+priv fn search_the_network() needs { Wire } {
+    let _: Option<Vec<Device>> = try search(address(255), .Broadcast, WAIT_NS)
+    let _: Option<Routers> = try search_routers(address(255), .Broadcast, .None, WAIT_NS)
+    let _: Option<Vec<Holder>> = try find_object(address(255), .Broadcast, Query.everyone(), Sought.Object(object_of(0, 1)), WAIT_NS)
+}
+
+priv fn operations_talking(behaviour: BbmdBehaviour, seed: u64) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    provide { Wire.MemoryBbmd(behaviour), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        talk_to_bbmd(mut client)
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+priv fn operations_searching(frames: Vec<Vec<u8>>, seed: u64) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    let heard = [Datagram { from: address((1 + index % 200).to_u8()), frame: frames[index].clone() } for index in 0..frames.len()]
+    provide { Wire.Heard(heard), Wire.Mutated(state, counter) } {
+        search_the_network()
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+test "a client talking to a BBMD whose answers are changed does not crash and comes to an end" {
+    for behaviour in [BbmdBehaviour.Accepts, .Forgets, .Oversized] {
+        for seed in 0..SEEDS / 10 {
+            assert operations_talking(behaviour, seed) <= OPERATION_BUDGET
+        }
+    }
+}
+
+test "searches that hear changed frames do not crash and come to an end" {
+    let frames = valid_frames()
+    for seed in 0..SEEDS / 10 {
+        assert operations_searching(frames, seed) <= OPERATION_BUDGET
+    }
+}

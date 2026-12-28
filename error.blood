@@ -2,26 +2,26 @@
 namespace bacnet
 
 /// The error class of a device's Error PDU for a property (ASHRAE 135, clause 18).
-pub const ERROR_CLASS_PROPERTY: u64 = 2
+priv const ERROR_CLASS_PROPERTY: u64 = 2
 /// The error code that says the object has no such property.
-pub const ERROR_CODE_UNKNOWN_PROPERTY: u64 = 32
+priv const ERROR_CODE_UNKNOWN_PROPERTY: u64 = 32
 
 /// The error class "services": the device cannot do the service, as opposed to this one request.
-const ERROR_CLASS_SERVICES: u64 = 5
+priv const ERROR_CLASS_SERVICES: u64 = 5
 
 /// The error code "service-request-denied" of the class services.
-const ERROR_CODE_SERVICE_REQUEST_DENIED: u64 = 29
+priv const ERROR_CODE_SERVICE_REQUEST_DENIED: u64 = 29
 /// The Reject reason "unrecognized-service" (clause 18.9): the device does not know the service.
-const REJECT_REASON_UNRECOGNIZED_SERVICE: u64 = 9
+priv const REJECT_REASON_UNRECOGNIZED_SERVICE: u64 = 9
 /// The Reject reason of a request that does not fit the device's buffer.
-const REJECT_REASON_BUFFER_OVERFLOW: u64 = 1
+priv const REJECT_REASON_BUFFER_OVERFLOW: u64 = 1
 
 /// The Abort reason of a device whose answer does not fit in one APDU.
-pub const ABORT_REASON_BUFFER_OVERFLOW: u64 = 1
+priv const ABORT_REASON_BUFFER_OVERFLOW: u64 = 1
 /// The Abort reason of a device that cannot send the answer in segments.
-pub const ABORT_REASON_SEGMENTATION_NOT_SUPPORTED: u64 = 4
+priv const ABORT_REASON_SEGMENTATION_NOT_SUPPORTED: u64 = 4
 /// The Abort reason of a device whose answer would be longer than its APDU allows even in segments.
-pub const ABORT_REASON_APDU_TOO_LONG: u64 = 11
+priv const ABORT_REASON_APDU_TOO_LONG: u64 = 11
 
 /// What went wrong with one request. A broken socket is not in here: it fails as `std.sys.IoError`.
 @derive(Eq)
@@ -121,4 +121,9 @@ priv fn error_text(class: u64, code: u64) -> str {
         other => "$other"
     }
     "error class $class_name, code $code_name"
+}
+
+/// The error for an answer that is well formed but does not say what the request asked.
+priv fn unasked_answer() -> Error {
+    Error.BadMessage { why: "the answer does not say what was asked" }
 }

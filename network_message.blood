@@ -1,0 +1,47 @@
+/// The messages of the network layer that this library sends and reads (ASHRAE 135, clause 6.4): the
+/// question for routers, and the answers of a router. It knows no network.
+namespace bacnet
+
+priv const WHO_IS_ROUTER_TO_NETWORK: u8 = 0x00
+priv const I_AM_ROUTER_TO_NETWORK: u8 = 0x01
+priv const REJECT_MESSAGE_TO_NETWORK: u8 = 0x03
+/// Bit 7 of the control octet of a network header: the message belongs to the network layer.
+priv const NETWORK_LAYER_MESSAGE: u8 = 0x80
+/// The octets of a network number.
+priv const NETWORK_NUMBER_OCTETS: u64 = 2
+
+/// Who-Is-Router-To-Network (clause 6.4.1) as a local broadcast, or as a frame to one address with
+/// `.Direct`: for every network, or for `network` (1 to 65,534). Routers pass it on to their other
+/// networks themselves. It fails with `Error.OutOfRange` for a network that cannot be asked for (0
+/// and 65,535).
+priv fn who_is_router(delivery: Delivery, network: Option<u16>) -> std.bytes.Bytes fails { Error } {
+    let message = std.bytes.Bytes.new()
+    message.push_byte(1)
+    message.push_byte(NETWORK_LAYER_MESSAGE)
+    message.push_byte(WHO_IS_ROUTER_TO_NETWORK)
+    if network is .Some(number) {
+        if number < LOWEST_NETWORK || number > HIGHEST_NETWORK { fail Error.OutOfRange }
+        message.push_u16_be(number)
+    }
+    framed(function_of(delivery), message.view_of())
+}
+
+/// What a network layer message says, as far as this library reads it: the networks of an
+/// I-Am-Router-To-Network and the reason of a Reject-Message-To-Network. `at` stands behind the network
+/// header.
+priv fn take_network_message(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
+    let kind = take_number(frame, mut at, 1)?
+    if kind == I_AM_ROUTER_TO_NETWORK.to_u64() {
+        if (frame.len() - at) % NETWORK_NUMBER_OCTETS != 0 { fail BadMessage { why: "a list of networks that ends inside a number" } }
+        let networks: Vec<u16> = []
+        while at < frame.len() { networks.push(take_number(frame, mut at, NETWORK_NUMBER_OCTETS)?.to_u16()) }
+        return .RouterTo { networks }
+    }
+    if kind == REJECT_MESSAGE_TO_NETWORK.to_u64() {
+        let reason = take_number(frame, mut at, 1)?
+        let network = take_number(frame, mut at, NETWORK_NUMBER_OCTETS)?.to_u16()
+        if at != frame.len() { fail BadMessage { why: "a rejection with octets after the network" } }
+        return .RouterRejected { reason, network }
+    }
+    .Other
+}

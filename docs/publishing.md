@@ -24,12 +24,14 @@ Work on a clean checkout of `main`.
   (`git filter-repo --mailmap`), then check again. Every home path, real address and site name found by the
   other two commands must go too, also from old commits.
 - [ ] **Files in the tree.** `git ls-files` lists only what should be public. Search every file for local
-  paths (`git grep -n -E '/home/|~/'`) and decide for each hit: a cache folder named in the README for the
+  paths (`git grep -n -E '/home/|~/'`) and decide for each hit: a cache folder named in docs/testing.md for the
   simulators is a setting the reader can change; a path of your own machine is not. Notes meant only for
   yourself or for tools do not belong in the public tree.
 - [ ] **No captures, addresses or names of a real site** in `tests/`, in test data or in the docs.
-- [ ] **Install lines in the README.** They say `OWNER` today. Put in `Wobi848`, and fix the sentences that
-  say only a local clone was tried. After the push, try the line in an empty folder (step 3).
+- [ ] **Install lines in the README.** They name `Wobi848/bacnet.blood` and the version of `package.blood`
+  already. Take out the one line that says the repository is not published yet (it ends with an HTML comment
+  that says so), and fix the sentences that say only a local clone was tried. After the push, try the line in an
+  empty folder (step 3).
 - [ ] **Licence and versions.** `LICENSE` is the MIT text with the right year and name; `package.blood` and
   `examples/reader/package.blood` have the version to publish; `CHANGELOG.md` has a section for it (move the
   lines from *Unreleased*).

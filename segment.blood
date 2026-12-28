@@ -15,30 +15,30 @@ pub const MAX_ANSWER_SEGMENTS: u64 = 64
 /// go on after `sequence`.
 @derive(Copy, Eq)
 priv struct Acknowledgement {
-    sequence: u8
-    window: u8
-    negative: bool
+    priv sequence: u8
+    priv window: u8
+    priv negative: bool
 }
 
 /// What a segment leads to: perhaps an acknowledgement to send, and whether the answer is complete.
 @derive(Copy)
 priv struct Reaction {
-    acknowledgement: Option<Acknowledgement>
-    complete: bool
+    priv acknowledgement: Option<Acknowledgement>
+    priv complete: bool
 }
 
 /// The segments of one answer so far.
 priv struct Assembly {
     /// The confirmed service of the first segment; every later one must name the same.
-    service: u8
+    priv service: u8
     /// The service octets of the segments that came in order.
-    data: Vec<u8>
+    priv data: Vec<u8>
     /// How many segments came in order.
-    count: u64
+    priv count: u64
     /// The sequence number the next segment must have.
-    next: u8
+    priv next: u8
     /// The sequence number last acknowledged; 255 stands before the first segment (clause 5.4.2.2).
-    acknowledged: u8
+    priv acknowledged: u8
 }
 
 priv fn start_assembly() -> Assembly {

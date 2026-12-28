@@ -4,17 +4,9 @@
 /// Disconnect-Connection-To-Network).
 namespace bacnet
 
-const WHO_IS_ROUTER_TO_NETWORK: u8 = 0x00
-const I_AM_ROUTER_TO_NETWORK: u8 = 0x01
-const REJECT_MESSAGE_TO_NETWORK: u8 = 0x03
-/// Bit 7 of the control octet of a network header: the message belongs to the network layer.
-const NETWORK_LAYER_MESSAGE: u8 = 0x80
-/// The octets of a network number.
-const NETWORK_NUMBER_OCTETS: u64 = 2
-
 /// The most routers (and the most rejections) a search lists; what more answers is not kept, so that a
 /// flood of answers cannot grow the list without end.
-const MAX_LISTED_ROUTERS: u64 = 1024
+priv const MAX_LISTED_ROUTERS: u64 = 1024
 
 /// A router: where it is, and the networks it says it reaches.
 pub struct Router {
@@ -60,22 +52,6 @@ pub struct Routers {
     pub routers: Vec<Router>
     /// The routers that said they could not pass a message on, in the order of arrival.
     pub rejections: Vec<Rejection>
-}
-
-/// Who-Is-Router-To-Network (clause 6.4.1) as a local broadcast, or as a frame to one address with
-/// `.Direct`: for every network, or for `network` (1 to 65,534). Routers pass it on to their other
-/// networks themselves. It fails with `Error.OutOfRange` for a network that cannot be asked for (0
-/// and 65,535).
-pub fn who_is_router(delivery: Delivery, network: Option<u16>) -> std.bytes.Bytes fails { Error } {
-    let message = std.bytes.Bytes.new()
-    message.push_byte(1)
-    message.push_byte(NETWORK_LAYER_MESSAGE)
-    message.push_byte(WHO_IS_ROUTER_TO_NETWORK)
-    if network is .Some(number) {
-        if number < LOWEST_NETWORK || number > HIGHEST_NETWORK { fail Error.OutOfRange }
-        message.push_u16_be(number)
-    }
-    framed(function_of(delivery), message.view_of())
 }
 
 /// Asks for routers as `who_is_router` says, sent to `target`, and collects what answers within `wait_ns`:
@@ -132,24 +108,4 @@ priv fn note_rejection(mut rejections: Vec<Rejection>, move rejection: Rejection
         if known.address == rejection.address && known.network == rejection.network && known.reason == rejection.reason { return }
     }
     rejections.push(rejection)
-}
-
-/// What a network layer message says, as far as this library reads it: the networks of an
-/// I-Am-Router-To-Network and the reason of a Reject-Message-To-Network. `at` stands behind the network
-/// header.
-priv fn take_network_message(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
-    let kind = take_number(frame, mut at, 1)?
-    if kind == I_AM_ROUTER_TO_NETWORK.to_u64() {
-        if (frame.len() - at) % NETWORK_NUMBER_OCTETS != 0 { fail BadMessage { why: "a list of networks that ends inside a number" } }
-        let networks: Vec<u16> = []
-        while at < frame.len() { networks.push(take_number(frame, mut at, NETWORK_NUMBER_OCTETS)?.to_u16()) }
-        return .RouterTo { networks }
-    }
-    if kind == REJECT_MESSAGE_TO_NETWORK.to_u64() {
-        let reason = take_number(frame, mut at, 1)?
-        let network = take_number(frame, mut at, NETWORK_NUMBER_OCTETS)?.to_u16()
-        if at != frame.len() { fail BadMessage { why: "a rejection with octets after the network" } }
-        return .RouterRejected { reason, network }
-    }
-    .Other
 }

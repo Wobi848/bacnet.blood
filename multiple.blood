@@ -39,24 +39,24 @@ pub struct ObjectResult {
 /// The request could not be built: its service octets or the station's address do not fit the
 /// length fields of a frame. A request for a device is far smaller, see `Client.read_many`.
 @derive(Eq)
-pub struct RequestTooLarge {
+priv struct RequestTooLarge {
     /// The octets of the service parameters.
     pub octets: u64
 }
 
 /// The most service octets of a request `read_property_multiple` builds, far below what a frame's
 /// 16-bit length holds whatever the station's address is.
-pub const MAX_REQUEST_OCTETS: u64 = 65_000
+priv const MAX_REQUEST_OCTETS: u64 = 65_000
 
 /// The longest address of a station: its length is one octet.
-const MAX_STATION_ADDRESS: u64 = 255
+priv const MAX_STATION_ADDRESS: u64 = 255
 
 /// ReadPropertyMultiple for the properties of `specs`: many properties of many objects in one request.
 /// `station` and `invoke` are as in `read_property`. A request must name at least one object, each
 /// with at least one property. A device takes only requests that fit its maximum APDU size, which
 /// `Client.read_many` keeps to; this fails only for one that no frame holds (`MAX_REQUEST_OCTETS`).
 /// Besides properties, `PROPERTY_ALL`, `PROPERTY_REQUIRED` and `PROPERTY_OPTIONAL` may be named.
-pub fn read_property_multiple(station: Option<Station>, invoke: u8, specs: Vec<ReadSpec>) -> std.bytes.Bytes fails { RequestTooLarge } {
+priv fn read_property_multiple(station: Option<Station>, invoke: u8, specs: Vec<ReadSpec>) -> std.bytes.Bytes fails { RequestTooLarge } {
     let parameters = multiple_parameters(specs.view_of())
     let address_octets = if station is .Some(s) { s.address.len() } else { 0 }
     if parameters.len() > MAX_REQUEST_OCTETS || address_octets > MAX_STATION_ADDRESS { fail RequestTooLarge { octets: parameters.len() } }
@@ -98,8 +98,7 @@ priv fn take_multiple_answer(data: [u8], mut at: u64, invoke: u8) -> Answer fail
 }
 
 priv fn take_object_result(data: [u8], mut at: u64) -> ObjectResult fails { BadMessage } {
-    if take_context(data, mut at, 0)? != 4 { fail BadMessage { why: "an object identifier that is not 4 octets" } }
-    let object = ObjectId.from_bits(take_number(data, mut at, 4)?.to_u32())
+    let object = take_object_context(data, mut at, 0)?
     if take_tag(data, mut at)? != (Tag { number: 1, context: true, body: .Opening }) { fail BadMessage { why: "an object without its list of results" } }
     let results: Vec<PropertyResult> = []
     while !is_closing(data, at)? {
@@ -111,16 +110,13 @@ priv fn take_object_result(data: [u8], mut at: u64) -> ObjectResult fails { BadM
 }
 
 priv fn take_property_result(data: [u8], mut at: u64) -> PropertyResult fails { BadMessage } {
-    let property_length = take_context(data, mut at, 2)?
-    if property_length == 0 || property_length > 4 { fail BadMessage { why: "a property identifier of an impossible length" } }
-    let property = take_number(data, mut at, property_length)?.to_u32()
+    let property = take_property_number(data, mut at, 2)?
     let index: Option<u32> = .None
     let ahead = at
     let tag = take_tag(data, mut ahead)?
     if tag.context && tag.number == 3 && tag.body is .Content(length) {
-        if length == 0 || length > 4 { fail BadMessage { why: "an array index of an impossible length" } }
         at = ahead
-        index = .Some(take_number(data, mut at, length)?.to_u32())
+        index = .Some(take_array_index(data, mut at, length)?)
     }
     let outcome: Outcome = match move take_nested(data, mut at, 0)? {
         .Constructed { number: 4, values } => .Values(values.clone())
@@ -139,10 +135,10 @@ priv fn refusal_of_values(values: Vec<Value>) -> Error fails { BadMessage } {
 }
 
 /// The octets that an APDU of a ReadPropertyMultiple request takes before its objects.
-const REQUEST_HEADER_OCTETS: u64 = 4
+priv const REQUEST_HEADER_OCTETS: u64 = 4
 
 /// The octets an object takes in a request besides its properties.
-const SPEC_HEADER_OCTETS: u64 = 7
+priv const SPEC_HEADER_OCTETS: u64 = 7
 
 priv fn spec_octets(spec: ReadSpec) -> u64 {
     let parameters = std.bytes.Bytes.new()

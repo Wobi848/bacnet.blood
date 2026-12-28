@@ -18,9 +18,9 @@ priv enum TagBody {
 
 @derive(Copy, Eq)
 priv struct Tag {
-    number: u8
-    context: bool
-    body: TagBody
+    priv number: u8
+    priv context: bool
+    priv body: TagBody
 }
 
 /// The `count` octets at `at`, moving `at` behind them.

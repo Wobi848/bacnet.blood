@@ -45,7 +45,7 @@ larger and needs both.
 
 ## 4. Names for more properties
 
-- **Why:** the library names eight property numbers (`PROPERTY_OBJECT_NAME`, `PROPERTY_PRESENT_VALUE`
+- **Why:** the library names seven property numbers for its callers (`PROPERTY_OBJECT_NAME`, `PROPERTY_PRESENT_VALUE`
   and so on). Everything else is asked for with a plain number, which is hard to read in code.
 - **What to do:** add constants for the properties that most objects have: description, object type, status
   flags, out of service, units, and the like. The numbers are in the standard (clause 12 and annex C). Each
@@ -62,7 +62,7 @@ larger and needs both.
   second source.
 - **What to do:** compare the table with your edition of the standard and with what your tools show.
   Report differences, or fix them with a test.
-- **Where:** `value.blood`, `ObjectId.show`.
+- **Where:** `object_id.blood`, `ObjectId.show`.
 - **How to check:** a test that lists the number and the name for each type of the standard.
 - **Difficulty:** easy if you know the standard; no Blood needed to find a mistake.
 

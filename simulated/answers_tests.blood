@@ -1,0 +1,174 @@
+/// The plant's answers as octets: what it has for each property, and the frames that carry them to the client.
+namespace bacnet
+
+priv fn number_at(frame: [u8], at: u64, count: u64) -> u64 {
+    let number: u64 = 0
+    for i in 0..count { number = number << 8 | frame[at + i].to_u64() }
+    number
+}
+
+/// What the plant has for one property: the octets of its values, or the error it refuses with.
+priv enum Reading {
+    Octets(Vec<u8>)
+    Refused { class: u8, code: u8 }
+}
+
+/// A device asked as "any device" answers with its real instance.
+priv fn resolved(asked: ObjectId) -> ObjectId {
+    if asked == ANY_DEVICE { object_of(8, 1001) } else { asked }
+}
+
+/// What the plant has for `property` (and `index`) of `asked`.
+priv fn read_of(asked: ObjectId, property: u8, index: Option<u64>) -> Reading {
+    let plant = object_of(8, 1001)
+    let objects = plant_objects()
+    let object = resolved(asked)
+    if property == PROPERTY_OBJECT_IDENTIFIER.to_u8() { return .Octets(application_object(plant)) }
+    if property == PROPERTY_MAX_APDU_LENGTH_ACCEPTED.to_u8() && object.kind() == DEVICE_TYPE { return .Octets(b"\x22\x01\xe0".to_vec()) }
+    if property == PROPERTY_OBJECT_LIST.to_u8() {
+        if index is .Some(0) { return .Octets(b"\x21\x05".to_vec()) }
+        if index is .Some(i) && i <= objects.len() { return .Octets(application_object(objects[i - 1])) }
+        if index is .None {
+            let all: Vec<u8> = []
+            for listed in objects { all.push_bytes(application_object(listed).view_of()) }
+            return .Octets(all)
+        }
+        return .Refused { class: 2, code: 50 }
+    }
+    // object 4 is one the device refuses to name
+    if property == PROPERTY_OBJECT_NAME.to_u8() && object.kind() == 2 { return .Refused { class: 2, code: 27 } }
+    if property == PROPERTY_OBJECT_NAME.to_u8() { return .Octets(character_string(name_of(object))) }
+    if property == PROPERTY_PRESENT_VALUE.to_u8() { return present_value_of(object) }
+    .Refused { class: 2, code: 32 }
+}
+
+priv fn name_of(object: ObjectId) -> str {
+    match (object.kind(), object.instance()) {
+        (8, 1001) => "AHU-01"
+        (0, 1) => "Supply air temp"
+        (5, 2) => "Filter alarm"
+        (20, 3) => "Fault log"
+        _ => ""
+    }
+}
+
+priv fn present_value_of(object: ObjectId) -> Reading {
+    match object.kind() {
+        // analog input: 21.5
+        0 => .Octets(b"\x44\x41\xac\x00\x00".to_vec())
+        // binary value: active
+        5 => .Octets(b"\x91\x01".to_vec())
+        // analog value: 7.0
+        2 => .Octets(b"\x44\x40\xe0\x00\x00".to_vec())
+        // the device and the trend log have no present value
+        _ => .Refused { class: 2, code: 32 }
+    }
+}
+
+/// What the plant answers to one ReadProperty.
+priv fn answer(invoke: u8, asked: ObjectId, property: u8, index: Option<u64>, source: Option<Station>) -> Vec<u8> {
+    match read_of(asked, property, index) {
+        .Octets(octets) => complex_ack(invoke, resolved(asked), property, index, octets.view_of(), source)
+        .Refused { class, code } => error_ack(invoke, class, code)
+    }
+}
+
+priv fn application_object(object: ObjectId) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0xc4)
+    octets.push_u32_be(object.bits())
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+priv fn character_string(text: str) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0x75)
+    octets.push_byte((text.len() + 1).to_u8())
+    octets.push_byte(0)
+    octets.push_str(text)
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+/// A frame to the client: BACnet/IP header, network header (with a source when behind a router).
+priv fn to_client(source: Option<Station>, apdu: [u8]) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    body.push_byte(1)
+    if source is .Some(s) {
+        body.push_byte(0x08)
+        body.push_u16_be(s.network)
+        body.push_byte(s.address.len().to_u8())
+        body.push_bytes(s.address)
+    } else {
+        body.push_byte(0)
+    }
+    body.push_bytes(apdu)
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(0x81)
+    frame.push_byte(0x0a)
+    frame.push_u16_be((body.len() + 4).to_u16())
+    frame.push_bytes(body.view_of())
+    std.bytes.Bytes.into_vec(move frame)
+}
+
+priv fn complex_ack(invoke: u8, object: ObjectId, property: u8, index: Option<u64>, values: [u8], source: Option<Station>) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x30")
+    apdu.push_byte(invoke)
+    apdu.push_bytes(b"\x0c\x0c")
+    apdu.push_u32_be(object.bits())
+    apdu.push_bytes(b"\x19")
+    apdu.push_byte(property)
+    if index is .Some(i) {
+        apdu.push_bytes(b"\x29")
+        apdu.push_byte(i.to_u8())
+    }
+    apdu.push_bytes(b"\x3e")
+    apdu.push_bytes(values)
+    apdu.push_bytes(b"\x3f")
+    to_client(source, apdu.view_of())
+}
+
+priv fn error_ack(invoke: u8, class: u8, code: u8) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x50")
+    apdu.push_byte(invoke)
+    apdu.push_bytes(b"\x0c\x91")
+    apdu.push_byte(class)
+    apdu.push_bytes(b"\x91")
+    apdu.push_byte(code)
+    to_client(.None, apdu.view_of())
+}
+
+/// A Reject for an unrecognized service.
+priv fn reject(invoke: u8) -> Vec<u8> {
+    reject_with(invoke, 9)
+}
+
+priv fn reject_with(invoke: u8, reason: u8) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x60")
+    apdu.push_byte(invoke)
+    apdu.push_byte(reason)
+    to_client(.None, apdu.view_of())
+}
+
+priv fn abort_reply(invoke: u8, reason: u8) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x71")
+    apdu.push_byte(invoke)
+    apdu.push_byte(reason)
+    to_client(.None, apdu.view_of())
+}
+
+priv fn i_am(instance: u32, source: Option<Station>) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x10\x00")
+    apdu.push_bytes(application_object(object_of(8, instance)).view_of())
+    apdu.push_bytes(b"\x22\x05\xc4\x91\x00\x21\x0f")
+    to_client(source, apdu.view_of())
+}
+
+/// An object for a test, built from numbers that are known to fit.
+priv fn object_of(kind: u32, instance: u32) -> ObjectId {
+    ObjectId.from_bits(kind << 22 | instance)
+}

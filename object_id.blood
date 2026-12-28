@@ -1,0 +1,176 @@
+/// Object identifiers: the type and the number of an object of a device, and how they read as text.
+namespace bacnet
+
+/// An object of a device: its type and its number. The two fit in 32 bits on the wire (10 for the
+/// type, 22 for the number), and the struct keeps them that way, so no value can silently turn into
+/// another object: build one with `ObjectId.new`, which refuses a number that is too large.
+@derive(Copy, Eq)
+pub struct ObjectId {
+    priv bits: u32
+}
+
+/// The largest object type number (10 bits).
+pub const MAX_OBJECT_TYPE: u32 = 0x3ff
+/// The largest object instance number (22 bits); `ANY_DEVICE` is that instance of a device.
+pub const MAX_OBJECT_INSTANCE: u32 = 0x3f_ffff
+/// The object type number of a device object.
+pub const DEVICE_TYPE: u32 = 8
+/// A device object's instance that every device answers as its own (clause 15.5.2).
+priv const ANY_DEVICE: ObjectId = ObjectId { bits: 8 << 22 | MAX_OBJECT_INSTANCE }
+
+
+/// Why `ObjectId.new` refused its numbers.
+@derive(Copy, Eq)
+pub enum ObjectIdError {
+    /// The type number is above `MAX_OBJECT_TYPE`.
+    TypeTooLarge { kind: u32 }
+    /// The instance number is above `MAX_OBJECT_INSTANCE`.
+    InstanceTooLarge { instance: u32 }
+}
+
+/// The object of this type (for example 8 for a device, `DEVICE_TYPE`) and instance. It fails with
+/// `ObjectIdError` when the type is above `MAX_OBJECT_TYPE` or the instance above `MAX_OBJECT_INSTANCE`.
+pub fn ObjectId.new(kind: u32, instance: u32) -> ObjectId fails { ObjectIdError } {
+    if kind > MAX_OBJECT_TYPE { fail ObjectIdError.TypeTooLarge { kind } }
+    if instance > MAX_OBJECT_INSTANCE { fail ObjectIdError.InstanceTooLarge { instance } }
+    ObjectId { bits: kind << 22 | instance }
+}
+
+/// The refusal of `ObjectId.new` as a sentence for a person.
+pub fn ObjectIdError.show(error: ObjectIdError) -> str {
+    match error {
+        .TypeTooLarge { kind } => "the object type $kind is above $MAX_OBJECT_TYPE"
+        .InstanceTooLarge { instance } => "the object instance $instance is above $MAX_OBJECT_INSTANCE"
+    }
+}
+
+/// The object type number, for example 8 for a device (`DEVICE_TYPE`).
+pub fn ObjectId.kind(id: ObjectId) -> u32 { id.bits >> 22 }
+
+/// The object's number within its type.
+pub fn ObjectId.instance(id: ObjectId) -> u32 { id.bits & MAX_OBJECT_INSTANCE }
+
+/// The object of the 32 bits as they stand on the wire: 10 for the type, 22 for the instance.
+pub fn ObjectId.from_bits(bits: u32) -> ObjectId {
+    ObjectId { bits }
+}
+
+/// The 32 bits of the object as they stand on the wire.
+pub fn ObjectId.bits(id: ObjectId) -> u32 { id.bits }
+
+/// The object as text, with the type name of ASHRAE 135-2020 ("analog-input 1"); a type of a
+/// later edition or of a vendor shows its number ("type-99 1").
+pub fn ObjectId.show(id: ObjectId) -> str {
+    "${object_type_name(id.kind())} ${id.instance()}"
+}
+
+/// The object read from the text of `ObjectId.show` ("analog-input 1") or "analog-input,1": the type
+/// by its name or its number ("type-99" for one without a name), then the instance, after the last comma or
+/// space. `.None` when the text is not that, or a number is too large.
+pub fn ObjectId.parse(text: str) -> Option<ObjectId> {
+    let .Some(pair) = split_object_text(text) else { return .None }
+    let word = std.text.trim(pair.before)
+    let .Some(instance) = number_of(std.text.trim(pair.after)) else { return .None }
+    if instance > MAX_OBJECT_INSTANCE.to_u64() { return .None }
+    let kind: u64 = if number_of(word) is .Some(number) { number } else { (object_type_named(word) ?? return .None).to_u64() }
+    if kind > MAX_OBJECT_TYPE.to_u64() { return .None }
+    .Some(ObjectId { bits: kind.to_u32() << 22 | instance.to_u32() })
+}
+
+/// The number the text spells, or `.None` for anything else, also a number that is too large.
+priv fn number_of(text: str) -> Option<u64> {
+    let number: Option<u64> = try std.text.parse_u64(text)
+    number
+}
+
+/// The text cut at its last comma, or else at its last space.
+priv fn split_object_text(text: str) -> Option<std.text.Pair> {
+    match try std.text.rsplit_once(text, ",") {
+        .Ok(pair) => return .Some(pair)
+        .Err(_) => {}
+    }
+    match try std.text.rsplit_once(text, " ") {
+        .Ok(pair) => .Some(pair)
+        .Err(_) => .None
+    }
+}
+
+/// The type whose name `ObjectId.show` writes as `name`.
+priv fn object_type_named(name: str) -> Option<u32> {
+    for kind in 0..=MAX_OBJECT_TYPE {
+        if object_type_name(kind) == name { return .Some(kind) }
+    }
+    .None
+}
+
+/// The name of an object type as `ObjectId.show` writes it ("type-N" for a type of a later edition or a vendor).
+priv fn object_type_name(kind: u32) -> str {
+    match kind {
+        0 => "analog-input"
+        1 => "analog-output"
+        2 => "analog-value"
+        3 => "binary-input"
+        4 => "binary-output"
+        5 => "binary-value"
+        6 => "calendar"
+        7 => "command"
+        8 => "device"
+        9 => "event-enrollment"
+        10 => "file"
+        11 => "group"
+        12 => "loop"
+        13 => "multi-state-input"
+        14 => "multi-state-output"
+        15 => "notification-class"
+        16 => "program"
+        17 => "schedule"
+        18 => "averaging"
+        19 => "multi-state-value"
+        20 => "trend-log"
+        21 => "life-safety-point"
+        22 => "life-safety-zone"
+        23 => "accumulator"
+        24 => "pulse-converter"
+        25 => "event-log"
+        26 => "global-group"
+        27 => "trend-log-multiple"
+        28 => "load-control"
+        29 => "structured-view"
+        30 => "access-door"
+        31 => "timer"
+        32 => "access-credential"
+        33 => "access-point"
+        34 => "access-rights"
+        35 => "access-user"
+        36 => "access-zone"
+        37 => "credential-data-input"
+        38 => "network-security"
+        39 => "bitstring-value"
+        40 => "characterstring-value"
+        41 => "date-pattern-value"
+        42 => "date-value"
+        43 => "datetime-pattern-value"
+        44 => "datetime-value"
+        45 => "integer-value"
+        46 => "large-analog-value"
+        47 => "octetstring-value"
+        48 => "positive-integer-value"
+        49 => "time-pattern-value"
+        50 => "time-value"
+        51 => "notification-forwarder"
+        52 => "alert-enrollment"
+        53 => "channel"
+        54 => "lighting-output"
+        55 => "binary-lighting-output"
+        56 => "network-port"
+        57 => "elevator-group"
+        58 => "escalator"
+        59 => "lift"
+        60 => "staging"
+        61 => "audit-log"
+        62 => "audit-reporter"
+        63 => "color"
+        64 => "color-temperature"
+        other => "type-$other"
+    }
+}

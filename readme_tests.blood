@@ -143,15 +143,42 @@ test "the foreign device example finds the device inside the range through a BBM
     }
 }
 
-test "every Blood block of the README is in this file" {
+/// The pages that may hold a Blood block: the README and every page of docs/ (`tests/structure.sh` sees to it that none is missing).
+priv fn documents() -> Vec<str> {
+    [
+        "README.md"
+        "CHANGELOG.md"
+        "CONTRIBUTING.md"
+        "SECURITY.md"
+        "docs/blood-notes.md"
+        "docs/features.md"
+        "docs/first-issues.md"
+        "docs/layout.md"
+        "docs/network-layer.md"
+        "docs/other-subnets.md"
+        "docs/publishing.md"
+        "docs/reader.md"
+        "docs/reading.md"
+        "docs/roadmap.md"
+        "docs/several-devices.md"
+        "docs/testing.md"
+    ]
+}
+
+test "every Blood block of the README and of the pages of docs is in this file" {
     provide { std.sys.Host } {
-        let readme = std.sys.Fs.read_text("README.md")?
         let source = std.sys.Fs.read_text("readme_tests.blood")?
-        let pieces = std.text.split(readme, "```blood\n")
-        assert pieces.len() > 3
-        for piece in pieces.slice(1, pieces.len()) {
-            let block = piece[0..std.text.find(piece, "```")?]
-            assert std.text.contains(source, block)
+        let blocks: u64 = 0
+        for document in documents() {
+            let text = std.sys.Fs.read_text(document)?
+            let pieces = std.text.split(text, "```blood\n")
+            for piece in pieces.slice(1, pieces.len()) {
+                let block = piece[0..std.text.find(piece, "```")?]
+                assert std.text.contains(source, block)
+                blocks += 1
+            }
         }
+        // the README has 3 blocks, the pages 7 more
+        assert blocks >= 10
     }
 }

@@ -1,11 +1,11 @@
-# blood-bacnet: concept and roadmap
+# bacnet.blood: concept and roadmap
 
 Status: agreed on 28 December 2026 as the way to start; the open questions below are still open.
 
 ## Goal
 
-A BACnet client library written entirely in [Blood](https://github.com/anomalyco/blood). Project
-`blood-bacnet`, package and namespace `bacnet`, MIT licence. A command line reader comes with it as
+A BACnet client library written entirely in [Blood](https://github.com/anomalyco/blood). Repository
+`bacnet.blood`, package and namespace `bacnet`, MIT licence. A command line reader comes with it as
 an example. In the long run a complete BACnet browser in Blood is to be built on it, using only the
 public interface; that is not planned yet and depends on the decision after milestone 3.
 
@@ -29,10 +29,14 @@ Each layer knows only the ones above it in this table.
 
 | Layer | Task |
 |---|---|
-| Values | tags, application types, constructed values, object IDs |
-| Messages | services, errors, rejects and aborts; network header; BACnet/IP frame |
+| Values | tags, application types, constructed values, object IDs, errors |
+| Messages | services, rejects and aborts; network header; BACnet/IP frame; what a search asks (no `Wire`, no `Client`) |
+| Network | the `Wire` service (send, receive, clock) and its UDP layer |
 | Client | invoke IDs, timeouts, retries, segments, routes to devices behind routers |
+| Services | search, reading many properties, object lists, routers, Who-Has, foreign devices, several devices at once |
 | Example `reader` | command line; uses only what is public |
+
+[layout.md](layout.md) has the files of each layer, and `tests/structure.sh` checks the rule.
 
 ## Roadmap
 

@@ -18,27 +18,18 @@ pub struct DeviceRead {
 
 /// A request for a device that is to be made.
 priv struct Ask {
-    device: Device
-    request: Request
+    priv device: Device
+    priv request: Request
 }
 
 /// A request that is open: it is waiting for an answer, or has come to its end.
 priv struct Slot {
     /// The position of the ask in the list that was given.
-    index: u64
-    pending: Pending
-    attempts_left: u64
+    priv index: u64
+    priv pending: Pending
+    priv attempts_left: u64
     /// What the request came to, once it has come to an end.
-    result: Option<Reply>
-}
-
-/// What `reply` says about one property: its values, or why there are none.
-priv fn outcome_of(move reply: Reply) -> Outcome {
-    match move reply {
-        .Values(values) => .Values(values)
-        .Failed(error) => .Failed(error)
-        .Many(_) => .Failed(Error.BadMessage { why: "the answer does not say what was asked" })
-    }
+    priv result: Option<Reply>
 }
 
 /// The properties of `reads`, each of its device, many devices at the same time (at most
@@ -58,7 +49,7 @@ pub fn Client.read_at_once(mut client: Client, reads: Vec<DeviceRead>) -> Vec<Ou
 
 /// How many devices are asked at once: the limit, and at least one.
 priv fn parallel_limit(client: Client) -> u64 {
-    if client.devices_at_once == 0 { 1 } else { client.devices_at_once }
+    at_least_one(client.devices_at_once)
 }
 
 /// The replies to `asks` in their order. See `Client.read_at_once` for how they are asked.
@@ -201,7 +192,7 @@ pub fn DeviceEntries.is_finished(job: DeviceEntries) -> bool {
 /// ones that find out whether a silent device merely drops ReadPropertyMultiple. It fails only
 /// when the socket breaks.
 pub fn Client.read_next_entries_at_once(mut client: Client, mut jobs: Vec<DeviceEntries>, per_request: u64) needs { Wire } fails { std.sys.IoError, Error } {
-    let step = if per_request == 0 { 1 } else { per_request }
+    let step = at_least_one(per_request)
     let asks: Vec<Ask> = []
     // which job and how many objects each ask holds
     let asked: Vec<(u64, u64)> = []
@@ -240,8 +231,8 @@ pub fn Client.read_next_entries_at_once(mut client: Client, mut jobs: Vec<Device
 /// The objects of the next request of the job: as many of the next `step` as fit one request to the device;
 /// none when even the first does not (`read_entry_batch` refuses it with `Error.TooLarge` in its entry).
 priv fn next_group(client: Client, job: DeviceEntries, step: u64) -> Vec<ReadSpec> {
-    let end = if job.cursor.done + step < job.cursor.objects.len() { job.cursor.done + step } else { job.cursor.objects.len() }
-    let specs = [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }] } for object in job.cursor.objects[job.cursor.done..end]]
+    let end = step_end(job.cursor, step)
+    let specs = entry_specs(job.cursor.objects[job.cursor.done..end])
     let groups = split_requests(specs.view_of(), request_limit(job.device))
     if groups.is_empty() || !fits_request(groups[0].view_of(), request_limit(job.device)) { return [] }
     groups[0].clone()

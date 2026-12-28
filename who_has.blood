@@ -3,13 +3,13 @@
 /// remote network (see `Query`).
 namespace bacnet
 
-const WHO_HAS: u8 = 7
-const OBJECT_IDENTIFIER_TAG: u8 = 2
-const OBJECT_NAME_TAG: u8 = 3
+priv const WHO_HAS: u8 = 7
+priv const OBJECT_IDENTIFIER_TAG: u8 = 2
+priv const OBJECT_NAME_TAG: u8 = 3
 /// The tag octet of a name whose length does not fit the tag itself (clause 20.2.1.3.1: 5 in the length bits).
-const EXTENDED_LENGTH: u8 = 5
+priv const EXTENDED_LENGTH: u8 = 5
 /// The octet in front of a character string that says it is UTF-8 (clause 20.2.9).
-const UTF8: u8 = 0
+priv const UTF8: u8 = 0
 
 /// The longest name a Who-Has takes, in octets of UTF-8; a longer one fails with `Error.TooLarge`. No
 /// object name of a device comes near it, and the request stays in one frame.
@@ -17,7 +17,7 @@ pub const MAX_SEARCH_NAME_OCTETS: u64 = 255
 
 /// The most devices a search for an object lists; more is not kept, so that a flood of answers cannot
 /// grow the list without end.
-const MAX_LISTED_HOLDERS: u64 = 4096
+priv const MAX_LISTED_HOLDERS: u64 = 4096
 
 /// What a Who-Has asks for.
 pub enum Sought {
@@ -37,7 +37,7 @@ pub struct Holder {
 
 /// Who-Has for `wanted`, as `delivery` says, limited as `query` says. It fails with `Error.OutOfRange`
 /// for a name that is empty and with `Error.TooLarge` for one of more than `MAX_SEARCH_NAME_OCTETS`.
-pub fn who_has_for(delivery: Delivery, query: Query, wanted: Sought) -> std.bytes.Bytes fails { Error } {
+priv fn who_has_for(delivery: Delivery, query: Query, wanted: Sought) -> std.bytes.Bytes fails { Error } {
     let npdu = search_npdu(query, WHO_HAS)
     match wanted {
         .Object(object) => {

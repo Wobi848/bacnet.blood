@@ -3,30 +3,27 @@
 /// no network. There is no service that writes.
 namespace bacnet
 
-const BACNET_IP: u8 = 0x81
-const UNICAST: u8 = 0x0a
-const BROADCAST: u8 = 0x0b
-const FORWARDED: u8 = 0x04
-const READ_PROPERTY: u8 = 12
-const READ_PROPERTY_MULTIPLE: u8 = 14
+priv const BACNET_IP: u8 = 0x81
+priv const UNICAST: u8 = 0x0a
+priv const BROADCAST: u8 = 0x0b
+priv const FORWARDED: u8 = 0x04
+priv const READ_PROPERTY: u8 = 12
+priv const READ_PROPERTY_MULTIPLE: u8 = 14
 /// A request is a confirmed request (0x00) that accepts a segmented answer (0x02).
-const SEGMENTED_ANSWER_ACCEPTED: u8 = 0x02
+priv const SEGMENTED_ANSWER_ACCEPTED: u8 = 0x02
 /// Up to 64 segments (6 in bits 6 to 4, `MAX_ANSWER_SEGMENTS`) in the first octet after the flags;
 /// the size of one (bits 3 to 0) is `max_apdu_code`.
-const SEGMENTS_64: u8 = 0x60
+priv const SEGMENTS_64: u8 = 0x60
 /// The sizes of an APDU a request can say it accepts (clause 20.1.2.5), by their codes 0 to 5.
-const APDU_SIZES: [u64; 6] = [50, 128, 206, 480, 1024, 1476]
+priv const APDU_SIZES: [u64; 6] = [50, 128, 206, 480, 1024, 1476]
 /// The smallest of them, which a device with less cannot take either.
-const MIN_APDU_OCTETS: u64 = 50
-const SEGMENT_ACK: u8 = 0x40
-const NEGATIVE_ACK: u8 = 0x02
-const ABORT: u8 = 0x70
+priv const MIN_APDU_OCTETS: u64 = 50
+priv const SEGMENT_ACK: u8 = 0x40
+priv const NEGATIVE_ACK: u8 = 0x02
+priv const ABORT: u8 = 0x70
 
 /// The largest APDU a client says it accepts, and the default of `Options.max_apdu`.
 pub const MAX_APDU_OCTETS: u64 = 1476
-
-/// The object type number of a device object.
-pub const DEVICE_TYPE: u32 = 8
 
 /// The property numbers `Client` reads, for `Client.read`.
 pub const PROPERTY_OBJECT_IDENTIFIER: u32 = 75
@@ -37,16 +34,13 @@ pub const PROPERTY_OBJECT_NAME: u32 = 77
 /// See `PROPERTY_OBJECT_IDENTIFIER`.
 pub const PROPERTY_PRESENT_VALUE: u32 = 85
 /// The max APDU length accepted of a device object.
-pub const PROPERTY_MAX_APDU_LENGTH_ACCEPTED: u32 = 62
+priv const PROPERTY_MAX_APDU_LENGTH_ACCEPTED: u32 = 62
 /// In a ReadPropertyMultiple, every property of an object (clause 15.7.3.1.1).
 pub const PROPERTY_ALL: u32 = 8
 /// In a ReadPropertyMultiple, the properties the standard requires of the object, as `PROPERTY_ALL`.
 pub const PROPERTY_REQUIRED: u32 = 105
 /// In a ReadPropertyMultiple, the optional properties the object has, as `PROPERTY_ALL`.
 pub const PROPERTY_OPTIONAL: u32 = 80
-
-/// A device object's instance that every device answers as its own (clause 15.5.2).
-pub const ANY_DEVICE: ObjectId = ObjectId { bits: 8 << 22 | MAX_OBJECT_INSTANCE }
 
 /// Where a device behind a router sits: its network and its address there.
 @derive(Eq)
@@ -178,7 +172,7 @@ priv fn network_header(station: Option<Station>, expects_reply: bool) -> std.byt
 /// The SegmentACK a client sends for the segments of an answer (clause 20.1.6): `sequence` is the
 /// last segment received in order, `window` the window the device proposed. With `negative` it
 /// says that a segment was missed, and asks the device to go on after `sequence`.
-pub fn segment_ack(station: Option<Station>, invoke: u8, sequence: u8, window: u8, negative: bool) -> std.bytes.Bytes {
+priv fn segment_ack(station: Option<Station>, invoke: u8, sequence: u8, window: u8, negative: bool) -> std.bytes.Bytes {
     let body = network_header(station, false)
     body.push_byte(if negative { SEGMENT_ACK | NEGATIVE_ACK } else { SEGMENT_ACK })
     body.push_byte(invoke)
@@ -312,16 +306,14 @@ priv fn take_unsigned(frame: [u8], mut at: u64) -> u64 fails { BadMessage } {
 }
 
 priv fn take_i_am(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
-    let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Am without its device" } }
-    if device.kind() != DEVICE_TYPE { fail BadMessage { why: "an I-Am for an object that is not a device" } }
+    let device = take_device(frame, mut at, "I-Am")?
     let max_apdu = take_unsigned(frame, mut at)?
     let _ = take_enumerated(frame, mut at)?
     .IAm { device, max_apdu, vendor: take_unsigned(frame, mut at)? }
 }
 
 priv fn take_i_have(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
-    let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without its device" } }
-    if device.kind() != DEVICE_TYPE { fail BadMessage { why: "an I-Have for an object that is not a device" } }
+    let device = take_device(frame, mut at, "I-Have")?
     let .Object(object) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without its object" } }
     let .Text(name) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without the object's name" } }
     .IHave { device, object, name }
@@ -330,17 +322,12 @@ priv fn take_i_have(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
 /// The object, property, array index and the values between the opening and the closing tag 3 of a
 /// ReadProperty answer.
 priv fn take_property_answer(frame: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
-    let object_length = take_context(frame, mut at, 0)?
-    if object_length != 4 { fail BadMessage { why: "an object identifier that is not 4 octets" } }
-    let object = ObjectId.from_bits(take_number(frame, mut at, object_length)?.to_u32())
-    let property_length = take_context(frame, mut at, 1)?
-    if property_length == 0 || property_length > 4 { fail BadMessage { why: "a property identifier of an impossible length" } }
-    let property = take_number(frame, mut at, property_length)?.to_u32()
+    let object = take_object_context(frame, mut at, 0)?
+    let property = take_property_number(frame, mut at, 1)?
     let tag = take_tag(frame, mut at)?
     let index: Option<u32> = .None
     if tag.context && tag.number == 2 && tag.body is .Content(length) {
-        if length == 0 || length > 4 { fail BadMessage { why: "an array index of an impossible length" } }
-        index = .Some(take_number(frame, mut at, length)?.to_u32())
+        index = .Some(take_array_index(frame, mut at, length)?)
         tag = take_tag(frame, mut at)?
     }
     if tag != (Tag { number: 3, context: true, body: .Opening }) { fail BadMessage { why: "an answer without a value" } }
@@ -354,4 +341,30 @@ priv fn take_property_answer(frame: [u8], mut at: u64, invoke: u8) -> Answer fai
 priv fn is_closing(frame: [u8], at: u64) -> bool fails { BadMessage } {
     let ahead = at
     take_tag(frame, mut ahead)?.body is .Closing
+}
+
+/// The object identifier in the context tag `number`, which must come next.
+priv fn take_object_context(frame: [u8], mut at: u64, number: u8) -> ObjectId fails { BadMessage } {
+    if take_context(frame, mut at, number)? != 4 { fail BadMessage { why: "an object identifier that is not 4 octets" } }
+    ObjectId.from_bits(take_number(frame, mut at, 4)?.to_u32())
+}
+
+/// The property identifier in the context tag `number`, which must come next.
+priv fn take_property_number(frame: [u8], mut at: u64, number: u8) -> u32 fails { BadMessage } {
+    let length = take_context(frame, mut at, number)?
+    if length == 0 || length > 4 { fail BadMessage { why: "a property identifier of an impossible length" } }
+    take_number(frame, mut at, length)?.to_u32()
+}
+
+/// The array index of `length` octets, the content of a context tag that was just read.
+priv fn take_array_index(frame: [u8], mut at: u64, length: u64) -> u32 fails { BadMessage } {
+    if length == 0 || length > 4 { fail BadMessage { why: "an array index of an impossible length" } }
+    take_number(frame, mut at, length)?.to_u32()
+}
+
+/// The device object an I-Am or an I-Have (`message`) starts with.
+priv fn take_device(frame: [u8], mut at: u64, message: str) -> ObjectId fails { BadMessage } {
+    let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an $message without its device" } }
+    if device.kind() != DEVICE_TYPE { fail BadMessage { why: "an $message for an object that is not a device" } }
+    device
 }

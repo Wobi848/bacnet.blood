@@ -168,6 +168,15 @@ test "no answer is retried three times, then reported" {
     }
 }
 
+test "an Options that names only what differs has the defaults for the rest" {
+    let changed = Options { attempts: 5 }
+    assert changed.attempts == 5
+    assert changed.timeout_ns == 1_000_000_000
+    assert changed.segment_timeout_ns == 2_000_000_000
+    assert changed.max_apdu == 1476
+    assert Options {} == Options.default()
+}
+
 test "the caller chooses the timeout and the attempts" {
     provide { Wire.Memory(.Silent) } {
         let client = Client.new()

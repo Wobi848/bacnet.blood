@@ -11,8 +11,10 @@
 # It takes well under a minute.
 #
 # Usage: tests/simulators.sh
-#   BACNET_SIMULATORS=DIR   the bacnetio simulators elsewhere
-#   BACNET_STACK=DIR        bacnet-stack elsewhere (its bin/bacserv is used)
+#   BACNET_SIMULATORS=DIR   the folder with the built bacnetio simulators (default: the maintainer's, see tests/lib.sh)
+#   BACNET_STACK=DIR        the folder of the built bacnet-stack 1.8.0 (its bin/bacserv is used; same default)
+#
+# It first lists what the machine lacks (programs, simulators, namespaces); docs/testing.md says how to get it.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,6 +22,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/tests/lib.sh"
 
 export PATH="$HOME/.blood/bin:$PATH"
+missing=$(missing_requirements)
+[ -z "$missing" ] || fail "this machine lacks what the parts need (docs/testing.md says how to get it):
+$missing"
 (cd "$root" && blood build bacnet_reader.main -o bacnet_reader >/dev/null) || fail "blood build failed"
 export BACNET_READER=$root/bacnet_reader
 
