@@ -53,7 +53,13 @@ pub fn ObjectId.from_bits(bits: u32) -> ObjectId {
 /// The 32 bits of the object as they stand on the wire.
 pub fn ObjectId.bits(id: ObjectId) -> u32 { id.bits }
 
-/// An application value of a property, as a device sends it.
+/// How deeply opening and closing tags may nest inside one value; a deeper one is refused.
+pub const MAX_VALUE_DEPTH: u64 = 16
+
+/// The octet that stands for "unspecified" in a `Value.Date` or `Value.Time`.
+pub const UNSPECIFIED: u8 = 255
+
+/// A value of a property, as a device sends it.
 pub enum Value {
     Null
     Boolean(bool)
@@ -61,49 +67,99 @@ pub enum Value {
     Signed(i64)
     Real(f32)
     Double(f64)
-    /// A character string (UTF-8 or ISO 8859-1 on the wire), as UTF-8.
+    /// A character string (UTF-8, ISO 8859-1, UCS-2 or UCS-4 on the wire), as UTF-8.
     Text(str)
     /// An enumeration's number; binary values and multi-state values are numbers too.
     Enumerated(u64)
     Object(ObjectId)
+    /// An octet string.
+    OctetString(Vec<u8>)
+    /// A bit string: its octets, first bit in the high bit of the first octet, and how many bits at
+    /// the end of the last octet are unused (0 to 7).
+    BitString { unused: u8, octets: Vec<u8> }
+    /// A date as its four octets of clause 20.2.12: the year minus 1900, the month (13 odd, 14 even),
+    /// the day (32 last, 33 odd, 34 even) and the weekday (1 Monday to 7 Sunday); each may be
+    /// `UNSPECIFIED`.
+    Date { year: u8, month: u8, day: u8, weekday: u8 }
+    /// A time as its four octets of clause 20.2.13; each may be `UNSPECIFIED`.
+    Time { hour: u8, minute: u8, second: u8, hundredth: u8 }
+    /// A value with a context tag, which says nothing about its type: only the property does. The
+    /// octets are the content as they stand on the wire.
+    Tagged { number: u8, octets: Vec<u8> }
+    /// The values between an opening and a closing context tag, which may be constructed again, up
+    /// to `MAX_VALUE_DEPTH` deep. A priority array is a list of values; a structure shows its fields
+    /// as `Tagged` values.
+    Constructed { number: u8, values: Vec<Value> }
     /// A value this library does not interpret; the text says why, ready to be shown.
     Unsupported(str)
 }
 
-/// The application value at `at`. A constructed value (one inside opening and closing tags) and
-/// the application types this program does not read are skipped and come back as `Unsupported`.
+/// The value at `at`: one application value, or a context tag with its content, or everything
+/// between an opening tag and its closing tag, as a tree.
 priv fn take_value(bytes: [u8], mut at: u64) -> Value fails { BadMessage } {
+    take_nested(bytes, mut at, 0)?
+}
+
+priv fn take_nested(bytes: [u8], mut at: u64, depth: u64) -> Value fails { BadMessage } {
     let tag = take_tag(bytes, mut at)?
     match tag.body {
-        .Opening => {
-            skip_constructed(bytes, mut at)?
-            return .Unsupported("constructed value")
-        }
+        .Opening => take_constructed(bytes, mut at, tag.number, depth)?
         .Closing => fail BadMessage { why: "a closing tag without its opening tag" }
         .Content(length) => take_primitive(bytes, mut at, tag, length)?
     }
 }
 
-priv fn take_primitive(bytes: [u8], mut at: u64, tag: Tag, length: u64) -> Value fails { BadMessage } {
-    if tag.context {
-        let _ = take(bytes, mut at, length)?
-        return .Unsupported("context-tagged value")
+/// The values up to the closing tag of the opening tag `number` that was just read.
+priv fn take_constructed(bytes: [u8], mut at: u64, number: u8, depth: u64) -> Value fails { BadMessage } {
+    if depth >= MAX_VALUE_DEPTH { fail BadMessage { why: "values nested more than $MAX_VALUE_DEPTH deep" } }
+    let values: Vec<Value> = []
+    loop {
+        let ahead = at
+        let next = take_tag(bytes, mut ahead)?
+        if next.body is .Closing {
+            if next.number != number { fail BadMessage { why: "the closing tag ${next.number} does not match the opening tag $number" } }
+            at = ahead
+            return .Constructed { number, values }
+        }
+        values.push(take_nested(bytes, mut at, depth + 1)?)
     }
+}
+
+priv fn take_primitive(bytes: [u8], mut at: u64, tag: Tag, length: u64) -> Value fails { BadMessage } {
+    if tag.context { return .Tagged { number: tag.number, octets: take(bytes, mut at, length)?.to_vec() } }
     match tag.number {
         0 => .Null
-        1 => .Boolean(length == 1)
+        1 => {
+            if length > 1 { fail BadMessage { why: "a boolean that is not 0 or 1" } }
+            .Boolean(length == 1)
+        }
         2 => .Unsigned(take_number(bytes, mut at, length)?)
         3 => .Signed(take_signed(bytes, mut at, length)?)
         4 => .Real(std.f32.from_bits(take_fixed(bytes, mut at, length, 4)?.to_u32()))
         5 => .Double(std.f64.from_bits(take_fixed(bytes, mut at, length, 8)?))
+        6 => .OctetString(take(bytes, mut at, length)?.to_vec())
         7 => take_text(bytes, mut at, length)?
+        8 => take_bit_string(bytes, mut at, length)?
         9 => .Enumerated(take_number(bytes, mut at, length)?)
+        10 => {
+            let four = take_fixed(bytes, mut at, length, 4)?
+            .Date { year: octet_of(four, 0), month: octet_of(four, 1), day: octet_of(four, 2), weekday: octet_of(four, 3) }
+        }
+        11 => {
+            let four = take_fixed(bytes, mut at, length, 4)?
+            .Time { hour: octet_of(four, 0), minute: octet_of(four, 1), second: octet_of(four, 2), hundredth: octet_of(four, 3) }
+        }
         12 => .Object(ObjectId.from_bits(take_fixed(bytes, mut at, length, 4)?.to_u32()))
         number => {
             let _ = take(bytes, mut at, length)?
-            .Unsupported(application_type_name(number))
+            .Unsupported("application type $number")
         }
     }
+}
+
+/// Octet `index` (0 is the first) of a number that was read from four octets.
+priv fn octet_of(four: u64, index: u64) -> u8 {
+    (four >> (8 * (3 - index)) & 0xff).to_u8()
 }
 
 /// A number that must be exactly `size` octets long.
@@ -112,30 +168,13 @@ priv fn take_fixed(bytes: [u8], mut at: u64, length: u64, size: u64) -> u64 fail
     take_number(bytes, mut at, length)?
 }
 
-/// Moves `at` behind the closing tag that matches an opening tag just read.
-priv fn skip_constructed(bytes: [u8], mut at: u64) fails { BadMessage } {
-    let depth: u64 = 1
-    while depth > 0 {
-        let tag = take_tag(bytes, mut at)?
-        match tag.body {
-            .Opening => depth += 1
-            .Closing => depth -= 1
-            .Content(length) => {
-                // an application Boolean carries its value in the length and has no content octets
-                if tag.context || tag.number != 1 { let _ = take(bytes, mut at, length)? }
-            }
-        }
-    }
-}
-
-priv fn application_type_name(number: u8) -> str {
-    match number {
-        6 => "octet string"
-        8 => "bit string"
-        10 => "date"
-        11 => "time"
-        other => "application type $other"
-    }
+/// The first octet counts the unused bits of the last one, so it is at most 7, and 0 without more octets.
+priv fn take_bit_string(bytes: [u8], mut at: u64, length: u64) -> Value fails { BadMessage } {
+    let content = take(bytes, mut at, length)?
+    if content.len() == 0 { fail BadMessage { why: "a bit string without its count of unused bits" } }
+    let unused = content[0]
+    if unused > 7 || (content.len() == 1 && unused != 0) { fail BadMessage { why: "a bit string with $unused unused bits" } }
+    .BitString { unused, octets: content[1..content.len()].to_vec() }
 }
 
 /// Two's complement in `length` octets.
@@ -148,16 +187,31 @@ priv fn take_signed(bytes: [u8], mut at: u64, length: u64) -> i64 fails { BadMes
     -(~raw & mask).to_i64() - 1
 }
 
-/// A character string: the first octet names the character set.
+/// A character string: the first octet names the character set (clause 20.2.9).
 priv fn take_text(bytes: [u8], mut at: u64, length: u64) -> Value fails { BadMessage } {
     let content = take(bytes, mut at, length)?
     if content.len() == 0 { fail BadMessage { why: "a text without its character set" } }
     let characters = content[1..content.len()]
     match content[0] {
         0 => .Text(std.text.from_utf8_lossy(characters))
+        3 => .Text(wide_characters(characters, 4)?)
+        4 => .Text(wide_characters(characters, 2)?)
         5 => .Text(latin1(characters))
         set => .Unsupported("character set $set")
     }
+}
+
+/// UCS-2 (`width` 2) or UCS-4 (`width` 4), big-endian; what is no character becomes U+FFFD.
+priv fn wide_characters(characters: [u8], width: u64) -> str fails { BadMessage } {
+    if characters.len() % width != 0 { fail BadMessage { why: "a text of $width-octet characters with a part of a character" } }
+    let text = ""
+    let at: u64 = 0
+    while at < characters.len() {
+        let code = take_number(characters, mut at, width)?
+        let is_character = code < 0x11_0000 && (code < 0xd800 || code > 0xdfff)
+        std.text.push_scalar(mut text, if is_character { code.to_u32() } else { 0xfffd })
+    }
+    text
 }
 
 priv fn latin1(characters: [u8]) -> str {
@@ -191,8 +245,66 @@ pub fn Value.show(value: Value) -> str {
         .Text(text) => text.clone()
         .Enumerated(n) => "$n"
         .Object(id) => id.show()
+        .OctetString(octets) => "0x${hex(octets.view_of())}"
+        .BitString { unused, octets } => show_bits(octets, unused)
+        .Date { year, month, day, weekday } => show_date(year, month, day, weekday)
+        .Time { hour, minute, second, hundredth } => "${show_unspecific(hour)}:${show_unspecific(minute)}:${show_unspecific(second)}.${show_unspecific(hundredth)}"
+        .Tagged { number, octets } => "[$number]0x${hex(octets.view_of())}"
+        .Constructed { number, values } => "[$number]{${Value.show_list(values)}}"
         .Unsupported(what) => "(not supported: $what)"
     }
+}
+
+priv fn hex(octets: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let text = ""
+    for octet in octets {
+        std.text.push(mut text, digits[(octet >> 4).to_u64()..(octet >> 4).to_u64() + 1])
+        std.text.push(mut text, digits[(octet & 15).to_u64()..(octet & 15).to_u64() + 1])
+    }
+    text
+}
+
+/// The bits as 0 and 1, leaving out the unused ones at the end.
+priv fn show_bits(octets: Vec<u8>, unused: u8) -> str {
+    let text = ""
+    for position in 0..octets.len() * 8 - unused.to_u64() {
+        let set = octets[position / 8] >> (7 - position % 8).to_u8() & 1 == 1
+        std.text.push(mut text, if set { "1" } else { "0" })
+    }
+    "bits $text"
+}
+
+/// A number of a date or time with two digits, or "*" when it is not specified.
+priv fn show_unspecific(octet: u8) -> str {
+    if octet == UNSPECIFIED { return "*" }
+    if octet < 10 { "0$octet" } else { "$octet" }
+}
+
+priv fn show_date(year: u8, month: u8, day: u8, weekday: u8) -> str {
+    let year_text = if year == UNSPECIFIED { "*" } else { "${1900 + year.to_u64()}" }
+    let month_text = match month {
+        13 => "odd"
+        14 => "even"
+        other => show_unspecific(other)
+    }
+    let day_text = match day {
+        32 => "last"
+        33 => "odd"
+        34 => "even"
+        other => show_unspecific(other)
+    }
+    let weekday_text = match weekday {
+        1 => " (Mon)"
+        2 => " (Tue)"
+        3 => " (Wed)"
+        4 => " (Thu)"
+        5 => " (Fri)"
+        6 => " (Sat)"
+        7 => " (Sun)"
+        _ => ""
+    }
+    "$year_text-$month_text-$day_text$weekday_text"
 }
 
 /// Several values as one text, separated by commas.

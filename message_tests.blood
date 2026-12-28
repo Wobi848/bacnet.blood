@@ -57,7 +57,7 @@ test "an answer with several values and a constructed one" {
     let incoming = parse(b"\x81\x0a\x00\x1a\x01\x00\x30\x04\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x21\x01\x4e\x91\x00\x4f\x21\x02\x3f")?
     let .Property { values, .. } = incoming.answer else { return assert false }
     assert values.len() == 3
-    assert values[0].show() == "1" && values[1].show() == "(not supported: constructed value)" && values[2].show() == "2"
+    assert values[0].show() == "1" && values[1].show() == "[4]{0}" && values[2].show() == "2"
 }
 
 test "an error answer names class and code" {
@@ -164,7 +164,13 @@ test "frames of nothing but opening tags end, they do not loop" {
     for _ in 0..200 { frame.push_byte(0x2e) }
     let sized = frame.view_of().to_vec()
     sized.items.set(3, sized.len().to_u8())
-    assert refusal_of(sized.view_of()) == "the message ends too early"
+    assert refusal_of(sized.view_of()) == "values nested more than 16 deep"
+    // and cut off before the limit, they end at the end of the frame
+    let short = std.bytes.Bytes.new()
+    short.push_bytes(b"\x81\x0a\x00\x00\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x2e\x2e\x2e")
+    let cut = short.view_of().to_vec()
+    cut.items.set(3, cut.len().to_u8())
+    assert refusal_of(cut.view_of()) == "the message ends too early"
 }
 
 test "random octets after a plausible header never crash the parser" (seed: u64, mut random: std.Tape) {
