@@ -24,26 +24,75 @@ pub enum Value {
     Text(str)
     Enumerated(u64)
     Object(ObjectId)
-    /// A type this program does not interpret yet: its application tag and the raw octets.
-    Raw { tag: u8, octets: Vec<u8> }
+    /// A value this program does not interpret; the text says why, ready to be shown.
+    Unsupported(str)
 }
 
-/// The application value at `at`.
+/// The application value at `at`. A constructed value (one inside opening and closing tags) and
+/// the application types this program does not read are skipped and come back as `Unsupported`.
 pub fn take_value(bytes: [u8], mut at: u64) -> Value fails { BadMessage } {
     let tag = take_tag(bytes, mut at)?
-    if tag.context { fail BadMessage { why: "a constructed value, not supported yet" } }
-    let .Content(length) = tag.body else { fail BadMessage { why: "a value without content" } }
+    match tag.body {
+        .Opening => {
+            skip_constructed(bytes, mut at)?
+            return .Unsupported("constructed value")
+        }
+        .Closing => fail BadMessage { why: "a closing tag without its opening tag" }
+        .Content(length) => take_primitive(bytes, mut at, tag, length)?
+    }
+}
+
+priv fn take_primitive(bytes: [u8], mut at: u64, tag: Tag, length: u64) -> Value fails { BadMessage } {
+    if tag.context {
+        let _ = take(bytes, mut at, length)?
+        return .Unsupported("context-tagged value")
+    }
     match tag.number {
         0 => .Null
         1 => .Boolean(length == 1)
         2 => .Unsigned(take_number(bytes, mut at, length)?)
         3 => .Signed(take_signed(bytes, mut at, length)?)
-        4 if length == 4 => .Real(std.f32.from_bits(take_number(bytes, mut at, 4)?.to_u32()))
-        5 if length == 8 => .Double(std.f64.from_bits(take_number(bytes, mut at, 8)?))
-        7 => .Text(text_of(take(bytes, mut at, length)?)?)
+        4 => .Real(std.f32.from_bits(take_fixed(bytes, mut at, length, 4)?.to_u32()))
+        5 => .Double(std.f64.from_bits(take_fixed(bytes, mut at, length, 8)?))
+        7 => take_text(bytes, mut at, length)?
         9 => .Enumerated(take_number(bytes, mut at, length)?)
-        12 if length == 4 => .Object(ObjectId.from_bits(take_number(bytes, mut at, 4)?.to_u32()))
-        number => .Raw { tag: number, octets: take(bytes, mut at, length)?.to_vec() }
+        12 => .Object(ObjectId.from_bits(take_fixed(bytes, mut at, length, 4)?.to_u32()))
+        number => {
+            let _ = take(bytes, mut at, length)?
+            .Unsupported(application_type_name(number))
+        }
+    }
+}
+
+/// A number that must be exactly `size` octets long.
+priv fn take_fixed(bytes: [u8], mut at: u64, length: u64, size: u64) -> u64 fails { BadMessage } {
+    if length != size { fail BadMessage { why: "a number of the wrong length" } }
+    take_number(bytes, mut at, length)?
+}
+
+/// Moves `at` behind the closing tag that matches an opening tag just read.
+priv fn skip_constructed(bytes: [u8], mut at: u64) fails { BadMessage } {
+    let depth: u64 = 1
+    while depth > 0 {
+        let tag = take_tag(bytes, mut at)?
+        match tag.body {
+            .Opening => depth += 1
+            .Closing => depth -= 1
+            .Content(length) => {
+                // an application Boolean carries its value in the length and has no content octets
+                if tag.context || tag.number != 1 { let _ = take(bytes, mut at, length)? }
+            }
+        }
+    }
+}
+
+priv fn application_type_name(number: u8) -> str {
+    match number {
+        6 => "octet string"
+        8 => "bit string"
+        10 => "date"
+        11 => "time"
+        other => "application type $other"
     }
 }
 
@@ -58,13 +107,14 @@ priv fn take_signed(bytes: [u8], mut at: u64, length: u64) -> i64 fails { BadMes
 }
 
 /// A character string: the first octet names the character set.
-priv fn text_of(content: [u8]) -> str fails { BadMessage } {
+priv fn take_text(bytes: [u8], mut at: u64, length: u64) -> Value fails { BadMessage } {
+    let content = take(bytes, mut at, length)?
     if content.len() == 0 { fail BadMessage { why: "a text without its character set" } }
     let characters = content[1..content.len()]
     match content[0] {
-        0 => std.text.from_utf8_lossy(characters)
-        5 => latin1(characters)
-        set => fail BadMessage { why: "character set $set is not supported yet" }
+        0 => .Text(std.text.from_utf8_lossy(characters))
+        5 => .Text(latin1(characters))
+        set => .Unsupported("character set $set")
     }
 }
 
@@ -98,11 +148,11 @@ pub fn Value.show(value: Value) -> str {
         .Text(text) => text.clone()
         .Enumerated(n) => "$n"
         .Object(id) => id.show()
-        .Raw { tag, octets } => "(type $tag, ${octets.len()} octets)"
+        .Unsupported(what) => "(not supported: $what)"
     }
 }
 
-/// The names of the object types a plant mostly has; others show their number.
+/// The object type names of ASHRAE 135-2020; a type of a later edition or of a vendor shows its number.
 pub fn ObjectId.show(id: ObjectId) -> str {
     let kind = match id.kind {
         0 => "analog-input"
@@ -112,17 +162,71 @@ pub fn ObjectId.show(id: ObjectId) -> str {
         4 => "binary-output"
         5 => "binary-value"
         6 => "calendar"
+        7 => "command"
         8 => "device"
+        9 => "event-enrollment"
         10 => "file"
+        11 => "group"
         12 => "loop"
         13 => "multi-state-input"
         14 => "multi-state-output"
         15 => "notification-class"
+        16 => "program"
         17 => "schedule"
+        18 => "averaging"
         19 => "multi-state-value"
         20 => "trend-log"
+        21 => "life-safety-point"
+        22 => "life-safety-zone"
+        23 => "accumulator"
+        24 => "pulse-converter"
+        25 => "event-log"
+        26 => "global-group"
+        27 => "trend-log-multiple"
+        28 => "load-control"
         29 => "structured-view"
+        30 => "access-door"
+        31 => "timer"
+        32 => "access-credential"
+        33 => "access-point"
+        34 => "access-rights"
+        35 => "access-user"
+        36 => "access-zone"
+        37 => "credential-data-input"
+        38 => "network-security"
+        39 => "bitstring-value"
+        40 => "characterstring-value"
+        41 => "date-pattern-value"
+        42 => "date-value"
+        43 => "datetime-pattern-value"
+        44 => "datetime-value"
+        45 => "integer-value"
+        46 => "large-analog-value"
+        47 => "octetstring-value"
+        48 => "positive-integer-value"
+        49 => "time-pattern-value"
+        50 => "time-value"
+        51 => "notification-forwarder"
+        52 => "alert-enrollment"
+        53 => "channel"
+        54 => "lighting-output"
+        55 => "binary-lighting-output"
+        56 => "network-port"
+        57 => "elevator-group"
+        58 => "escalator"
+        59 => "lift"
         other => "type-$other"
     }
     "$kind ${id.instance}"
+}
+
+/// A text from a device made safe to print: every control character (also a tab, a line break or
+/// an escape sequence's start) becomes a space, so a device cannot move the cursor or break columns.
+pub fn printable_text(text: str) -> str {
+    let clean = ""
+    for character in std.text.chars(text) {
+        let is_control = character < 0x20 || (character >= 0x7f && character <= 0x9f) || character == 0x2028 || character == 0x2029
+        if is_control { std.text.push_char(mut clean, std.text.Char(0x20)) } else { std.text.push_char(mut clean, character) }
+    }
+    clean
 }

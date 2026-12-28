@@ -1,0 +1,86 @@
+/// The network as the client sees it: datagrams out, datagrams in, and a clock. A service, so the
+/// tests can put a device simulated in memory in place of the UDP socket.
+namespace bacnet_blood
+
+const MAX_FRAME: u64 = 1500
+const SENDER: u64 = 1
+const LISTENER: u64 = 2
+
+/// One datagram that arrived, and who sent it.
+pub struct Datagram {
+    from: std.sys.SocketAddr
+    frame: Vec<u8>
+}
+
+pub service Wire {
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError };
+    /// The next datagram, or `.None` when `timeout_ns` pass first.
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError };
+    /// Nanoseconds since some fixed moment.
+    fn now() -> u64;
+}
+
+/// UDP on `bind`:`port`, with broadcast allowed. On Linux a socket bound to one address gets no
+/// broadcasts, and devices answer a search by broadcast; so with such an address a second socket
+/// on all addresses listens too (both share the port), while everything is sent from the first.
+pub layer Wire.Udp(bind: std.sys.Ipv4Addr, port: u16): Wire needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let sender: std.os.Fd = open_socket(bind, port)?
+    defer std.sys.Net.close_quiet(move sender)
+    let listener: Option<std.os.Fd> = open_listener(bind, port)?
+    defer close_listener(move listener)
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let _ = std.sys.Net.send_to(sender, to, frame)?
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        wait_for_datagram(sender, listener, timeout_ns)?
+    }
+    fn now() -> u64 {
+        std.sys.Clock.now()
+    }
+}
+
+/// The socket that hears broadcasts, unless the one to send from already hears every address.
+priv fn open_listener(bind: std.sys.Ipv4Addr, port: u16) -> Option<std.os.Fd> needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
+    if bind == std.sys.Ipv4Addr.UNSPECIFIED { return .None }
+    .Some(open_socket(std.sys.Ipv4Addr.UNSPECIFIED, port)?)
+}
+
+priv fn close_listener(move listener: Option<std.os.Fd>) needs { std.sys.Net } {
+    match move listener {
+        .Some(socket) => std.sys.Net.close_quiet(move socket)
+        .None => {}
+    }
+}
+
+/// A broadcast-capable UDP socket that shares its port with others (`SO_REUSEADDR`).
+priv fn open_socket(bind: std.sys.Ipv4Addr, port: u16) -> std.os.Fd needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
+    let socket = std.sys.Net.socket(.V4, .Datagram)?
+    errdefer std.sys.Net.close_quiet(move socket)
+    try {
+        let _ = std.os.Libc.setsockopt(socket.borrow().raw_fd(), std.os.SOL_SOCKET, std.os.SO_REUSEADDR, std.os.SockOpt { value: 1 }, 4)?
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "SO_REUSEADDR")
+    }
+    std.sys.Net.set_broadcast(socket, true)?
+    std.sys.Net.bind(socket, std.sys.SocketAddr.v4(bind, port))?
+    socket
+}
+
+priv fn wait_for_datagram(sender: std.os.Fd, listener: Option<std.os.Fd>, timeout_ns: u64) -> Option<Datagram> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    std.sys.Poll.register_fd(mut poller, sender.borrow(), std.sys.Token { raw: SENDER }, std.sys.Interest.of(.Readable))?
+    if listener is .Some(socket) {
+        std.sys.Poll.register_fd(mut poller, socket.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut poller, mut events, .Some(timeout_ns))? == 0 { return .None }
+    let frame = std.bytes.Bytes.with_capacity(MAX_FRAME)
+    let from_listener = events[0].token.raw == LISTENER
+    let received = if from_listener && listener is .Some(socket) {
+        std.sys.Net.recv_from(socket, mut frame, MAX_FRAME)?
+    } else {
+        std.sys.Net.recv_from(sender, mut frame, MAX_FRAME)?
+    }
+    .Some(Datagram { from: received.addr, frame: std.bytes.Bytes.into_vec(move frame) })
+}

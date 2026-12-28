@@ -1,0 +1,90 @@
+namespace bacnet_blood
+
+test "a context tag with a short length" {
+    let at: u64 = 0
+    let tag = take_tag(b"\x0c", mut at)?
+    assert tag == Tag { number: 0, context: true, body: .Content(4) }
+    assert at == 1
+}
+
+test "an application tag names its type and length" {
+    let at: u64 = 0
+    assert take_tag(b"\x44", mut at)? == Tag { number: 4, context: false, body: .Content(4) }
+}
+
+test "opening and closing tags have no length" {
+    let at: u64 = 0
+    assert take_tag(b"\x3e\x3f", mut at)? == Tag { number: 3, context: true, body: .Opening }
+    assert take_tag(b"\x3e\x3f", mut at)? == Tag { number: 3, context: true, body: .Closing }
+    assert at == 2
+}
+
+test "a length in the octets after the tag" {
+    let at: u64 = 0
+    assert take_tag(b"\x75\x06", mut at)? == Tag { number: 7, context: false, body: .Content(6) }
+    at = 0
+    assert take_tag(b"\x75\xfe\x01\x00", mut at)? == Tag { number: 7, context: false, body: .Content(256) }
+    at = 0
+    assert take_tag(b"\x75\xff\x00\x01\x00\x00", mut at)? == Tag { number: 7, context: false, body: .Content(65536) }
+}
+
+test "a tag number of 15 and above comes in the next octet" {
+    let at: u64 = 0
+    assert take_tag(b"\xf9\x28", mut at)? == Tag { number: 40, context: true, body: .Content(1) }
+}
+
+test "an application tag with a reserved length is refused" {
+    let at: u64 = 0
+    assert (try take_tag(b"\x76", mut at)).is_err()
+}
+
+test "a tag cut off in its length is refused" {
+    let at: u64 = 0
+    assert (try take_tag(b"\x75", mut at)).is_err()
+    at = 0
+    assert (try take_tag(b"\x75\xff\x00\x01", mut at)).is_err()
+    at = 0
+    assert (try take_tag(b"\xf9", mut at)).is_err()
+}
+
+test "taking more octets than there are is refused, whatever the count" {
+    let at: u64 = 1
+    assert (try take(b"\x01\x02\x03", mut at, 3)).is_err()
+    assert (try take(b"\x01\x02\x03", mut at, std.u64.MAX)).is_err()
+    assert take(b"\x01\x02\x03", mut at, 2)?.len() == 2
+    assert at == 3
+}
+
+test "a number of more than 8 octets is refused" {
+    let at: u64 = 0
+    assert (try take_number(b"\x01\x02\x03\x04\x05\x06\x07\x08\x09", mut at, 9)).is_err()
+    assert take_number(b"\x01\x02", mut at, 2)? == 0x0102
+}
+
+test "the context tag that must come next" {
+    let at: u64 = 0
+    assert take_context(b"\x0c\x00\x00\x00\x05\x19", mut at, 0)? == 4
+    at = 5
+    assert (try take_context(b"\x0c\x00\x00\x00\x05\x19", mut at, 2)).is_err()
+}
+
+test "a context number takes as few octets as it needs" {
+    let out = std.bytes.Bytes.new()
+    push_context_number(mut out, 1, 85)
+    push_context_number(mut out, 2, 300)
+    push_context_number(mut out, 2, 0x1_0000)
+    push_context_number(mut out, 2, 0x100_0000)
+    assert out.view_of().eq(b"\x19\x55\x2a\x01\x2c\x2b\x01\x00\x00\x2c\x01\x00\x00\x00")
+}
+
+test "the reserved tag number 255 is refused" {
+    let at: u64 = 0
+    assert (try take_tag(b"\xf9\xff", mut at)).is_err()
+}
+
+test "a number below 15 does not belong in the long form" {
+    let at: u64 = 0
+    assert (try take_tag(b"\xf9\x0e", mut at)).is_err()
+    at = 0
+    assert (try take_tag(b"\xf1\x02\x05", mut at)).is_err()
+}

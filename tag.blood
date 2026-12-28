@@ -42,7 +42,12 @@ pub fn take_tag(bytes: [u8], mut at: u64) -> Tag fails { BadMessage } {
     let context = first & 8 != 0
     let short_length = first & 7
     let number = first >> 4
-    if number == 15 { number = take_number(bytes, mut at, 1)? }
+    if number == 15 {
+        number = take_number(bytes, mut at, 1)?
+        // the long form is for numbers from 15 on; 255 is reserved
+        if number < 15 { fail BadMessage { why: "a tag number in the long form that fits the short form" } }
+        if number == 255 { fail BadMessage { why: "the reserved tag number 255" } }
+    }
     let body: TagBody = if context && short_length == 6 {
         .Opening
     } else if context && short_length == 7 {
