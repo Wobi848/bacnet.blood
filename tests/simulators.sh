@@ -8,6 +8,8 @@
 #                      a search as a foreign device through the BBMD of bacnet-stack finds the devices
 #   tests/writes.sh    writing to both reference devices (bacnetio's plant, the server of bacnet-stack), read back by
 #                      bacnetio: a write at a priority, a release, a refused write
+#   tests/logs.sh      the trend logs of bacnetio's plant and of the server of bacnet-stack, compared with what
+#                      bacnetio reads from them
 #
 # Each part writes a log of its own, shown in order when all are done; the run fails when a part does.
 # It takes well under a minute.
@@ -39,7 +41,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets writes)
+parts=(devices subnets writes logs)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

@@ -20,6 +20,8 @@ Part of the [README](../README.md); the short list of limits is there, the full 
 - Read every application type: null, boolean, unsigned, signed, real, double, character strings
   (UTF-8, ISO 8859-1, UCS-2, UCS-4), enumerated, object identifiers, octet strings, bit strings, dates
   and times, and values with context tags as a tree (a priority array, a structure), up to 16 levels deep.
+- Read the records of a Trend Log or Trend Log Multiple with ReadRange, the whole log, the newest records or one
+  range by position, sequence number or time ([trend logs](trend-logs.md)); read a range of any list property.
 - Write one property of one object (WriteProperty, with a priority of 1 to 16 if you want one) and release a priority
   (a write of Null), to one device only: [writing](writing.md). Null, boolean, unsigned, signed, real, double, octet
   and bit strings, UTF-8 text, enumerated, date, time and object identifiers are written; what cannot be written as it
@@ -41,7 +43,7 @@ Shown as such (never guessed), or ignored:
   are `Value.Unsupported`, and so is an application tag number this library does not know.
 - **Naming the properties of a structure**: a value with context tags is a `Tagged` or `Constructed`
   value that says its tag number, not what the standard calls the field.
-- **COV, alarms, trend logs, schedules.**
+- **COV, alarms, event logs, schedules**, and setting up a trend log.
 - **Being a BBMD, and writing a BBMD's tables.** A BBMD's Broadcast Distribution Table is only read, never
   written; there is no Write-Broadcast-Distribution-Table. Distribute-Broadcast-To-Network is sent for a search
   only. A Forwarded-NPDU is understood (the device's address is the original source, not the BBMD), from any

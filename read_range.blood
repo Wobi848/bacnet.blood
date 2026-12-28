@@ -1,0 +1,20 @@
+/// ReadRange: `Client.read_range`, a part of a list property of one object.
+namespace bacnet
+
+/// A part of the list `property` of `object` in `device`: of the whole list without a `range`. A device puts as many
+/// items in its answer as it can and says in `RangePage.more_items` when there are more of the range. A range that
+/// means nothing (a count of 0, a position of 0, a time with an unspecified field other than the weekday) fails with
+/// `Error.OutOfRange` and nothing is sent. The device's refusal and silence fail as for `Client.read`.
+pub fn Client.read_range(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>, range: Option<RangeBy>) -> RangePage needs { Wire } fails { std.sys.IoError, Error } {
+    match move ask_range(mut client, device, object, property, index, range)? {
+        .Page(page) => page
+        .Failed(error) => fail error
+        _ => fail unasked_answer()
+    }
+}
+
+/// What the device answers to one ReadRange.
+priv fn ask_range(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>, range: Option<RangeBy>) -> Reply needs { Wire } fails { std.sys.IoError, Error } {
+    let parameters = read_range_parameters(object, property, index, range)?
+    exchange(mut client, device, Request.Range { question: Question { object, property, index }, parameters })?
+}

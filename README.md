@@ -42,6 +42,7 @@ BACnet is the language in which the controllers of a building (air handlers, boi
 measurements and settings to anyone on the network. bacnet is a library for the [Blood](https://github.com/anomalyco/blood)
 programming language that asks them: it searches for devices, reads from them and writes to them, written entirely in Blood.
 
+- **Reads trend logs** (ReadRange): the whole log, the newest records, or a range: [trend logs](docs/trend-logs.md).
 - **Writes only when told.** `Client.write` (WriteProperty, with a priority) and `Client.release` change one property of one device, only when you call them; nothing else in the library changes a device.
 - **Finds devices** on this network, behind routers, and through a BBMD from another subnet.
 - **Gentle on weak controllers.** One open request per device, and at most eight devices at once (you can change that).
@@ -154,7 +155,7 @@ fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAdd
 }
 ```
 
-More: [reading](docs/reading.md), [writing](docs/writing.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
+More: [reading](docs/reading.md), [trend logs](docs/trend-logs.md), [writing](docs/writing.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
 [all features](docs/features.md).
 
 ## Reading first, then writing
@@ -202,7 +203,7 @@ you can `match` on them; `error.show()` gives a sentence for a person. The list 
 ## Limits
 
 - **Writing is one property of one device at a time**: no WritePropertyMultiple, no other service that changes a device, no
-  write of a structure (a value with context tags). No COV, alarms, trend logs or schedules yet.
+  write of a structure (a value with context tags). No COV, alarms, event logs or schedules yet.
 - **No BACnet/SC, MS/TP or IPv6.** Only BACnet/IP over IPv4.
 - **No independent router has answered it yet.** Routers were checked as bytes, in memory, and against a router made of `socat`
   and a shell script; the bacnet-stack 1.8.0 that was tried has no router program.

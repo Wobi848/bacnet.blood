@@ -1,0 +1,155 @@
+/// ReadRange (ASHRAE 135, clause 15.8) as bytes: a part of a list, such as the records of a trend log. It knows no
+/// network; `Client.read_range` sends what it builds.
+namespace bacnet
+
+/// The property of a log object that holds its records.
+pub const PROPERTY_LOG_BUFFER: u32 = 131
+
+/// A date and a time of day (BACnetDateTime), as the octets of `Value.Date` and `Value.Time`: the device's local
+/// time, without a time zone.
+@derive(Copy, Eq)
+pub struct DateTime {
+    /// The year minus 1900.
+    pub year: u8
+    pub month: u8
+    pub day: u8
+    /// 1 Monday to 7 Sunday, or `UNSPECIFIED`.
+    pub weekday: u8
+    pub hour: u8
+    pub minute: u8
+    pub second: u8
+    pub hundredth: u8
+}
+
+/// Which part of a list is asked for. A positive `count` is that many items from the reference on, towards the
+/// newer ones; a negative one that many up to the reference.
+@derive(Copy, Eq)
+pub enum RangeBy {
+    /// From the item at `index`, counting from 1.
+    Position { index: u32, count: i16 }
+    /// From the record with this sequence number (the Total_Record_Count at which it was written).
+    Sequence { number: u32, count: i16 }
+    /// The records newer than `time` (with a negative `count`: older), every field of which but the weekday is given.
+    Time { time: DateTime, count: i16 }
+}
+
+/// What a device answered to a ReadRange.
+pub struct RangePage {
+    /// The result holds the first item of the list.
+    pub first_item: bool
+    /// The result holds the last item of the list.
+    pub last_item: bool
+    /// The device has more items of the range than fit in this answer.
+    pub more_items: bool
+    pub item_count: u64
+    /// The items as the values they are on the wire, one after the other; an item of a log is several values.
+    pub items: Vec<Value>
+    /// The sequence number of the first item, given for a range by sequence number or by time.
+    pub first_sequence: Option<u32>
+}
+
+priv const LAST_CALENDAR_MONTH: u8 = 12
+priv const LAST_CALENDAR_DAY: u8 = 31
+/// The bits of the three result flags, in the first octet of their bit string.
+priv const FIRST_ITEM_FLAG: u8 = 0x80
+priv const LAST_ITEM_FLAG: u8 = 0x40
+priv const MORE_ITEMS_FLAG: u8 = 0x20
+
+/// The date and the time as text, as `Value.Date` and `Value.Time` show them: "2026-11-01 (Sun) 00:15:00.00".
+pub fn DateTime.show(time: DateTime) -> str {
+    let date = Value.Date { year: time.year, month: time.month, day: time.day, weekday: time.weekday }
+    let clock = Value.Time { hour: time.hour, minute: time.minute, second: time.second, hundredth: time.hundredth }
+    "${date.show()} ${clock.show()}"
+}
+
+/// Whether every field but the weekday names one moment: a reference time may not be "any hour".
+priv fn is_one_moment(time: DateTime) -> bool {
+    time.year != UNSPECIFIED && time.month <= LAST_CALENDAR_MONTH && time.day <= LAST_CALENDAR_DAY && time.hour != UNSPECIFIED && time.minute != UNSPECIFIED && time.second != UNSPECIFIED && time.hundredth != UNSPECIFIED
+}
+
+priv fn is_meaningful(range: RangeBy) -> bool {
+    match range {
+        .Position { index, count } => index != 0 && count != 0
+        .Sequence { count, .. } => count != 0
+        .Time { time, count } => count != 0 && is_one_moment(time)
+    }
+}
+
+/// The parameters of a ReadRange: the object, the property, an array index if there is one, and the range between
+/// the opening and the closing tag 3 (position), 6 (sequence number) or 7 (time). A range that means nothing fails
+/// with `Error.OutOfRange`; a time that does not exist with `Error.Unwritable`.
+priv fn read_range_parameters(object: ObjectId, property: u32, index: Option<u32>, range: Option<RangeBy>) -> Vec<u8> fails { Error } {
+    let parameters = std.bytes.Bytes.new()
+    parameters.push_byte(0x0c)
+    parameters.push_u32_be(object.bits())
+    push_context_number(mut parameters, 1, property)
+    if index is .Some(i) { push_context_number(mut parameters, 2, i) }
+    if range is .Some(asked) {
+        if !is_meaningful(asked) { fail Error.OutOfRange }
+        push_range(mut parameters, asked)?
+    }
+    std.bytes.Bytes.into_vec(move parameters)
+}
+
+priv fn push_range(mut out: std.bytes.Bytes, range: RangeBy) fails { Error } {
+    match range {
+        .Position { index, count } => {
+            out.push_byte(0x3e)
+            push_value(mut out, Value.Unsigned(index.to_u64()))?
+            push_value(mut out, Value.Signed(count.to_i64()))?
+            out.push_byte(0x3f)
+        }
+        .Sequence { number, count } => {
+            out.push_byte(0x6e)
+            push_value(mut out, Value.Unsigned(number.to_u64()))?
+            push_value(mut out, Value.Signed(count.to_i64()))?
+            out.push_byte(0x6f)
+        }
+        .Time { time, count } => {
+            out.push_byte(0x7e)
+            push_value(mut out, Value.Date { year: time.year, month: time.month, day: time.day, weekday: time.weekday })?
+            push_value(mut out, Value.Time { hour: time.hour, minute: time.minute, second: time.second, hundredth: time.hundredth })?
+            push_value(mut out, Value.Signed(count.to_i64()))?
+            out.push_byte(0x7f)
+        }
+    }
+}
+
+/// The answer of a ReadRange, from the octets of the service: object (context tag 0), property (1), perhaps an array
+/// index (2), the result flags (3), the count of items (4), the items between the tags 5, and perhaps the sequence
+/// number of the first item (6).
+priv fn take_range_answer(data: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    let object = take_object_context(data, mut at, 0)?
+    let property = take_property_number(data, mut at, 1)?
+    let index: Option<u32> = .None
+    let tag = take_tag(data, mut at)?
+    if tag.context && tag.number == 2 && tag.body is .Content(length) {
+        index = .Some(take_array_index(data, mut at, length)?)
+        tag = take_tag(data, mut at)?
+    }
+    if !tag.context || tag.number != 3 { fail BadMessage { why: "a list without its result flags" } }
+    let .Content(flag_octets) = tag.body else { fail BadMessage { why: "a list without its result flags" } }
+    let flags = take_flag_octet(data, mut at, flag_octets)?
+    let count_octets = take_context(data, mut at, 4)?
+    let item_count = take_number(data, mut at, count_octets)?
+    if take_tag(data, mut at)? != (Tag { number: 5, context: true, body: .Opening }) { fail BadMessage { why: "a list without its items" } }
+    let items: Vec<Value> = []
+    while !is_closing(data, at)? {
+        items.push(take_value(data, mut at)?)
+    }
+    if take_tag(data, mut at)?.number != 5 { fail BadMessage { why: "a list whose items are not closed" } }
+    let first_sequence: Option<u32> = .None
+    if at < data.len() {
+        let length = take_context(data, mut at, 6)?
+        if length > 4 { fail BadMessage { why: "a sequence number of an impossible length" } }
+        first_sequence = .Some(take_number(data, mut at, length)?.to_u32())
+    }
+    let page = RangePage { first_item: flags & FIRST_ITEM_FLAG != 0, last_item: flags & LAST_ITEM_FLAG != 0, more_items: flags & MORE_ITEMS_FLAG != 0, item_count, items, first_sequence }
+    .Range { invoke, object, property, index, page }
+}
+
+/// The first octet of the bit string of `length` octets at `at`, 0 when it has no bits.
+priv fn take_flag_octet(data: [u8], mut at: u64, length: u64) -> u8 fails { BadMessage } {
+    let .BitString { octets, .. } = take_bit_string(data, mut at, length)? else { fail BadMessage { why: "flags that are no bit string" } }
+    octets.get_cloned(0) ?? 0
+}

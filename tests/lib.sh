@@ -25,7 +25,7 @@ require_tools() {
 # missing_requirements: prints what the parts need and does not find, one line each, and nothing when all is there.
 missing_requirements() {
     local tool program
-    for tool in blood unshare nsenter ip socat ss awk od timeout mktemp; do
+    for tool in blood unshare nsenter ip socat ss awk od timeout mktemp curl; do
         command -v "$tool" >/dev/null || echo "the program $tool is not installed (or not on PATH)"
     done
     for program in $simulator_programs; do

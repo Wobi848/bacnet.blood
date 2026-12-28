@@ -122,6 +122,19 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
+    /// List the records of a Trend Log or Trend Log Multiple object, the oldest first
+    Trend {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The log: TYPE,INSTANCE with the type as a name (trend-log,1, trend-log-multiple,1) or a number (20,1)")
+        object: str
+        @cli.Command(help: "Only the newest so many records")
+        last: Option<u64>
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
     /// List the objects of the device at an address, with name and present value
     Read {
         @cli.Command(positional: true, help: "IP address of the device")
@@ -158,6 +171,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             .Bbmd { address, bind, port } => return show_bbmd_tables(address, bind, port)?
             .Write { address, object, value, priority, property, yes, bind, port } => return write_property(address, object, value, .Some(property), priority, yes, bind, port)?
             .Release { address, object, priority, yes, bind, port } => return release_property(address, object, priority, yes, bind, port)?
+            .Trend { address, object, last, bind, port } => return show_trend(address, object, last, bind, port)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
         }
         0

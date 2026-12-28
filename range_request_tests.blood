@@ -1,0 +1,82 @@
+namespace bacnet
+
+// The requests are those both reference devices answered; the answers are what bacnetio's simulated plant and the
+// server of bacnet-stack 1.8.0 sent, octet for octet (ASHRAE 135, clause 15.8).
+
+priv fn range_parameters_of(range: Option<RangeBy>) -> Vec<u8> {
+    let made: Option<Vec<u8>> = try read_range_parameters(object_of(20, 1), PROPERTY_LOG_BUFFER, .None, range)
+    made ?? []
+}
+
+/// What the parameters for a range fail with.
+priv fn range_refusal_of(range: RangeBy) -> Option<Error> {
+    match try read_range_parameters(object_of(20, 1), PROPERTY_LOG_BUFFER, .None, .Some(range)) {
+        .Ok(_) => .None
+        .Err(error) => .Some(error)
+    }
+}
+
+priv fn morning() -> DateTime {
+    DateTime { year: 126, month: 11, day: 1, weekday: 7, hour: 23, minute: 0, second: 0, hundredth: 0 }
+}
+
+test "ReadRange by position, by sequence number, by time and of the whole list" {
+    assert range_parameters_of(.Some(.Position { index: 1, count: 3 })) == b"\x0c\x05\x00\x00\x01\x19\x83\x3e\x21\x01\x31\x03\x3f".to_vec()
+    assert range_parameters_of(.Some(.Sequence { number: 9001, count: -2 })) == b"\x0c\x05\x00\x00\x01\x19\x83\x6e\x22\x23\x29\x31\xfe\x6f".to_vec()
+    assert range_parameters_of(.Some(.Time { time: morning(), count: 5 })) == b"\x0c\x05\x00\x00\x01\x19\x83\x7e\xa4\x7e\x0b\x01\x07\xb4\x17\x00\x00\x00\x31\x05\x7f".to_vec()
+    assert range_parameters_of(.None) == b"\x0c\x05\x00\x00\x01\x19\x83".to_vec()
+}
+
+test "ReadRange of an element of an array names the index" {
+    let made = read_range_parameters(object_of(20, 1), 87, .Some(2), .None)?
+    assert made == b"\x0c\x05\x00\x00\x01\x19\x57\x29\x02".to_vec()
+}
+
+test "a range that means nothing is refused" {
+    assert range_refusal_of(.Position { index: 0, count: 1 }) == .Some(Error.OutOfRange)
+    assert range_refusal_of(.Position { index: 1, count: 0 }) == .Some(Error.OutOfRange)
+    assert range_refusal_of(.Sequence { number: 1, count: 0 }) == .Some(Error.OutOfRange)
+    let every_hour = morning()
+    every_hour.hour = UNSPECIFIED
+    assert range_refusal_of(.Time { time: every_hour, count: 1 }) == .Some(Error.OutOfRange)
+    let no_month = morning()
+    no_month.month = 13
+    assert range_refusal_of(.Time { time: no_month, count: 1 }) == .Some(Error.OutOfRange)
+    let any_weekday = morning()
+    any_weekday.weekday = UNSPECIFIED
+    assert range_refusal_of(.Time { time: any_weekday, count: 1 }) == .None
+}
+
+/// The answer of bacnet-stack to two records from sequence number 9001, without the BACnet/IP and network headers.
+priv fn two_records() -> Vec<u8> {
+    b"\x30\x01\x1a\x0c\x05\x00\x00\x00\x19\x83\x3a\x05\x80\x49\x02\x5e\x0e\xa4\x6d\x01\x01\x04\xb4\x00\x00\x00\x00\x0f\x1e\x2c\x00\x00\x00\x00\x1f\x2a\x04\x00\x0e\xa4\x6d\x01\x01\x04\xb4\x00\x0f\x00\x00\x0f\x1e\x2c\x3f\x80\x00\x00\x1f\x2a\x04\x00\x5f\x6a\x23\x29".to_vec()
+}
+
+priv fn framed_answer(apdu: [u8]) -> Vec<u8> {
+    let frame: Vec<u8> = [0x81, 0x0a, 0, (6 + apdu.len()).to_u8(), 1, 0]
+    frame.push_bytes(apdu)
+    frame
+}
+
+test "the answer to a ReadRange has its flags, its items and the first sequence number" {
+    let incoming = parse(framed_answer(two_records().view_of()).view_of())?
+    let .Range { invoke, object, property, index, page } = incoming.answer else { return assert false }
+    assert invoke == 1 && object == object_of(20, 0) && property == PROPERTY_LOG_BUFFER && index.is_none()
+    assert page.first_item && !page.last_item && !page.more_items
+    assert page.item_count == 2 && page.first_sequence == .Some(9001)
+    // two records of three values each: the time, the value and the status flags
+    assert page.items.len() == 6
+}
+
+test "an empty answer has no items and no sequence number" {
+    let incoming = parse(framed_answer(b"\x30\x02\x1a\x0c\x05\x00\x00\x01\x19\x83\x3a\x05\x00\x49\x00\x5e\x5f").view_of())?
+    let .Range { page, .. } = incoming.answer else { return assert false }
+    assert page.item_count == 0 && page.items.is_empty() && page.first_sequence.is_none()
+    assert !page.first_item && !page.last_item && !page.more_items
+}
+
+test "an answer whose items are not closed is one that cannot be read" {
+    let cut = two_records()
+    let incoming = parse(framed_answer(cut[0..cut.len() - 4]).view_of())?
+    assert incoming.answer is .Garbled { invoke, .. } && invoke == 1
+}

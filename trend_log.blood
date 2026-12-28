@@ -1,0 +1,208 @@
+/// The records of a Trend Log or a Trend Log Multiple: a range of them, the whole log, or piece by piece.
+namespace bacnet
+
+/// The object type numbers of the logs this file reads.
+priv const TREND_LOG_TYPE: u32 = 20
+priv const TREND_LOG_MULTIPLE_TYPE: u32 = 27
+priv const PROPERTY_RECORD_COUNT: u32 = 141
+priv const PROPERTY_TOTAL_RECORD_COUNT: u32 = 145
+/// Sequence numbers run from 1 to this and then start at 1 again (the Total_Record_Count of clause 12.25).
+priv const SEQUENCE_NUMBERS: u64 = 4_294_967_295
+/// The most that one ReadRange can ask for: its count is a signed number of 16 bits.
+priv const MAX_RANGE_COUNT: u64 = 32_767
+
+/// How many records `read_log` asks for in one request: a record of a Trend Log takes some 25 octets, so 40 fit in
+/// one APDU of 1476. A device with less segments the answer, gives fewer, or is asked for half as many.
+pub const RECORDS_PER_REQUEST: u64 = 40
+
+/// The most records `read_log` collects; a longer log is `Error.TooLarge` there, and can be read with a `LogCursor`.
+pub const MAX_LOG_RECORDS: u64 = 65_536
+
+/// Records of a log as one ReadRange gave them; the flags are those of `RangePage`.
+pub struct LogPage {
+    pub records: Vec<LogRecord>
+    pub first_item: bool
+    pub last_item: bool
+    pub more_items: bool
+    pub first_sequence: Option<u32>
+}
+
+/// The whole of a log.
+pub struct TrendLog {
+    /// The oldest first.
+    pub records: Vec<LogRecord>
+    /// The device overwrote records that were still to be read.
+    pub has_gap: bool
+}
+
+/// Where `Client.read_next_log_records` is in a log.
+pub struct LogCursor {
+    pub object: ObjectId
+    /// How many records are read in all, as soon as the device has told how many it holds; `.None` before.
+    pub total: Option<u64>
+    /// The device overwrote records that were still to be read.
+    pub has_gap: bool
+    /// Only the newest so many records are read.
+    priv newest: Option<u64>
+    /// The sequence number of the next record.
+    priv next: u32
+    priv remaining: u64
+    /// Halved when an answer is too large for the device.
+    priv most_per_request: u64
+}
+
+/// A cursor at the oldest record of the log `object`.
+pub fn LogCursor.new(object: ObjectId) -> LogCursor {
+    LogCursor { object, total: .None, has_gap: false, newest: .None, next: 1, remaining: 0, most_per_request: MAX_RANGE_COUNT }
+}
+
+/// A cursor for the newest `count` records of the log `object` only.
+pub fn LogCursor.newest(object: ObjectId, count: u64) -> LogCursor {
+    let cursor = LogCursor.new(object)
+    cursor.newest = .Some(count)
+    cursor
+}
+
+/// True when all the records that were there at the first step are read, or are gone.
+pub fn LogCursor.is_finished(cursor: LogCursor) -> bool {
+    cursor.total is .Some(_) && cursor.remaining == 0
+}
+
+/// Records of a Trend Log (object type 20) or a Trend Log Multiple (27): one ReadRange of the log buffer, over the
+/// `range` or the whole buffer without one. The device puts as many records in as it can (`LogPage.more_items`).
+/// Another object fails with `Error.OutOfRange` and nothing is sent; an Event Log is not read.
+pub fn Client.read_log_records(mut client: Client, device: Device, object: ObjectId, range: Option<RangeBy>) -> LogPage needs { Wire } fails { std.sys.IoError, Error } {
+    check_is_trend_log(object)?
+    let page = client.read_range(device, object, PROPERTY_LOG_BUFFER, .None, range)?
+    let records = records_of_page(page, object)?
+    LogPage { records, first_item: page.first_item, last_item: page.last_item, more_items: page.more_items, first_sequence: page.first_sequence }
+}
+
+/// The next records of a log, the oldest first: call it until `cursor.is_finished()`; stopping is not calling again,
+/// and a failed call leaves the place of the cursor as it was. The first call asks the device how many records the log
+/// holds; those are read, and records written after it are not waited for. A call asks for `per_request` records
+/// (at least one) by their sequence numbers, and for half as many, then and later, when the device cannot answer that.
+/// Records the device overwrote before they could be read set `cursor.has_gap`; such a call may give no records.
+pub fn Client.read_next_log_records(mut client: Client, device: Device, mut cursor: LogCursor, per_request: u64) -> Vec<LogRecord> needs { Wire } fails { std.sys.IoError, Error } {
+    check_is_trend_log(cursor.object)?
+    if cursor.total is .None { client.start_log(device, mut cursor)? }
+    if cursor.remaining == 0 { return [] }
+    let page = client.read_page(device, mut cursor, per_request)?
+    if page.items.is_empty() {
+        client.skip_overwritten(device, mut cursor)?
+        return []
+    }
+    let .Some(first) = page.first_sequence else { fail Error.BadMessage { why: "a range by sequence number without the first one" } }
+    let records = records_of_page(page, cursor.object)?
+    skip_to(mut cursor, first)?
+    if records.len() > cursor.remaining { records = records.slice(0, cursor.remaining) }
+    cursor.next = sequence_after(first, records.len())
+    cursor.remaining = if page.last_item { 0 } else { cursor.remaining - records.len() }
+    records
+}
+
+/// Every record of a Trend Log or Trend Log Multiple, the oldest first: a loop over `read_next_log_records` with
+/// `RECORDS_PER_REQUEST`. A log of more than `MAX_LOG_RECORDS` records fails with `Error.TooLarge`.
+pub fn Client.read_log(mut client: Client, device: Device, object: ObjectId) -> TrendLog needs { Wire } fails { std.sys.IoError, Error } {
+    let cursor = LogCursor.new(object)
+    let records: Vec<LogRecord> = []
+    while !cursor.is_finished() {
+        let found = client.read_next_log_records(device, mut cursor, RECORDS_PER_REQUEST)?
+        if cursor.total is .Some(total) && total > MAX_LOG_RECORDS { fail Error.TooLarge }
+        for record in found { records.push(record.clone()) }
+    }
+    TrendLog { records, has_gap: cursor.has_gap }
+}
+
+priv fn check_is_trend_log(object: ObjectId) fails { Error } {
+    if object.kind() != TREND_LOG_TYPE && object.kind() != TREND_LOG_MULTIPLE_TYPE { fail Error.OutOfRange }
+}
+
+priv fn records_of_page(page: RangePage, object: ObjectId) -> Vec<LogRecord> fails { Error } {
+    let records: Vec<LogRecord> = try {
+        log_records_of(page.items.view_of(), object.kind() == TREND_LOG_MULTIPLE_TYPE)?
+    } catch {
+        BadMessage { why } => fail Error.BadMessage { why: why.clone() }
+    }
+    if records.len() != page.item_count { fail Error.BadMessage { why: "the count of records does not fit the records" } }
+    records
+}
+
+/// The sequence number `steps` after `number`.
+priv fn sequence_after(number: u32, steps: u64) -> u32 {
+    ((number.to_u64() + SEQUENCE_NUMBERS - 1 + steps % SEQUENCE_NUMBERS) % SEQUENCE_NUMBERS + 1).to_u32()
+}
+
+/// How many sequence numbers lie from `from` on up to `to`.
+priv fn sequence_distance(from: u32, to: u32) -> u64 {
+    (to.to_u64() + SEQUENCE_NUMBERS - from.to_u64()) % SEQUENCE_NUMBERS
+}
+
+/// What the log says of itself now: the sequence number of its oldest record and how many it holds.
+priv fn Client.read_log_extent(mut client: Client, device: Device, object: ObjectId) -> LogExtent needs { Wire } fails { std.sys.IoError, Error } {
+    // in one request, so that the two belong together
+    let asked: Vec<PropertyRef> = [PropertyRef { property: PROPERTY_TOTAL_RECORD_COUNT, index: .None }, PropertyRef { property: PROPERTY_RECORD_COUNT, index: .None }]
+    let results = client.read_many(device, [ReadSpec { object, properties: asked }])?
+    let total = record_count_of(results[0].results[0])?
+    let held = record_count_of(results[0].results[1])?
+    LogExtent { oldest: sequence_after(total, SEQUENCE_NUMBERS + 1 - held.to_u64()), held: held.to_u64() }
+}
+
+@derive(Copy)
+priv struct LogExtent {
+    priv oldest: u32
+    priv held: u64
+}
+
+priv fn record_count_of(result: PropertyResult) -> u32 fails { Error } {
+    match result.outcome {
+        .Failed(error) => fail error.clone()
+        .Values(values) => {
+            if values.len() == 1 && values[0] is .Unsigned(count) && count <= std.u32.MAX.to_u64() { return count.to_u32() }
+            fail Error.BadMessage { why: "a log without its count of records" }
+        }
+    }
+}
+
+priv fn Client.start_log(mut client: Client, device: Device, mut cursor: LogCursor) needs { Wire } fails { std.sys.IoError, Error } {
+    let extent = client.read_log_extent(device, cursor.object)?
+    let wanted = if cursor.newest is .Some(count) && count < extent.held { count } else { extent.held }
+    cursor.next = sequence_after(extent.oldest, extent.held - wanted)
+    cursor.remaining = wanted
+    cursor.total = .Some(wanted)
+}
+
+/// One ReadRange from `cursor.next` on, halved while the device says the answer is too large.
+priv fn Client.read_page(mut client: Client, device: Device, mut cursor: LogCursor, per_request: u64) -> RangePage needs { Wire } fails { std.sys.IoError, Error } {
+    loop {
+        let count = std.num.min(std.num.min(at_least_one(per_request), cursor.most_per_request), cursor.remaining)
+        let range = RangeBy.Sequence { number: cursor.next, count: count.to_i16() }
+        match move ask_range(mut client, device, cursor.object, PROPERTY_LOG_BUFFER, .None, .Some(range))? {
+            .Page(page) => return page
+            .Failed(error) => {
+                if count == 1 || !error.is_too_large() { fail error }
+                cursor.most_per_request = count / 2
+            }
+            _ => fail unasked_answer()
+        }
+    }
+}
+
+/// The device gave nothing from `cursor.next` on: the record is gone when the oldest one is past it, and the cursor
+/// goes on there. A device that holds the record and does not give it is not asked for ever.
+priv fn Client.skip_overwritten(mut client: Client, device: Device, mut cursor: LogCursor) needs { Wire } fails { std.sys.IoError, Error } {
+    let extent = client.read_log_extent(device, cursor.object)?
+    let skipped = sequence_distance(cursor.next, extent.oldest)
+    if skipped == 0 || skipped > SEQUENCE_NUMBERS / 2 { fail Error.BadMessage { why: "the device gives none of the records it says it has" } }
+    skip_to(mut cursor, extent.oldest)?
+}
+
+/// Moves the cursor to `number`, which is at or after its place; what lies between is a gap.
+priv fn skip_to(mut cursor: LogCursor, number: u32) fails { Error } {
+    let skipped = sequence_distance(cursor.next, number)
+    if skipped == 0 { return }
+    if skipped > SEQUENCE_NUMBERS / 2 { fail Error.BadMessage { why: "the answer begins before what was asked" } }
+    cursor.has_gap = true
+    cursor.next = number
+    cursor.remaining -= std.num.min(skipped, cursor.remaining)
+}

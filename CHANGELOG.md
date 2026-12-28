@@ -4,6 +4,18 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Trend logs, with ReadRange:
+
+- `Client.read_log`, `Client.read_log_records` and `Client.read_next_log_records` with a `LogCursor` read the records of a
+  Trend Log or a Trend Log Multiple (`LogRecord`, `LogEntry`, `LogValue`, `LogStatus`, `StatusFlags`, `TrendLog`,
+  `LogPage`): the whole log, the newest records only, or one range. Records the device overwrote while they were read are
+  reported as a gap.
+- `Client.read_range` reads a part of any list property by position, sequence number or time (`RangeBy`, `RangePage`,
+  `DateTime`).
+- `bacnet_reader trend` lists the records of a log, `--last N` the newest only.
+- For users of the library: `Answer` has a new variant, `Range`, so a `match` that names every variant needs one more
+  arm. Whoever matched on `Answer.Other` for the answer to a ReadRange now gets `Range`.
+
 Writing, on purpose and only when the caller asks:
 
 - `Client.write` (WriteProperty, with an optional priority of 1 to 16, one property or one element of an array, one or more

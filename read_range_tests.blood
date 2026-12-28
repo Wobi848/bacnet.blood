@@ -1,0 +1,55 @@
+namespace bacnet
+
+// `Client.read_range` against the trend log in memory of simulated/logs_tests.blood.
+
+priv fn trend_object() -> ObjectId { object_of(20, 1) }
+
+/// The values of a page from `range`, as its count of items and first sequence number, or the failure in words.
+priv fn page_word(mut client: Client, device: Device, range: RangeBy) -> str needs { Wire } {
+    try {
+        let page = client.read_range(device, trend_object(), PROPERTY_LOG_BUFFER, .None, .Some(range))?
+        "${page.item_count} from ${page.first_sequence ?? 0}"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+test "read_range gives the part of the list that was asked for" {
+    provide { Wire.Logger(sim_log(10)) } {
+        let client = Client.new()
+        assert page_word(mut client, plant_device(), .Sequence { number: 8, count: 5 }) == "3 from 8"
+    }
+}
+
+test "read_range sends the standard's request" {
+    let log = sent_nothing()
+    provide { Wire.Logger(sim_log(10)), Wire.Recorded(log) } {
+        let client = Client.new()
+        let _ = page_word(mut client, plant_device(), .Sequence { number: 1, count: 2 })
+    }
+    let frames = frames_sent(move log)
+    let expected = b"\x81\x0a\x00\x17\x01\x04\x02\x65\x00\x1a\x0c\x05\x00\x00\x01\x19\x83\x6e\x21\x01\x31\x02\x6f".to_vec()
+    // the invoke ID starts at the clock of the Wire, 0
+    assert frames.len() == 1 && frames[0] == expected
+}
+
+test "read_range sends nothing for a range that means nothing" {
+    let log = sent_nothing()
+    let seen = ""
+    provide { Wire.Logger(sim_log(10)), Wire.Recorded(log) } {
+        let client = Client.new()
+        seen = page_word(mut client, plant_device(), .Sequence { number: 1, count: 0 })
+    }
+    assert seen == "a value is out of range"
+    assert frames_sent(move log).is_empty()
+}
+
+test "read_range passes on the device's refusal" {
+    let refusing = sim_log(10)
+    refusing.refuses = true
+    provide { Wire.Logger(refusing) } {
+        let client = Client.new()
+        assert page_word(mut client, plant_device(), .Sequence { number: 1, count: 1 }) == "error class object, code unknown-object"
+    }
+}
