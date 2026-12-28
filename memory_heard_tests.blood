@@ -1,0 +1,36 @@
+/// A network in memory that is deaf to what is sent and hands out a fixed list of datagrams, one after
+/// another, as the first thing after the first send. Time is virtual, as in `Wire.Memory`: it moves only
+/// when the client waits for a datagram that does not come.
+namespace bacnet
+
+priv struct HeardState {
+    now: u64
+    sent: u64
+    heard: Vec<Datagram>
+    read: u64
+}
+
+pub layer Wire.Heard(replies: Vec<Datagram>): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<HeardState>> =
+        std.sync.Shared.new_mutex<HeardState>(HeardState { now: 0, sent: 0, heard: [], read: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<HeardState, ()>(state) { mut heard =>
+            heard.sent += 1
+            if heard.sent == 1 { heard.heard.append_cloned(replies.clone()) }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<HeardState, Option<Datagram>>(state) { mut heard =>
+            let next = heard.heard.get_cloned(heard.read)
+            if next is .Some(_) {
+                heard.read += 1
+                return next
+            }
+            heard.now += timeout_ns
+            .None
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<HeardState, u64>(state) { mut heard => heard.now }
+    }
+}

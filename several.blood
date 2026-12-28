@@ -1,0 +1,248 @@
+/// Reading from several devices at the same time over the one `Wire`: every device has one request open,
+/// each answer is matched by the address, the station and the invoke ID, and a device that is silent
+/// holds up only itself. There are no threads: one loop sends, waits for the next datagram and hands it to
+/// the request it belongs to. The requests of today's functions, one after the other, are unchanged.
+namespace bacnet
+
+/// How many devices have a request open at once, unless `Client.devices_at_once` says otherwise. A
+/// controller of a plant is weak and a network of it is not to be flooded: eight is a few, not all.
+pub const DEFAULT_DEVICES_AT_ONCE: u64 = 8
+
+/// One property to read from one device (or one element of it, with `index`).
+pub struct DeviceRead {
+    pub device: Device
+    pub object: ObjectId
+    pub property: u32
+    pub index: Option<u32>
+}
+
+/// A request for a device that is to be made.
+priv struct Ask {
+    device: Device
+    request: Request
+}
+
+/// A request that is open: it is waiting for an answer, or has come to its end.
+priv struct Slot {
+    /// The position of the ask in the list that was given.
+    index: u64
+    pending: Pending
+    attempts_left: u64
+    /// What the request came to, once it has come to an end.
+    result: Option<Reply>
+}
+
+/// What `reply` says about one property: its values, or why there are none.
+priv fn outcome_of(move reply: Reply) -> Outcome {
+    match move reply {
+        .Values(values) => .Values(values)
+        .Failed(error) => .Failed(error)
+        .Many(_) => .Failed(Error.BadMessage { why: "the answer does not say what was asked" })
+    }
+}
+
+/// The properties of `reads`, each of its device, many devices at the same time (at most
+/// `Client.devices_at_once`), as the `Outcome`s in the order of the readings. A device has one request open
+/// at a time, so several readings of one device go one after the other; a device that does not answer, that refuses or
+/// that cannot be sent to (`Error.TooLarge`, as in `Client.read`) fails its own readings and no others, and does not
+/// hold up the others: its attempts run beside theirs. It fails only when the socket breaks, and then gives nothing. Each reading
+/// is one ReadProperty with the attempts of `Client.options`; an answer in segments is put together.
+pub fn Client.read_at_once(mut client: Client, reads: Vec<DeviceRead>) -> Vec<Outcome> needs { Wire } fails { std.sys.IoError } {
+    let asks: Vec<Ask> = []
+    for reading in reads {
+        asks.push(Ask { device: reading.device.clone(), request: Request.One(Question { object: reading.object, property: reading.property, index: reading.index }) })
+    }
+    let replies = client.exchange_all(asks)?
+    [outcome_of(reply.clone()) for reply in replies]
+}
+
+/// How many devices are asked at once: the limit, and at least one.
+priv fn parallel_limit(client: Client) -> u64 {
+    if client.devices_at_once == 0 { 1 } else { client.devices_at_once }
+}
+
+/// The replies to `asks` in their order. See `Client.read_at_once` for how they are asked.
+priv fn Client.exchange_all(mut client: Client, asks: Vec<Ask>) -> Vec<Reply> needs { Wire } fails { std.sys.IoError } {
+    let replies: Vec<Option<Reply>> = [.None for _ in asks]
+    let started: Vec<bool> = [false for _ in asks]
+    let slots: Vec<Slot> = []
+    let finished: u64 = 0
+    while finished < asks.len() {
+        client.start_more(asks, mut started, mut slots, mut replies, mut finished)?
+        if slots.is_empty() { continue }
+        client.wait_for_next(mut slots)?
+        finished += retire_finished(mut slots, mut replies)
+    }
+    let answers: Vec<Reply> = []
+    for reply in replies { answers.push(reply.clone() ?? Reply.Failed(Error.NoAnswer)) }
+    answers
+}
+
+/// Starts the asks that can be, in their order: those whose device has no request open, while there is
+/// room under the limit. An ask that cannot be sent at all is answered at once.
+priv fn Client.start_more(mut client: Client, asks: Vec<Ask>, mut started: Vec<bool>, mut slots: Vec<Slot>, mut replies: Vec<Option<Reply>>, mut finished: u64) needs { Wire } fails { std.sys.IoError } {
+    for index in 0..asks.len() {
+        if started[index] { continue }
+        if has_unsendable_station(asks[index].device) {
+            started[index] = true
+            replies[index] = .Some(Reply.Failed(Error.TooLarge))
+            finished += 1
+            continue
+        }
+        if slots.len() >= parallel_limit(client) { return }
+        if has_open_request(slots, asks[index].device) { continue }
+        started[index] = true
+        let pending = begin_pending(asks[index].device.clone(), asks[index].request.clone(), take_invoke(mut client))
+        let slot = Slot { index, pending, attempts_left: attempts_of(client), result: .None }
+        client.send_attempt(mut slot)?
+        slots.push(slot)
+    }
+}
+
+/// Whether a request to the device (the address and the station) is open: a device has one at a time.
+priv fn has_open_request(slots: Vec<Slot>, device: Device) -> bool {
+    for slot in slots {
+        if is_awaited_from(slot.pending, device.address, device.station) { return true }
+    }
+    false
+}
+
+/// Sends the request of the slot, as a new attempt.
+priv fn Client.send_attempt(mut client: Client, mut slot: Slot) needs { Wire } fails { std.sys.IoError } {
+    restart_pending(mut slot.pending, Wire.now(), client.options.timeout_ns)
+    Wire.send(slot.pending.device.address, request_frame_of(client, slot.pending).view_of())?
+}
+
+/// Waits for the next datagram or the next end of an attempt, whichever comes first, and does what it
+/// asks: gives a datagram to the request it answers, or sends again a request that ran out of time or
+/// ends it after its last attempt.
+priv fn Client.wait_for_next(mut client: Client, mut slots: Vec<Slot>) needs { Wire } fails { std.sys.IoError } {
+    let now = Wire.now()
+    let earliest = slots[0].pending.end
+    for slot in slots { if slot.pending.end < earliest { earliest = slot.pending.end } }
+    if earliest > now {
+        let .Some(datagram) = Wire.receive(earliest - now)? else { return }
+        client.hand_out(mut slots, datagram)?
+        return
+    }
+    for slot in mut slots {
+        if slot.result.is_none() && slot.pending.end <= now { client.time_ran_out(mut slot)? }
+    }
+}
+
+/// An attempt ran out of time: the request is sent again, with a new invoke ID when an answer in
+/// segments stopped coming, or fails when this was the last attempt.
+priv fn Client.time_ran_out(mut client: Client, mut slot: Slot) needs { Wire } fails { std.sys.IoError } {
+    let attempt = silence_of(slot.pending)
+    slot.attempts_left -= 1
+    if slot.attempts_left == 0 {
+        slot.result = .Some(Reply.Failed(Error.NoAnswer))
+        return
+    }
+    if attempt is .Stalled { slot.pending.invoke = take_invoke(mut client) }
+    client.send_attempt(mut slot)?
+}
+
+/// Gives a datagram to the request that waits for it; one that nobody waits for (a stray, a late answer,
+/// a frame that cannot be read) is dropped.
+priv fn Client.hand_out(mut client: Client, mut slots: Vec<Slot>, datagram: Datagram) needs { Wire } fails { std.sys.IoError } {
+    // the time counts from the arrival: the wait for this datagram may have been long
+    let arrived = Wire.now()
+    let .Ok(incoming) = try parse(datagram.frame.view_of()) else { return }
+    let address = source_of(datagram, incoming)
+    for slot in mut slots {
+        if slot.result.is_some() || !is_awaited_from(slot.pending, address, incoming.station) { continue }
+        slot.result = accept_answer(mut slot.pending, client.options, move incoming.answer, arrived)?
+        return
+    }
+}
+
+/// Moves the results of the slots that are at an end to `replies`, and drops those slots; says how many.
+priv fn retire_finished(mut slots: Vec<Slot>, mut replies: Vec<Option<Reply>>) -> u64 {
+    let retired: u64 = 0
+    for slot in slots {
+        if slot.result.is_some() {
+            replies[slot.index] = slot.result.clone()
+            retired += 1
+        }
+    }
+    slots.retain { slot => slot.result.is_none() }
+    retired
+}
+
+/// A device and what is read of its objects, a step at a time with `Client.read_next_entries_at_once`.
+pub struct DeviceEntries {
+    pub device: Device
+    /// Where the reading of the device's objects is.
+    pub cursor: EntryCursor
+    /// The entries read so far, in the order of the objects.
+    pub entries: Vec<Entry>
+    /// `.Some(Error.NoAnswer)` when the device stopped answering: it is not read from any more, and
+    /// `entries` holds what it gave before.
+    pub interrupted: Option<Error>
+}
+
+/// The reading of `objects` of `device`, at its start.
+pub fn DeviceEntries.new(move device: Device, move objects: Vec<ObjectId>) -> DeviceEntries {
+    DeviceEntries { device, cursor: EntryCursor.new(move objects), entries: [], interrupted: .None }
+}
+
+/// True when every object was read or the device stopped answering.
+pub fn DeviceEntries.is_finished(job: DeviceEntries) -> bool {
+    job.interrupted.is_some() || job.cursor.is_finished()
+}
+
+/// The next `per_request` objects (at least one) of every device that is not finished, many devices at
+/// the same time (see `Client.read_at_once`): one ReadPropertyMultiple for each, and the entries added
+/// to the device's `entries`. Call it until every job `is_finished`, and show the entries as they come.
+/// A device that does not answer is interrupted (`Error.NoAnswer`) and the others go on; one that
+/// answers with a refusal, that is known to take no ReadPropertyMultiple or whose request does not fit its APDU is read
+/// as `read_entry_batch` does it, after the others have been asked; the one-device functions are also the
+/// ones that find out whether a silent device merely drops ReadPropertyMultiple. It fails only
+/// when the socket breaks.
+pub fn Client.read_next_entries_at_once(mut client: Client, mut jobs: Vec<DeviceEntries>, per_request: u64) needs { Wire } fails { std.sys.IoError, Error } {
+    let step = if per_request == 0 { 1 } else { per_request }
+    let asks: Vec<Ask> = []
+    // which job and how many objects each ask holds
+    let asked: Vec<(u64, u64)> = []
+    let alone: Vec<u64> = []
+    for index in 0..jobs.len() {
+        if DeviceEntries.is_finished(jobs[index]) { continue }
+        let group = next_group(client, jobs[index], step)
+        if group.is_empty() || rejects_multiple(client, jobs[index].device) {
+            alone.push(index)
+            continue
+        }
+        asks.push(Ask { device: jobs[index].device.clone(), request: Request.Many(group.clone()) })
+        asked.push((index, group.len()))
+    }
+    let replies = client.exchange_all(asks)?
+    for position in 0..asked.len() {
+        let index = asked[position].0
+        match move replies[position].clone() {
+            .Many(results) => {
+                note_answered_multiple(mut client, jobs[index].device)
+                for result in results { jobs[index].entries.push(entry_of(result)) }
+                jobs[index].cursor.done += asked[position].1
+            }
+            .Failed(Error.NoAnswer) => jobs[index].interrupted = .Some(Error.NoAnswer)
+            _ => alone.push(index)
+        }
+    }
+    for index in alone {
+        let device = jobs[index].device.clone()
+        let batch = client.read_entry_batch(device, mut jobs[index].cursor, step)?
+        jobs[index].entries.append_cloned(batch.entries)
+        jobs[index].interrupted = batch.interrupted
+    }
+}
+
+/// The objects of the next request of the job: as many of the next `step` as fit one request to the device;
+/// none when even the first does not (`read_entry_batch` refuses it with `Error.TooLarge` in its entry).
+priv fn next_group(client: Client, job: DeviceEntries, step: u64) -> Vec<ReadSpec> {
+    let end = if job.cursor.done + step < job.cursor.objects.len() { job.cursor.done + step } else { job.cursor.objects.len() }
+    let specs = [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }] } for object in job.cursor.objects[job.cursor.done..end]]
+    let groups = split_requests(specs.view_of(), request_limit(job.device))
+    if groups.is_empty() || !fits_request(groups[0].view_of(), request_limit(job.device)) { return [] }
+    groups[0].clone()
+}

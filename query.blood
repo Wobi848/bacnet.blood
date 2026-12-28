@@ -7,6 +7,7 @@ const LOWEST_NETWORK: u16 = 1
 const HIGHEST_NETWORK: u16 = 0xfffe
 const LOW_LIMIT_TAG: u8 = 0
 const HIGH_LIMIT_TAG: u8 = 1
+const WHO_IS: u8 = 8
 
 /// The hop count of a search that says nothing else: a router drops the message when it is used up,
 /// and 255 is the standard's start value for a message that has to cross routers.
@@ -96,12 +97,21 @@ pub fn Query.accepts_station(query: Query, station: Option<Station>) -> bool {
 
 /// Who-Is as `query` says, sent as `delivery` says. See `who_is` for the search of everyone.
 pub fn who_is_for(delivery: Delivery, query: Query) -> std.bytes.Bytes {
-    framed(if delivery is .Broadcast { BROADCAST } else { UNICAST }, who_is_npdu(query).view_of())
+    framed(function_of(delivery), who_is_npdu(query).view_of())
 }
 
-/// The network header and the Who-Is of a query: a destination (a broadcast on the network, DLEN 0)
-/// and the hop count, then the request with its two optional limits.
+priv fn function_of(delivery: Delivery) -> u8 {
+    if delivery is .Broadcast { BROADCAST } else { UNICAST }
+}
+
 priv fn who_is_npdu(query: Query) -> std.bytes.Bytes {
+    search_npdu(query, WHO_IS)
+}
+
+/// The network header and the unconfirmed request `service` of a query: a destination (a broadcast on
+/// the network, DLEN 0) and the hop count, then the service with the two optional limits of its range,
+/// which Who-Is and Who-Has share. What else the request holds follows.
+priv fn search_npdu(query: Query, service: u8) -> std.bytes.Bytes {
     let npdu = std.bytes.Bytes.new()
     npdu.push_byte(1)
     // 0x20: a destination follows
@@ -115,8 +125,9 @@ priv fn who_is_npdu(query: Query) -> std.bytes.Bytes {
         npdu.push_byte(0)
         npdu.push_byte(DEFAULT_HOPS)
     }
-    // unconfirmed request, Who-Is
-    npdu.push_bytes(b"\x10\x08")
+    // unconfirmed request
+    npdu.push_byte(0x10)
+    npdu.push_byte(service)
     if query.range is .Some(range) {
         push_context_number(mut npdu, LOW_LIMIT_TAG, range.low)
         push_context_number(mut npdu, HIGH_LIMIT_TAG, range.high)

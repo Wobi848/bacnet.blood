@@ -1,8 +1,38 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - not published
 
-Towards 0.3.0: reading that shows its progress and can be stopped, and finding devices in other subnets.
+Whole networks: reading that shows its progress and can be stopped, finding devices in other subnets, routers, Who-Has, and
+reading from several devices at once.
+
+- New: routers (clause 6.4). `who_is_router(delivery, network)` and `search_routers(target, delivery, network, wait_ns)` give
+  `Routers { routers, rejections }`: each `Router { address, networks }` once with all the networks it named (ascending, unique),
+  and each `Rejection { address, network, reason }` of a Reject-Message-To-Network, which is a result and says itself in
+  words (`Rejection.show`). A search for one network lists only the routers that name it. At most 1,024 routers and as many
+  rejections are kept, and 65,534 networks of one router. Nothing that changes a router is sent.
+- New: Who-Has / I-Have (clause 16.9). `who_has_for(delivery, query, sought)` and `find_object(target, delivery, query, sought, wait_ns)`
+  give the `Holder { device, object, name }`s that answer; `Sought.Object(id)` or `Sought.Named(name)` (not empty, at most
+  `MAX_SEARCH_NAME_OCTETS`), with the range and the network of a `Query`. At most 4,096 holders are kept.
+- New: `ObjectId.parse(text)` reads "analog-input,1", "analog-input 1" and "0,1" (what `show` writes, and the number of a type
+  instead of its name); `.None` for any other text.
+- New: several requests at once, without threads. `Client.read_at_once(reads)` (`DeviceRead`, one `Outcome` for each),
+  `Client.read_next_entries_at_once(mut jobs, per_request)` (`DeviceEntries`: `new`, `is_finished`, `entries`, `interrupted`) and
+  the public field `Client.devices_at_once` (`DEFAULT_DEVICES_AT_ONCE` = 8; 0 is taken as 1). A device has one request open at a time,
+  a silent device holds up only itself, and each answer is matched by address, station and invoke ID. README says why this design.
+- Changed: `Client.name_devices` asks many devices at the same time. The result is the same, in the same order, with the
+  same problems; twenty silent devices take three waves of the attempts, not twenty times the attempts. Callers
+  of the other functions see no change: the request after the other uses the same code for one open request.
+- Changed, for exhaustive matches: `Answer` has three more variants, `RouterTo { networks }`, `RouterRejected { reason, network }` and
+  `IHave { device, object, name }`. `parse` reads network layer messages (it gave `Answer.Other` for all of them), and a
+  list of networks that ends inside a number, or a rejection with octets after the network, fails with `BadMessage`.
+- Example: `routers [--network N]` and `find NAME|TYPE,INSTANCE` (with the options of `scan` for where to ask and, for `find`, the range and the
+  network); `scan` names its devices many at a time.
+- Tests: new unit tests in files of their own (`router_tests.blood`, `who_has_tests.blood`, `several_tests.blood`,
+  `object_parse_tests.blood`) with in-memory networks of their own (`memory_heard_tests.blood`, `memory_crowd_tests.blood`);
+  `tests/subnets.sh` checks that the reader deletes its entry at the BBMD right after the search, also when its output cannot be
+  written and when the BBMD refuses the search, and the frames of the questions for routers and for an object; against a router made
+  of `socat`. `tests/devices.sh` has `find` ask the bacnetio controller and the bacnet-stack server. The installed bacnet-stack 1.8.0
+  has no router program built, so no independent BACnet router was used.
 
 - New: a Who-Is with a range of instances and for one remote network. `Query` (`Query.everyone()`, `.in_range(InstanceRange)`,
   `.in_network(RemoteNetwork)`), `InstanceRange.new(low, high)` and `RemoteNetwork.new(number, hops)` (both checked,

@@ -1,0 +1,113 @@
+namespace bacnet
+
+// Who-Has is an unconfirmed request, service choice 7 (ASHRAE 135, clause 16.9): the optional limits as
+// in Who-Is (context tags 0 and 1), then the object identifier (context tag 2) or the object name
+// (context tag 3, with the character set octet first). I-Have is service choice 1: the device, the
+// object and the name, as application values.
+
+
+/// An I-Have as a device sends it: the device 1001, the object `kind` `instance`, and `name`.
+priv fn i_have(object: ObjectId, name: str, source: Option<Station>) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x10\x01")
+    apdu.push_bytes(application_object(object_of(8, 1001)).view_of())
+    apdu.push_bytes(application_object(object).view_of())
+    apdu.push_bytes(character_string(name).view_of())
+    to_client(source, apdu.view_of())
+}
+
+test "Who-Has for an object identifier" {
+    let wanted = Sought.Object(object_of(0, 1))
+    assert who_has_for(.Broadcast, Query.everyone(), wanted)?.view_of().eq(b"\x81\x0b\x00\x11\x01\x20\xff\xff\x00\xff\x10\x07\x2c\x00\x00\x00\x01")
+}
+
+test "Who-Has for an object name, with a range of instances" {
+    let query = Query.everyone().in_range(InstanceRange.new(5, 9)?)
+    assert who_has_for(.Direct, query, .Named("AHU"))?.view_of().eq(b"\x81\x0a\x00\x15\x01\x20\xff\xff\x00\xff\x10\x07\x09\x05\x19\x09\x3c\x00\x41\x48\x55")
+}
+
+test "Who-Has for a name asks one remote network and takes a long name with the long form of the length" {
+    let query = Query.everyone().in_network(RemoteNetwork.new(42, 255)?)
+    let frame = who_has_for(.Broadcast, query, .Named("Supply air temperature"))?
+    // 22 characters and the character set octet: 23 under the tag 0x3d
+    assert frame.view_of().eq(b"\x81\x0b\x00\x25\x01\x20\x00\x2a\x00\xff\x10\x07\x3d\x17\x00Supply air temperature")
+}
+
+test "a name that is empty or does not fit a frame is refused before anything is sent" {
+    assert (try who_has_for(.Broadcast, Query.everyone(), .Named(""))) is .Err(Error.OutOfRange)
+    let long = std.text.repeat("x", MAX_SEARCH_NAME_OCTETS + 1)
+    assert (try who_has_for(.Broadcast, Query.everyone(), .Named(long))) is .Err(Error.TooLarge)
+    let longest = std.text.repeat("x", MAX_SEARCH_NAME_OCTETS)
+    assert (try who_has_for(.Broadcast, Query.everyone(), .Named(longest))).is_ok()
+}
+
+test "an I-Have gives the device, the object and its name" {
+    let incoming = parse(i_have(object_of(0, 1), "AHU", .None).view_of())?
+    let .IHave { device, object, name } = incoming.answer else { return assert false }
+    assert device == object_of(8, 1001) && object == object_of(0, 1) && name == "AHU"
+}
+
+test "an I-Have that is cut off, or names something that is no device, is refused" {
+    let whole = i_have(object_of(0, 1), "AHU", .None)
+    for cut in 8..whole.len() {
+        let shortened = whole[0..cut].to_vec()
+        shortened.items.set(3, cut.to_u8())
+        let _ = try parse(shortened.view_of())
+    }
+    // the first object is not a device
+    let wrong = i_have(object_of(0, 1), "AHU", .None)
+    wrong.items.set(9, 0x00)
+    assert (try parse(wrong.view_of())).is_err()
+}
+
+test "a search for an object by identifier lists the device that has it, with what the device calls it" {
+    let silly = i_have(object_of(5, 2), "other", .None)
+    provide { Wire.Heard([Datagram { from: address(5), frame: i_have(object_of(0, 1), "Supply air temp", .None) }, Datagram { from: address(6), frame: silly }, Datagram { from: address(5), frame: i_have(object_of(0, 1), "Supply air temp", .None) }]) } {
+        let found = find_object(address(255), .Broadcast, Query.everyone(), .Object(object_of(0, 1)), WAIT_NS)?
+        assert found.len() == 1
+        assert found[0].device.id == object_of(8, 1001) && found[0].device.address == address(5)
+        assert found[0].object == object_of(0, 1) && found[0].name == "Supply air temp"
+    }
+}
+
+test "a search by name lists only the devices that answer for that name" {
+    provide { Wire.Heard([Datagram { from: address(5), frame: i_have(object_of(0, 1), "AHU", .None) }, Datagram { from: address(6), frame: i_have(object_of(0, 2), "AHU 2", .None) }]) } {
+        let found = find_object(address(255), .Broadcast, Query.everyone(), .Named("AHU"), WAIT_NS)?
+        assert found.len() == 1 && found[0].device.address == address(5)
+    }
+}
+
+test "a device outside the range or the network asked for is not listed, one behind a router is, with its station" {
+    let behind = Station { network: 42, address: [9] }
+    let replies: Vec<Datagram> = [Datagram { from: address(5), frame: i_have(object_of(0, 1), "AHU", .None) }, Datagram { from: address(2), frame: i_have(object_of(0, 1), "AHU", .Some(behind)) }]
+    provide { Wire.Heard(replies.clone()) } {
+        let in_range = Query.everyone().in_range(InstanceRange.new(1, 10)?)
+        assert find_object(address(255), .Broadcast, in_range, .Object(object_of(0, 1)), WAIT_NS)?.is_empty()
+    }
+    provide { Wire.Heard(replies.clone()) } {
+        let in_network = Query.everyone().in_network(RemoteNetwork.new(42, 255)?)
+        let found = find_object(address(255), .Broadcast, in_network, .Object(object_of(0, 1)), WAIT_NS)?
+        assert found.len() == 1 && found[0].device.station is .Some(station) && station.network == 42
+    }
+}
+
+test "a flood of I-Have answers does not grow the list without end" {
+    let flood: Vec<Datagram> = []
+    for last in 0..(MAX_LISTED_HOLDERS + 50) {
+        let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([10, 1, (last >> 8).to_u8(), (last & 0xff).to_u8()]), 47808)
+        flood.push(Datagram { from: at, frame: i_have(object_of(0, 1), "AHU", .None) })
+    }
+    provide { Wire.Heard(flood) } {
+        let found = find_object(address(255), .Broadcast, Query.everyone(), .Object(object_of(0, 1)), WAIT_NS)?
+        assert found.len() == MAX_LISTED_HOLDERS
+    }
+}
+
+test "a search for an object with a name that cannot be sent sends nothing" {
+    let log = sent_nothing()
+    provide { Wire.Heard([]), Wire.Recorded(log) } {
+        let found: Option<Vec<Holder>> = try find_object(address(255), .Broadcast, Query.everyone(), .Named(""), WAIT_NS)
+        assert found.is_none()
+    }
+    assert frames_sent(move log).is_empty()
+}

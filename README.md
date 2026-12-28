@@ -13,6 +13,12 @@ namespace). Do not point it at a building you depend on. The version is pinned t
 - Search for devices (Who-Is, I-Am), on this network, behind routers, and forwarded by a BBMD; only a range of
   device instances, or one remote network; and from another subnet as a foreign device registered with a BBMD
   (annex J), with a renewal you call yourself. Read a BBMD's two tables for diagnosis.
+- Ask which routers there are and which networks each reaches (Who-Is-Router-To-Network, I-Am-Router-To-Network;
+  a refusal of a router, Reject-Message-To-Network, is a result), and which device has an object, by its identifier or its
+  name (Who-Has, I-Have), with the range and the network of a `Query`.
+- Read from many devices at the same time over the one socket (no threads): one request open per device, at most eight
+  devices at once (you can change that), and a silent device holds up only itself. Naming the devices of a search
+  uses it: twenty silent devices no longer cost a minute.
 - Read one property of one object (ReadProperty), many properties of many objects in one request
   (ReadPropertyMultiple, with an error of its own for each property), the list of a device's objects, and
   their names and present values; devices behind a router are asked through the router.
@@ -43,11 +49,14 @@ Shown as such (never guessed), or ignored:
   written; there is no Write-Broadcast-Distribution-Table. Distribute-Broadcast-To-Network is sent for a search
   only. A Forwarded-NPDU is understood (the device's address is the original source, not the BBMD), from any
   sender, as before.
-- **A search of a remote network does not find a router for you.** It sends a Who-Is for the network to the
-  address you give (a router, or a broadcast address a router hears); it does not ask which router leads
-  there. It was checked only as bytes, in memory, and as the frame that arrives; no independent BACnet router was
-  at hand.
-- Other network layer messages (Who-Is-Router-To-Network and the like), BACnet/SC and MS/TP.
+- **A search of a remote network does not pick a router for you.** It sends a Who-Is for the network to the
+  address you give (a router, or a broadcast address a router hears); `search_routers` tells you which routers there
+  are. All of it was checked as bytes, in memory, as the frame that arrives, and against a router made of `socat` and a
+  shell script in `tests/subnets.sh`; the installed bacnet-stack 1.8.0 has no router program built (only its server),
+  so **no independent BACnet router has answered this library yet.**
+- **Anything that changes a router or a BBMD.** No Initialize-Routing-Table, Establish-Connection-To-Network or
+  Disconnect-Connection-To-Network; a router's own questions to us are not answered. BACnet/SC and MS/TP are not
+  supported either.
 - A device that can send its object list neither whole nor by index is not handled.
 - ALL, REQUIRED and OPTIONAL (the special property identifiers of ReadPropertyMultiple) are asked for as
   they are and their long answers are put together from segments, but they are never read one by one (the
@@ -167,6 +176,91 @@ fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAdd
 - What arrives from the network stays untrusted: the length of every frame and of every table entry is checked, a
   broken frame is ignored, and a BVLC-Result counts only from the BBMD asked and only if it is an answer to the
   request in hand.
+
+## Which routers, and which device has an object
+
+`bacnet.search_routers(target, delivery, network, wait_ns)` sends a Who-Is-Router-To-Network (a local broadcast with
+`.Broadcast`, a frame to one router's address with `.Direct`) for every network, or for the one `network` you name
+(1 to 65,534; another number fails with `Error.OutOfRange` and nothing is sent). It collects the I-Am-Router-To-Network
+answers within `wait_ns`: each router once, in the order of its first answer, with all the networks it named
+(ascending, each once). A search for one network lists only the routers that name it. A router that could not pass a
+message on says so with Reject-Message-To-Network; that is a result, `Routers.rejections` (`Rejection.show()` says it in
+words), not an error.
+
+```blood
+fn list_routers(wait_ns: u64) -> bacnet.Routers needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    bacnet.search_routers(std.sys.SocketAddr.v4(bacnet.LIMITED_BROADCAST, 47808), .Broadcast, .None, wait_ns)?
+}
+```
+
+`bacnet.find_object(target, delivery, query, sought, wait_ns)` is Who-Has: `Sought.Object(id)` asks for an object by its
+identifier, `Sought.Named(name)` by its name (not empty, at most `MAX_SEARCH_NAME_OCTETS`, 255). The `Query` is the one of
+a search for devices: a range of instances, and one remote network. The result is each device that answers with an
+I-Have, once for each object, ordered by instance, with the object and the name the device gives it. An answer for
+something else than was asked, or from a device outside the range or the network, is not listed. A device often answers
+by broadcast (as with a search), so the `Wire` has to hear broadcasts.
+
+```blood
+fn who_has_this_name(target: std.sys.SocketAddr, name: str) -> Vec<bacnet.Holder> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    bacnet.find_object(target, .Broadcast, bacnet.Query.everyone(), bacnet.Sought.Named(name.clone()), 3_000_000_000)?
+}
+```
+
+Answers are untrusted: at most 1,024 routers (and as many rejections), 65,534 networks of one router, and 4,096 holders are
+kept, and a frame that cannot be read is skipped. `bacnet.ObjectId.parse` reads "analog-input,1", "analog-input 1" and
+"0,1" (and gives `.None` for any other text), which is how the example tells an object from a name.
+
+## Several devices at once
+
+A request after the other is slow when devices are silent: a search that lists twenty devices of which every one
+is silent when asked for its name took three attempts of a second each, twenty times. `Client.name_devices`,
+`Client.read_at_once` and `Client.read_next_entries_at_once` ask many devices at the same time over the one `Wire`:
+
+- **One request open per device.** A controller is weak; it is never asked a second thing before it answered the first
+  (or its attempts ran out). Several reads of one device go one after the other, beside the reads of the others. Devices
+  behind one router share its address and are told apart by their station.
+- **At most `client.devices_at_once` devices at the same time**, 8 unless you change it (`DEFAULT_DEVICES_AT_ONCE`; 0 is
+  taken as 1). A device with a request open, silent ones included, counts.
+- **A silent device holds up only itself.** Its attempts (`Options`) run beside the others; the others are answered
+  while it is waited for. The twenty silent devices cost three waves of three seconds (8 + 8 + 4), not a minute.
+- **Each answer goes to the request it belongs to**, matched by the address, the station and the invoke ID (and, as
+  before, by what was asked); a stray, late or foreign datagram is dropped. Segmented answers are put together as before.
+- A device that refuses, is silent or cannot be sent to fails only its own reading (`Outcome.Failed`, `Problem`,
+  `DeviceEntries.interrupted`); only a broken socket fails the call.
+
+```blood
+fn name_many_devices(mut client: bacnet.Client, devices: Vec<bacnet.Device>) -> Vec<bacnet.Named> needs { bacnet.Wire } fails { std.sys.IoError } {
+    client.devices_at_once = 4
+    client.name_devices(devices)?
+}
+
+fn read_entries_of_many_devices(mut client: bacnet.Client, mut jobs: Vec<bacnet.DeviceEntries>) needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let finished = false
+    while !finished {
+        client.read_next_entries_at_once(mut jobs, bacnet.OBJECTS_PER_REQUEST)?
+        finished = true
+        for job in jobs { if !job.is_finished() { finished = false } }
+    }
+}
+```
+
+`read_at_once(reads)` gives the `Outcome` of each `DeviceRead` in order. `read_next_entries_at_once(mut jobs, per_request)` is one step: it
+asks every unfinished `DeviceEntries` for its next `per_request` objects with one ReadPropertyMultiple, and adds the
+entries to the job, so the caller can show them as they come and stop between steps. A device that stays silent is
+`interrupted` with `Error.NoAnswer`; one that refuses, is known to take no ReadPropertyMultiple, or whose request does not
+fit its APDU is read by `read_entry_batch` after the others have been asked. That fallback is one device after the other, and the
+one-device functions are also the ones that find out whether a silent device merely drops ReadPropertyMultiple.
+
+**Why this design.** There is no thread and no task: one loop in the caller's call holds the open requests (at most the
+limit), waits for the next datagram or for the nearest end of an attempt, and hands the datagram to the request that waits for
+that sender. It is the simplest thing that works over any `Wire`, also the in-memory one with its virtual clock (so the tests
+are exact: they check how many devices were open at once and that no device was asked twice), because the only
+thing it needs from the network is `receive` with a timeout. Tasks sharing one socket would need an
+arrival to be routed to the right task, which is this loop, plus a socket layer that can be shared. The request after the other of today's
+functions and the loop use the same code for one open request (the segments, the acknowledgements, the times), and
+nothing about the functions of today changed. What is not done at once is whatever needs a decision in the middle (the
+halving and the single reads of `read_many`): re-writing those as steps would have been a second implementation of the
+same rules, so they stay with the one-device functions.
 
 ## Read from a device
 
@@ -301,6 +395,13 @@ blood build bacnet_reader.main -o bacnet_reader
 bacnet_reader scan [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S]
                    [--from N] [--to N] [--network N [--hops N]] [--bbmd ADDRESS [--ttl S]]
 
+# list the routers that answer, one line per router: address, the networks it reaches (a rejection is a line on stderr)
+bacnet_reader routers [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S] [--network N]
+
+# find the devices that have an object (Who-Has), one line per device: instance, address, network, object, name
+bacnet_reader find NAME|TYPE,INSTANCE [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S]
+                   [--from N] [--to N] [--network N [--hops N]]
+
 # show a BBMD's tables, one line per entry: "bdt" address mask, "fdt" address time-to-live seconds-left
 bacnet_reader bbmd ADDRESS [--bind IP] [--port N]
 
@@ -326,6 +427,10 @@ bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--
   hears nothing else; `--ttl` (60 s) only matters when the entry cannot be deleted. The search is one request, so
   the registration is not renewed. `bbmd` prints a BBMD's tables; a table the BBMD does not give is said on stderr
   and makes the exit code 1.
+- `routers` and `find` take the options of `scan` that say where the question goes and what is heard (`--target`, `--unicast`,
+  `--bind`, `--broadcast`, `--port`, `--wait`). `find` reads its argument as an object when it is `TYPE,INSTANCE` with a
+  type name (`analog-input,1`) or a number (`0,1`), else as a name. `routers --network N` asks for one network. A router
+  that refuses is said on stderr in words. `scan` names the devices of its search many at a time.
 - A device that answers the search but not the read of its name is listed with an empty name and a
   warning on stderr; the others follow. Control characters in names from devices are shown as spaces.
 - `read` asks device instance 4194303 for its object identifier, reads the object list (index by index
@@ -381,8 +486,13 @@ subnet finds nothing (and that the same search from the router, in the far subne
 not a broken search), that `scan --bbmd` finds both, with and without a range, that the entry is deleted at the end,
 that `bbmd` shows an entry registered by hand with its time to live (the BBMD counts 30 seconds of grace more) and the
 Broadcast Distribution Table, that a silent BBMD is reported, that out-of-range input is refused, and that the frame of
-a search of one remote network, with hops and a range, arrives as the standard encodes it. There is no independent
-BACnet router, so answers from behind a router are covered by the unit tests only. Both servers answered the search
+a search of one remote network, with hops and a range, the question for routers to one network and the Who-Has for a name arrive as the
+standard encodes them, and that the reader deletes its entry at the BBMD right after the search, also when its output cannot be
+written (`/dev/full`) and when the search fails (a BBMD of `socat` and a shell script that registers the host and refuses to
+distribute). The router program of bacnet-stack is not built here (only its server), so there is no independent BACnet router: `routers` is checked against a
+router made of `socat` and a shell script, which proves what the reader sends, hears and shows, not that the standard is read right;
+that is for the unit tests with the bytes of the standard. Who-Has is checked against the independent implementations: the controller of
+bacnetio and the server of bacnet-stack answer `find` by name and by identifier. Answers from behind a router are covered by the unit tests only. Both servers answered the search
 directly, not as Forwarded-NPDU: the relaying of an answer by the BBMD is covered by the BBMD in memory
 (`memory_bbmd_tests.blood`), which accepts, refuses, stays silent, forgets and lets a registration run out.
 
@@ -411,8 +521,11 @@ ending segments is covered by the unit tests (`segment_tests.blood`, and the in-
 | `foreign.blood` | `Registration`, `search_through`, the BBMD tables |
 | `client.blood` | `Client`, `Options`, `search`, reading one property and many |
 | `entries.blood` | the object list and a line for each object |
+| `router.blood` | routers: Who-Is-Router-To-Network and its answers |
+| `who_has.blood` | Who-Has and I-Have |
+| `several.blood` | reading from several devices at once |
 | `examples/reader` | the command line |
-| `*_tests.blood`, `tests/` | tests; `memory_wire_tests.blood`, `simulated_device_tests.blood` and `simulated_multiple_tests.blood` are the in-memory network and its devices, `memory_bbmd_tests.blood` a BBMD in memory; `readme_tests.blood` holds the README's code |
+| `*_tests.blood`, `tests/` | tests; `memory_wire_tests.blood`, `simulated_device_tests.blood` and `simulated_multiple_tests.blood` are the in-memory network and its devices, `memory_bbmd_tests.blood` a BBMD in memory, `memory_crowd_tests.blood` many devices that answer in their own time (or not) and a record of what the client did, `memory_heard_tests.blood` a fixed list of answers; `readme_tests.blood` holds the README's code |
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.
 

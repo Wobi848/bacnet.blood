@@ -315,7 +315,51 @@ pub fn Value.show_list(values: Vec<Value>) -> str {
 /// The object as text, with the type name of ASHRAE 135-2020 ("analog-input 1"); a type of a
 /// later edition or of a vendor shows its number ("type-99 1").
 pub fn ObjectId.show(id: ObjectId) -> str {
-    let kind = match id.kind() {
+    "${object_type_name(id.kind())} ${id.instance()}"
+}
+
+/// The object read from the text of `ObjectId.show` ("analog-input 1") or "analog-input,1": the type
+/// by its name or its number ("type-99" for one without a name), then the instance, after the last comma or
+/// space. `.None` when the text is not that, or a number is too large.
+pub fn ObjectId.parse(text: str) -> Option<ObjectId> {
+    let .Some(pair) = split_object_text(text) else { return .None }
+    let word = std.text.trim(pair.before)
+    let .Some(instance) = number_of(std.text.trim(pair.after)) else { return .None }
+    if instance > MAX_OBJECT_INSTANCE.to_u64() { return .None }
+    let kind: u64 = if number_of(word) is .Some(number) { number } else { (object_type_named(word) ?? return .None).to_u64() }
+    if kind > MAX_OBJECT_TYPE.to_u64() { return .None }
+    .Some(ObjectId { bits: kind.to_u32() << 22 | instance.to_u32() })
+}
+
+/// The number the text spells, or `.None` for anything else, also a number that is too large.
+priv fn number_of(text: str) -> Option<u64> {
+    let number: Option<u64> = try std.text.parse_u64(text)
+    number
+}
+
+/// The text cut at its last comma, or else at its last space.
+priv fn split_object_text(text: str) -> Option<std.text.Pair> {
+    match try std.text.rsplit_once(text, ",") {
+        .Ok(pair) => return .Some(pair)
+        .Err(_) => {}
+    }
+    match try std.text.rsplit_once(text, " ") {
+        .Ok(pair) => .Some(pair)
+        .Err(_) => .None
+    }
+}
+
+/// The type whose name `ObjectId.show` writes as `name`.
+priv fn object_type_named(name: str) -> Option<u32> {
+    for kind in 0..=MAX_OBJECT_TYPE {
+        if object_type_name(kind) == name { return .Some(kind) }
+    }
+    .None
+}
+
+/// The name of an object type as `ObjectId.show` writes it ("type-N" for a type of a later edition or a vendor).
+priv fn object_type_name(kind: u32) -> str {
+    match kind {
         0 => "analog-input"
         1 => "analog-output"
         2 => "analog-value"
@@ -383,8 +427,8 @@ pub fn ObjectId.show(id: ObjectId) -> str {
         64 => "color-temperature"
         other => "type-$other"
     }
-    "$kind ${id.instance()}"
 }
+
 
 /// A text from a device made safe to print: every control character (also a tab, a line break or
 /// an escape sequence's start) becomes a space, so a device cannot move the cursor or break columns.

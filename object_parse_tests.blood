@@ -1,0 +1,40 @@
+namespace bacnet
+
+test "an object is read from the text that names its type and instance" {
+    assert ObjectId.parse("analog-input,1") == .Some(ObjectId.new(0, 1)?)
+    assert ObjectId.parse("analog-input 1") == .Some(ObjectId.new(0, 1)?)
+    assert ObjectId.parse("trend-log,3") == .Some(ObjectId.new(20, 3)?)
+    assert ObjectId.parse("device,4194303") == .Some(ObjectId.new(8, MAX_OBJECT_INSTANCE)?)
+}
+
+test "the type may be its number, also one that has no name" {
+    assert ObjectId.parse("0,1") == .Some(ObjectId.new(0, 1)?)
+    assert ObjectId.parse("type-99,5") == .Some(ObjectId.new(99, 5)?)
+    assert ObjectId.parse("1023,0") == .Some(ObjectId.new(MAX_OBJECT_TYPE, 0)?)
+}
+
+test "the text of an object reads back as the object" {
+    for kind in 0..=70 {
+        let object = ObjectId.new(kind.to_u32(), 12)?
+        assert ObjectId.parse(object.show()) == .Some(object)
+    }
+}
+
+test "a text that is no object is none" {
+    assert ObjectId.parse("device,4194304").is_none()
+    assert ObjectId.parse("1024,1").is_none()
+    assert ObjectId.parse("no-such-type,1").is_none()
+    assert ObjectId.parse("analog-input").is_none()
+    assert ObjectId.parse("analog-input,").is_none()
+    assert ObjectId.parse(",1").is_none()
+    assert ObjectId.parse("analog-input,x").is_none()
+    assert ObjectId.parse("analog-input,-1").is_none()
+    assert ObjectId.parse("AHU-01").is_none()
+    assert ObjectId.parse("").is_none()
+    assert ObjectId.parse("analog-input,99999999999999999999999").is_none()
+}
+
+test "a name with a comma is not an object unless it reads as one" {
+    assert ObjectId.parse("Supply air, temperature").is_none()
+    assert ObjectId.parse("a,b,analog-input,1") .is_none()
+}

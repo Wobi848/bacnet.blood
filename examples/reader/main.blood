@@ -35,6 +35,48 @@ pub enum Command {
         @cli.Command(help: "Seconds the BBMD keeps the registration of --bbmd, if the entry cannot be deleted at the end (1 to 65535)", default: "60")
         ttl: u16
     }
+    /// List the routers that answer and the networks each reaches (Who-Is-Router-To-Network)
+    Routers {
+        @cli.Command(help: "Address to ask: a broadcast address or one router (default: --broadcast, else 255.255.255.255)")
+        target: Option<str>
+        @cli.Command(help: "Send the question as a frame to one router, not as a broadcast frame (for --target with a router's address)")
+        unicast: bool
+        @cli.Command(help: "Own address to send from; with an address other than 0.0.0.0 only broadcasts to 255.255.255.255 and to --broadcast are heard", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "The subnet's broadcast address of --bind, which routers may answer to; also the default --target")
+        broadcast: Option<str>
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+        @cli.Command(help: "Seconds to wait for answers", default: "3")
+        wait: u64
+        @cli.Command(help: "Ask only for the routers to this network (1 to 65534)")
+        network: Option<u16>
+    }
+    /// Find the devices that have an object, by its name or its type and instance (Who-Has)
+    Find {
+        @cli.Command(positional: true, help: "The object: its name, or TYPE,INSTANCE with the type as a name (analog-input,1) or a number (0,1)")
+        object: str
+        @cli.Command(help: "Address to ask: a broadcast address or one device (default: --broadcast, else 255.255.255.255)")
+        target: Option<str>
+        @cli.Command(help: "Send the question as a frame to one device, not as a broadcast frame (for --target with a device's address)")
+        unicast: bool
+        @cli.Command(help: "Own address to send from; with an address other than 0.0.0.0 only broadcasts to 255.255.255.255 and to --broadcast are heard", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "The subnet's broadcast address of --bind, which devices may answer to; also the default --target")
+        broadcast: Option<str>
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+        @cli.Command(help: "Seconds to wait for answers", default: "3")
+        wait: u64
+        @cli.Command(help: "Ask only the devices from this instance on (0 to 4194303; with --to the range of a Who-Has)")
+        from: Option<u32>
+        @cli.Command(help: "Ask only the devices up to this instance (0 to 4194303)")
+        to: Option<u32>
+        @cli.Command(help: "Ask one remote network (1 to 65534) behind a router, not every network; --target says where the question goes")
+        network: Option<u16>
+        @cli.Command(help: "Routers a question to --network may cross (1 to 255)", default: "255")
+        hops: u8
+    }
     /// Show the broadcast distribution table and the foreign device table of a BBMD, for diagnosis
     Bbmd {
         @cli.Command(positional: true, help: "Address of the BBMD (ADDRESS or ADDRESS:PORT)")
@@ -67,7 +109,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             .Scan { target, unicast, bind, broadcast, port, wait, from, to, network, hops, bbmd, ttl } => {
                 if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
                 let query = query_of(from, to, network, hops)?
-                if bbmd is .Some(address) { scan_through_bbmd(address, bind, port, wait, query, ttl)? } else { scan(target, unicast, bind, broadcast, port, wait, query)? }
+                if bbmd is .Some(address) { scan_through_bbmd(address, bind, port, wait, query, ttl)? } else { scan(search_setup(target, unicast, bind, broadcast, port)?, wait, query)? }
+            }
+            .Routers { target, unicast, bind, broadcast, port, wait, network } => {
+                if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
+                list_routers(search_setup(target, unicast, bind, broadcast, port)?, wait, network)?
+            }
+            .Find { object, target, unicast, bind, broadcast, port, wait, from, to, network, hops } => {
+                if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
+                find_object(search_setup(target, unicast, bind, broadcast, port)?, wait, query_of(from, to, network, hops)?, sought_of(object))?
             }
             .Bbmd { address, bind, port } => return show_bbmd_tables(address, bind, port)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
@@ -122,7 +172,18 @@ priv fn query_of(from: Option<u32>, to: Option<u32>, network: Option<u16>, hops:
     query
 }
 
-priv fn scan(target: Option<str>, unicast: bool, bind: str, subnet_broadcast: Option<str>, port: u16, wait: u64, query: bacnet.Query) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+/// Where a search or a question goes and how: what `scan`, `routers` and `find` share.
+@derive(Copy)
+priv struct Search {
+    own: std.sys.Ipv4Addr
+    port: u16
+    target: std.sys.SocketAddr
+    delivery: bacnet.Delivery
+    broadcasts: bacnet.Broadcasts
+}
+
+/// The own address, the address asked and what is heard, from the options the three commands share.
+priv fn search_setup(target: Option<str>, unicast: bool, bind: str, subnet_broadcast: Option<str>, port: u16) -> Search needs { std.sys.Stdio } fails { std.Malformed } {
     let own = std.sys.Ipv4Addr.parse(bind)?
     let subnet: Option<std.sys.Ipv4Addr> = if subnet_broadcast is .Some(text) { .Some(std.sys.Ipv4Addr.parse(text)?) } else { .None }
     let target_ip = if target is .Some(text) { std.sys.Ipv4Addr.parse(text)? } else { subnet ?? bacnet.LIMITED_BROADCAST }
@@ -133,10 +194,46 @@ priv fn scan(target: Option<str>, unicast: bool, bind: str, subnet_broadcast: Op
     if own != std.sys.Ipv4Addr.UNSPECIFIED && subnet is .None {
         std.sys.Stdio.eprintln("bacnet_reader: with --bind, devices that answer to the subnet's broadcast address are not heard; give that address with --broadcast ADDRESS")
     }
-    provide { bacnet.Wire.Udp(own, port, broadcasts) } {
+    Search { own, port, target: std.sys.SocketAddr.v4(target_ip, port), delivery, broadcasts }
+}
+
+priv fn scan(search: Search, wait: u64, query: bacnet.Query) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    provide { bacnet.Wire.Udp(search.own, search.port, search.broadcasts) } {
         let client = bacnet.Client.new()
-        let devices = bacnet.search_for(std.sys.SocketAddr.v4(target_ip, port), delivery, query, wait * NANOS_PER_SECOND)?
+        let devices = bacnet.search_for(search.target, search.delivery, query, wait * NANOS_PER_SECOND)?
         report_devices(mut client, devices)?
+    }
+}
+
+/// One tab-separated line for each router (its address and its networks, separated by commas); a rejection is a
+/// line on stderr in plain words.
+priv fn list_routers(search: Search, wait: u64, network: Option<u16>) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error } {
+    provide { bacnet.Wire.Udp(search.own, search.port, search.broadcasts) } {
+        let found = bacnet.search_routers(search.target, search.delivery, network, wait * NANOS_PER_SECOND)?
+        for router in found.routers {
+            write_row([router.address.ip().text(), std.text.join(["$number" for number in router.networks], ",")])?
+        }
+        for rejection in found.rejections { std.sys.Stdio.eprintln("bacnet_reader: ${rejection.show()}") }
+        std.sys.Stdio.eprintln("${found.routers.len()} router(s)")
+    }
+}
+
+/// What the user typed: an object when it reads as one, else the name of one.
+priv fn sought_of(text: str) -> bacnet.Sought {
+    if bacnet.ObjectId.parse(text) is .Some(object) { return bacnet.Sought.Object(object) }
+    bacnet.Sought.Named(text.clone())
+}
+
+/// One tab-separated line for each device that has the object: its instance, address, network (empty for
+/// the own), the object and what the device calls it.
+priv fn find_object(search: Search, wait: u64, query: bacnet.Query, sought: bacnet.Sought) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error } {
+    provide { bacnet.Wire.Udp(search.own, search.port, search.broadcasts) } {
+        let holders = bacnet.find_object(search.target, search.delivery, query, sought, wait * NANOS_PER_SECOND)?
+        for holder in holders {
+            let network = if holder.device.station is .Some(station) { "${station.network}" } else { "" }
+            write_row(["${holder.device.id.instance()}", holder.device.address.ip().text(), network, holder.object.show(), holder.name.clone()])?
+        }
+        std.sys.Stdio.eprintln("${holders.len()} device(s)")
     }
 }
 

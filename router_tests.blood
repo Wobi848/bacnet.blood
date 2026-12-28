@@ -1,0 +1,168 @@
+namespace bacnet
+
+// The byte sequences are written out from ASHRAE 135, clause 6.4: a network layer message has the
+// control octet 0x80 (bit 7), and its type follows the network header; Who-Is-Router-To-Network is type
+// 0x00 with an optional network number of two octets, I-Am-Router-To-Network type 0x01 with a list of
+// them, Reject-Message-To-Network type 0x03 with a reason octet and the network number.
+
+priv fn router_frame(networks: [u16]) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(b"\x01\x80\x01")
+    for network in networks { body.push_u16_be(network) }
+    let frame = std.bytes.Bytes.new()
+    frame.push_bytes(b"\x81\x0b")
+    frame.push_u16_be((body.len() + 4).to_u16())
+    frame.push_bytes(body.view_of())
+    std.bytes.Bytes.into_vec(move frame)
+}
+
+priv fn rejection_frame(reason: u8, network: u16) -> Vec<u8> {
+    let frame = b"\x81\x0a\x00\x0a\x01\x80\x03".to_vec()
+    frame.push(reason)
+    frame.push((network >> 8).to_u8())
+    frame.push((network & 0xff).to_u8())
+    frame
+}
+
+priv fn heard_from(last: u8, move frame: Vec<u8>) -> Datagram {
+    Datagram { from: address(last), frame }
+}
+
+test "Who-Is-Router-To-Network for every network is a local broadcast without a network number" {
+    assert who_is_router(.Broadcast, .None)?.view_of().eq(b"\x81\x0b\x00\x07\x01\x80\x00")
+    assert who_is_router(.Direct, .None)?.view_of().eq(b"\x81\x0a\x00\x07\x01\x80\x00")
+}
+
+test "Who-Is-Router-To-Network for one network names it" {
+    assert who_is_router(.Broadcast, .Some(42))?.view_of().eq(b"\x81\x0b\x00\x09\x01\x80\x00\x00\x2a")
+    assert who_is_router(.Broadcast, .Some(65534))?.view_of().eq(b"\x81\x0b\x00\x09\x01\x80\x00\xff\xfe")
+}
+
+test "a network that cannot be asked for is refused before anything is sent" {
+    assert (try who_is_router(.Broadcast, .Some(0))) is .Err(Error.OutOfRange)
+    assert (try who_is_router(.Broadcast, .Some(65535))) is .Err(Error.OutOfRange)
+}
+
+test "I-Am-Router-To-Network lists the networks" {
+    let incoming = parse(b"\x81\x0b\x00\x0b\x01\x80\x01\x00\x2a\x03\xe8")?
+    let .RouterTo { networks } = incoming.answer else { return assert false }
+    assert networks == [42, 1000]
+}
+
+test "I-Am-Router-To-Network without a network is an empty list" {
+    let .RouterTo { networks } = parse(b"\x81\x0b\x00\x07\x01\x80\x01")?.answer else { return assert false }
+    assert networks.is_empty()
+}
+
+test "I-Am-Router-To-Network that a router sent on from another network still lists its networks" {
+    // control 0x88: a source (network 7, station 5) follows the header
+    let incoming = parse(b"\x81\x0b\x00\x0d\x01\x88\x00\x07\x01\x05\x01\x00\x2a")?
+    let .RouterTo { networks } = incoming.answer else { return assert false }
+    assert networks == [42]
+    assert incoming.station is .Some(station) && station.network == 7
+}
+
+test "an I-Am-Router-To-Network with half a network number is refused" {
+    assert (try parse(b"\x81\x0b\x00\x08\x01\x80\x01\x00")).is_err()
+    assert (try parse(b"\x81\x0b\x00\x0a\x01\x80\x01\x00\x2a\x03")).is_err()
+}
+
+test "Reject-Message-To-Network gives its reason and network" {
+    let .RouterRejected { reason, network } = parse(b"\x81\x0a\x00\x0a\x01\x80\x03\x01\x00\x2a")?.answer else { return assert false }
+    assert reason == 1 && network == 42
+}
+
+test "a Reject-Message-To-Network that is cut off or too long is refused" {
+    assert (try parse(b"\x81\x0a\x00\x09\x01\x80\x03\x01\x00")).is_err()
+    assert (try parse(b"\x81\x0a\x00\x0b\x01\x80\x03\x01\x00\x2a\x00")).is_err()
+}
+
+test "network layer messages this library does not use are not answers" {
+    // Router-Busy-To-Network, Initialize-Routing-Table and a message of a vendor (0x80 and up), and one without a type
+    assert parse(b"\x81\x0b\x00\x09\x01\x80\x04\x00\x2a")?.answer is .Other
+    assert parse(b"\x81\x0a\x00\x08\x01\x80\x06\x00")?.answer is .Other
+    assert parse(b"\x81\x0a\x00\x0b\x01\x80\x80\x01\x00\x01\x00")?.answer is .Other
+    assert (try parse(b"\x81\x0a\x00\x06\x01\x80")).is_err()
+}
+
+test "a search for routers lists each router once with its networks, in order of arrival" {
+    provide { Wire.Heard([heard_from(2, router_frame([42, 1])), heard_from(3, router_frame([7])), heard_from(2, router_frame([42, 99])), heard_from(7, b"not BACnet".to_vec())]) } {
+        let found = search_routers(address(255), .Broadcast, .None, WAIT_NS)?
+        assert found.routers.len() == 2
+        assert found.routers[0].address == address(2) && found.routers[0].networks == [1, 42, 99]
+        assert found.routers[1].address == address(3) && found.routers[1].networks == [7]
+        assert found.rejections.is_empty()
+        assert Wire.now() == WAIT_NS
+    }
+}
+
+test "a search for one network lists only the routers that name it" {
+    provide { Wire.Heard([heard_from(2, router_frame([42, 1])), heard_from(3, router_frame([7]))]) } {
+        let found = search_routers(address(255), .Broadcast, .Some(42), WAIT_NS)?
+        assert found.routers.len() == 1 && found.routers[0].address == address(2)
+    }
+}
+
+test "a rejection is a result of its own, not a router" {
+    provide { Wire.Heard([heard_from(2, rejection_frame(1, 42)), heard_from(3, router_frame([5]))]) } {
+        let found = search_routers(address(255), .Broadcast, .None, WAIT_NS)?
+        assert found.routers.len() == 1 && found.routers[0].address == address(3)
+        assert found.rejections.len() == 1
+        assert found.rejections[0].address == address(2) && found.rejections[0].network == 42 && found.rejections[0].reason == 1
+        assert std.text.contains(found.rejections[0].show(), "not directly connected")
+    }
+}
+
+test "a search for one network keeps the rejections of that network only" {
+    provide { Wire.Heard([heard_from(2, rejection_frame(1, 7)), heard_from(3, rejection_frame(1, 8))]) } {
+        let found = search_routers(address(255), .Broadcast, .Some(7), WAIT_NS)?
+        assert found.rejections.len() == 1 && found.rejections[0].network == 7
+    }
+}
+
+test "a search for routers with a network that cannot be used sends nothing" {
+    let log = sent_nothing()
+    provide { Wire.Heard([]), Wire.Recorded(log) } {
+        let found: Option<Routers> = try search_routers(address(255), .Broadcast, .Some(0), WAIT_NS)
+        assert found.is_none()
+    }
+    assert frames_sent(move log).is_empty()
+}
+
+test "a flood of routers does not grow the list without end" {
+    let flood: Vec<Datagram> = []
+    for last in 0..(MAX_LISTED_ROUTERS + 50) {
+        let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([10, 1, (last >> 8).to_u8(), (last & 0xff).to_u8()]), 47808)
+        flood.push(Datagram { from: address, frame: router_frame([5]) })
+    }
+    provide { Wire.Heard(flood) } {
+        let found = search_routers(address(255), .Broadcast, .None, WAIT_NS)?
+        assert found.routers.len() == MAX_LISTED_ROUTERS
+    }
+}
+
+test "a router that names networks without end keeps a list that has an end" {
+    let flood: Vec<Datagram> = []
+    // 400 frames of 700 networks: 280,000 numbers, but the networks are 1 to 65534
+    for round in 0..400 {
+        let networks: Vec<u16> = []
+        for number in 0..700 { networks.push((1 + (round * 700 + number) % 65534).to_u16()) }
+        flood.push(heard_from(2, router_frame(networks.view_of())))
+    }
+    provide { Wire.Heard(flood) } {
+        let found = search_routers(address(255), .Broadcast, .None, WAIT_NS)?
+        assert found.routers.len() == 1
+        assert found.routers[0].networks.len() <= 65534
+    }
+}
+
+test "random octets in a network message never crash the parser" (seed: u64, mut random: std.Tape) {
+    let types: Vec<u8> = [0, 1, 3, 4, 0x80, 0xff]
+    let frame: Vec<u8> = [0x81, 0x0b, 0, 0, 1, 0x80, types[random.pick(6)]]
+    for _ in 0..random.pick(40) { frame.push(random.pick(256).to_u8()) }
+    let length = if random.pick(4) == 0 { random.pick(64) } else { frame.len() }
+    frame.items.set(2, (length >> 8).to_u8())
+    frame.items.set(3, (length & 0xff).to_u8())
+    let _ = try parse(frame.view_of())
+    assert frame.len() >= 7
+}
