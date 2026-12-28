@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the rules of the structure that the compiler does not check (see CLAUDE.md):
-#   1. no .blood file has more than 400 lines;
+#   1. no .blood or .sh file has more than 400 lines;
 #   2. the files of the layers `values` and `messages` do not use `Wire` or `Client`
 #      (dependencies go one way: values -> messages -> network -> client -> services);
 #   3. every top-level item and every field of a struct in a library file says `pub` or `priv`
@@ -28,7 +28,7 @@ complain() {
 while IFS= read -r file; do
     lines=$(wc -l <"$file")
     [ "$lines" -le "$max_lines" ] || complain "$file has $lines lines, at most $max_lines are allowed: split it by what it is responsible for"
-done < <(find . -name '*.blood' -not -path './.git/*' | sed 's|^\./||' | sort)
+done < <(find . \( -name '*.blood' -o -name '*.sh' \) -not -path './.git/*' | sed 's|^\./||' | sort)
 
 for file in $values $messages; do
     # comments may speak of them; only code may not use them
