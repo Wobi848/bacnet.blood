@@ -31,6 +31,8 @@ pub enum Command {
         bind: str
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
+        @cli.Command(help: "Read the object list index by index and each property with a request of its own, as the first version did; far more requests")
+        one_by_one: bool
     }
 }
 
@@ -41,7 +43,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                 if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
                 scan(target, unicast, bind, broadcast, port, wait)?
             }
-            .Read { address, bind, port } => list_objects(address, bind, port)?
+            .Read { address, bind, port, one_by_one } => list_objects(address, bind, port, one_by_one)?
         }
         0
     } catch {
@@ -52,6 +54,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         bacnet.Error.Rejected { reason } => complain(refusal(bacnet.Error.Rejected { reason }))
         bacnet.Error.Aborted { reason } => complain(refusal(bacnet.Error.Aborted { reason }))
         bacnet.Error.Segmented => complain(refusal(bacnet.Error.Segmented))
+        bacnet.Error.TooLarge => complain(refusal(bacnet.Error.TooLarge))
         bacnet.Error.BadMessage { why } => complain("the device's answer cannot be used: ${why.clone()}")
         usage => cli.report(usage)
     }
@@ -101,21 +104,36 @@ priv fn scan(target: Option<str>, unicast: bool, bind: str, subnet_broadcast: Op
     }
 }
 
-priv fn list_objects(address: str, bind: str, port: u16) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn list_objects(address: str, bind: str, port: u16, one_by_one: bool) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
     let own = std.sys.Ipv4Addr.parse(bind)?
     provide { bacnet.Wire.Udp(own, port, .Unheard) } {
         let client = bacnet.Client.new()
         let device = client.identify(target)?
-        let count = client.count_objects(device)?
-        for index in 1..=count {
-            let entry = client.read_entry(device, index.to_u32())?
-            report_problems(entry.problems)
-            if entry.object is .Some(object) {
-                write_row([object.show(), (entry.name ?? "").clone(), bacnet.Value.show_list(entry.present_value)])?
-            }
-        }
+        let count = if one_by_one { list_one_by_one(mut client, device)? } else { list_in_few_requests(mut client, device)? }
         std.sys.Stdio.eprintln("$count object(s) in device ${device.id.instance()}")
+    }
+}
+
+/// The object list in one read, and the objects' names and values many at a time.
+priv fn list_in_few_requests(mut client: bacnet.Client, device: bacnet.Device) -> u64 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let list = client.list_objects(device)?
+    report_problems(list.problems)
+    for entry in client.read_entries(device, list.objects)? { write_entry(entry)? }
+    list.objects.len()
+}
+
+/// One request for the length, one for each index, two for each object.
+priv fn list_one_by_one(mut client: bacnet.Client, device: bacnet.Device) -> u64 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let count = client.count_objects(device)?
+    for index in 1..=count { write_entry(client.read_entry(device, index.to_u32())?)? }
+    count
+}
+
+priv fn write_entry(entry: bacnet.Entry) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    report_problems(entry.problems)
+    if entry.object is .Some(object) {
+        write_row([object.show(), (entry.name ?? "").clone(), bacnet.Value.show_list(entry.present_value)])?
     }
 }
 

@@ -58,6 +58,8 @@ pub struct Client {
     /// The timeout and the attempts of every request this client makes; change them as needed.
     pub options: Options
     priv next_invoke: u8
+    /// Devices that rejected ReadPropertyMultiple, which are not asked for it again.
+    priv without_multiple: Vec<Device>
 }
 
 /// A client with the default `Options`. The first invoke ID is taken from the clock of the `Wire`
@@ -65,7 +67,8 @@ pub struct Client {
 /// time and take a late answer to the earlier run's request for its own. Create it once per `Wire`;
 /// a second `Client` over the same `Wire` shares nothing with the first and may collide with it.
 pub fn Client.new() -> Client needs { Wire } {
-    Client { options: Options.default(), next_invoke: (Wire.now() & 0xff).to_u8() }
+    let without_multiple: Vec<Device> = []
+    Client { options: Options.default(), next_invoke: (Wire.now() & 0xff).to_u8(), without_multiple }
 }
 
 /// Sends Who-Is to `target`, as `delivery` says, and collects the devices that answer within
@@ -132,27 +135,45 @@ priv fn Question.is_answered_by(question: Question, object: ObjectId, property: 
 
 /// One property of one object (of one element of it, with `index`), as the values the device
 /// answers with. It fails with `Error.NoAnswer` after all attempts, or with the device's refusal.
+/// An answer in segments is put together.
 pub fn Client.read(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>) -> Vec<Value> needs { Wire } fails { std.sys.IoError, Error } {
-    match move client.ask(device, object, property, index)? {
+    match move ask_property(mut client, device, object, property, index)? {
         .Values(values) => values
         .Failed(error) => fail error
+        .Many(_) => fail Error.BadMessage { why: "the answer does not say what was asked" }
     }
 }
 
-/// What a device answered to one read, apart from a broken socket.
+/// What a device answered to one request, apart from a broken socket.
 priv enum Reply {
     Values(Vec<Value>)
+    Many(Vec<ObjectResult>)
     Failed(Error)
 }
 
-priv fn Client.ask(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>) -> Reply needs { Wire } fails { std.sys.IoError } {
+/// What one request asks for.
+priv enum Request {
+    One(Question)
+    Many(Vec<ReadSpec>)
+}
+
+priv fn ask_property(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>) -> Reply needs { Wire } fails { std.sys.IoError } {
+    client.exchange(device, Request.One(Question { object, property, index }))?
+}
+
+/// Sends the request and waits for its answer, as often as `options` say. Segments of an answer are
+/// put together and acknowledged; each one that comes in order gives the device a new timeout.
+priv fn Client.exchange(mut client: Client, device: Device, request: Request) -> Reply needs { Wire } fails { std.sys.IoError } {
     let invoke = client.next_invoke
     client.next_invoke = invoke.wrapping_add(1)
-    let question = Question { object, property, index }
-    let request = read_property(device.station, invoke, object, property, index)
+    let frame = match request {
+        .One(question) => read_property(device.station, invoke, question.object, question.property, question.index)
+        .Many(specs) => read_property_multiple(device.station, invoke, specs)
+    }
     let attempts = if client.options.attempts == 0 { 1 } else { client.options.attempts }
     for _ in 0..attempts {
-        Wire.send(device.address, request.view_of())?
+        Wire.send(device.address, frame.view_of())?
+        let assembly = start_assembly()
         let end = Wire.now().saturating_add(client.options.timeout_ns)
         loop {
             let now = Wire.now()
@@ -161,37 +182,141 @@ priv fn Client.ask(mut client: Client, device: Device, object: ObjectId, propert
             let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
             if source_of(datagram, incoming) != device.address { continue }
             if incoming.station != device.station { continue }
-            match move incoming.answer {
-                .Property { invoke: answered, object: got, property: got_property, index: got_index, values } if answered == invoke && question.is_answered_by(got, got_property, got_index) => return .Values(values)
-                .Garbled { invoke: answered, why } if answered == invoke => return .Failed(Error.BadMessage { why })
-                .Error { invoke: answered, class, code } if answered == invoke => return .Failed(Error.Device { class, code })
-                .Reject { invoke: answered, reason } if answered == invoke => return .Failed(Error.Rejected { reason })
-                .Abort { invoke: answered, reason } if answered == invoke => return .Failed(Error.Aborted { reason })
-                .Segmented { invoke: answered } if answered == invoke => return .Failed(Error.Segmented)
-                _ => {}
+            let answer: Answer = match move incoming.answer {
+                .Segment { invoke: answered, sequence, window, more, service, data } if answered == invoke => {
+                    let reaction = match try accept_segment(mut assembly, sequence, window, more, service, data.view_of()) {
+                        .Ok(reaction) => reaction
+                        .Err(error) => {
+                            if error is .TooLarge { Wire.send(device.address, abort_too_large(device.station, invoke).view_of())? }
+                            return .Failed(error)
+                        }
+                    }
+                    if reaction.acknowledgement is .Some(acknowledgement) {
+                        Wire.send(device.address, segment_ack(device.station, invoke, acknowledgement.sequence, acknowledgement.window, acknowledgement.negative).view_of())?
+                    }
+                    if !reaction.complete {
+                        end = Wire.now().saturating_add(client.options.timeout_ns)
+                        continue
+                    }
+                    ack_of(invoke, assembly.service, assembly.data.view_of())
+                }
+                other => other
             }
+            if request.reply_to(invoke, move answer) is .Some(reply) { return reply }
         }
     }
     .Failed(Error.NoAnswer)
 }
 
+/// What the answer means for this request, or `.None` when it is not the answer to it.
+priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> Option<Reply> {
+    match move answer {
+        .Property { invoke: answered, object, property, index, values } if answered == invoke && request.asks_property(object, property, index) => .Some(Reply.Values(values))
+        .Multiple { invoke: answered, results } if answered == invoke && request is .Many(_) => {
+            let .Many(specs) = request else { return .None }
+            if is_answer_to(specs, results) { return .Some(Reply.Many(results)) }
+            .Some(Reply.Failed(Error.BadMessage { why: "the answer does not say what was asked" }))
+        }
+        .Garbled { invoke: answered, why } if answered == invoke => .Some(Reply.Failed(Error.BadMessage { why }))
+        .Error { invoke: answered, class, code } if answered == invoke => .Some(Reply.Failed(Error.Device { class, code }))
+        .Reject { invoke: answered, reason } if answered == invoke => .Some(Reply.Failed(Error.Rejected { reason }))
+        .Abort { invoke: answered, reason } if answered == invoke => .Some(Reply.Failed(Error.Aborted { reason }))
+        _ => .None
+    }
+}
+
+priv fn Request.asks_property(request: Request, object: ObjectId, property: u32, index: Option<u32>) -> bool {
+    request is .One(question) && question.is_answered_by(object, property, index)
+}
+
+/// True when `results` name the objects and properties of `specs`, in the same order.
+priv fn is_answer_to(specs: Vec<ReadSpec>, results: Vec<ObjectResult>) -> bool {
+    if specs.len() != results.len() { return false }
+    for i in 0..specs.len() {
+        if specs[i].object != results[i].object || specs[i].properties.len() != results[i].results.len() { return false }
+        for j in 0..specs[i].properties.len() {
+            if specs[i].properties[j].property != results[i].results[j].property || specs[i].properties[j].index != results[i].results[j].index { return false }
+        }
+    }
+    true
+}
+
+/// Many properties of many objects, as `specs` say, in as few requests as the device allows: one
+/// ReadPropertyMultiple, or when the device does not take it single reads, or when its answer is too
+/// large for one APDU and it cannot segment (or it is more than `MAX_ANSWER_OCTETS`) the request
+/// halved again and again. A property that cannot be read fails alone, in its `Outcome`. It fails
+/// with `Error.NoAnswer` when the device stops answering, and with nothing else.
+pub fn Client.read_many(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
+    if specs.is_empty() { return [] }
+    if client.rejects_multiple(device) { return client.read_each(device, specs)? }
+    match move client.exchange(device, Request.Many(specs.clone()))? {
+        .Many(results) => results
+        .Values(_) => client.read_each(device, specs)?
+        .Failed(error) => {
+            if error is .NoAnswer { fail Error.NoAnswer }
+            if error.is_too_large() && property_count(specs) > 1 { return client.read_in_halves(device, specs)? }
+            if error is .Rejected { .. } || (error is .Device { class, .. } && class == ERROR_CLASS_SERVICES) { client.without_multiple.push(device.clone()) }
+            client.read_each(device, specs)?
+        }
+    }
+}
+
+priv fn Client.rejects_multiple(client: Client, device: Device) -> bool {
+    for known in client.without_multiple {
+        if known.id == device.id && known.address == device.address { return true }
+    }
+    false
+}
+
+priv fn property_count(specs: Vec<ReadSpec>) -> u64 {
+    let count: u64 = 0
+    for spec in specs { count += spec.properties.len() }
+    count
+}
+
+/// Every property with a request of its own.
+priv fn Client.read_each(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
+    let all: Vec<ObjectResult> = []
+    for spec in specs {
+        let results: Vec<PropertyResult> = []
+        for reference in spec.properties {
+            let outcome: Outcome = match move ask_property(mut client, device, spec.object, reference.property, reference.index)? {
+                .Values(values) => .Values(values)
+                .Failed(error) => {
+                    if error is .NoAnswer { fail Error.NoAnswer }
+                    .Failed(error)
+                }
+                .Many(_) => .Failed(Error.BadMessage { why: "the answer does not say what was asked" })
+            }
+            results.push(PropertyResult { property: reference.property, index: reference.index, outcome })
+        }
+        all.push(ObjectResult { object: spec.object, results })
+    }
+    all
+}
+
+/// The request in two: the objects, or when there is one object its properties, each half on its own.
+priv fn Client.read_in_halves(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
+    if specs.len() > 1 {
+        let middle = specs.len() / 2
+        let results = client.read_many(device, specs[0..middle].to_vec())?
+        results.append_cloned(client.read_many(device, specs[middle..specs.len()].to_vec())?)
+        return results
+    }
+    let only = specs[0].clone()
+    let middle = only.properties.len() / 2
+    let first = ReadSpec { object: only.object, properties: only.properties[0..middle].to_vec() }
+    let second = ReadSpec { object: only.object, properties: only.properties[middle..only.properties.len()].to_vec() }
+    let results = client.read_many(device, [first])?
+    let rest = client.read_many(device, [second])?
+    // one object, so the second half's single entry continues the first's
+    results[0].results.append_cloned(rest[0].results.clone())
+    results
+}
+
 /// The name of an object.
 pub fn Client.read_name(mut client: Client, device: Device, object: ObjectId) -> str needs { Wire } fails { std.sys.IoError, Error } {
     Value.show_list(client.read(device, object, PROPERTY_OBJECT_NAME, .None)?)
-}
-
-/// The values of a property that an object may lack. A refusal of the device is noted in
-/// `problems` and gives `.None`, and so does a missing property, which is nothing to note;
-/// only a missing answer or a broken socket fails.
-priv fn Client.read_optional(mut client: Client, device: Device, object: ObjectId, property: u32, mut problems: Vec<Problem>) -> Option<Vec<Value>> needs { Wire } fails { std.sys.IoError, Error } {
-    match move client.ask(device, object, property, .None)? {
-        .Values(values) => .Some(values)
-        .Failed(error) => {
-            if error is .NoAnswer { fail Error.NoAnswer }
-            if !error.is_unknown_property() { problems.push(Problem { object, property, index: .None, error }) }
-            .None
-        }
-    }
 }
 
 /// A device of a search with its name.
@@ -209,57 +334,15 @@ pub fn Client.name_devices(mut client: Client, devices: Vec<Device>) -> Vec<Name
     let named: Vec<Named> = []
     for device in devices {
         let problems: Vec<Problem> = []
-        let name: Option<str> = match move client.ask(device, device.id, PROPERTY_OBJECT_NAME, .None)? {
+        let name: Option<str> = match move ask_property(mut client, device, device.id, PROPERTY_OBJECT_NAME, .None)? {
             .Values(values) => .Some(Value.show_list(values))
             .Failed(error) => {
                 problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_NAME, index: .None, error })
                 .None
             }
+            .Many(_) => .None
         }
         named.push(Named { device: device.clone(), name, problems })
     }
     named
-}
-
-/// One line of an object list.
-pub struct Entry {
-    /// `.None` when the device would not say which object this is.
-    pub object: Option<ObjectId>
-    pub name: Option<str>
-    /// Empty when the object has no present value.
-    pub present_value: Vec<Value>
-    /// What the device refused, to be shown without ending the list.
-    pub problems: Vec<Problem>
-}
-
-/// The number of objects in the device's object list.
-pub fn Client.count_objects(mut client: Client, device: Device) -> u64 needs { Wire } fails { std.sys.IoError, Error } {
-    let values = client.read(device, device.id, PROPERTY_OBJECT_LIST, .Some(0))?
-    if values.len() == 1 && values[0] is .Unsigned(count) { return count }
-    fail Error.BadMessage { why: "the object list has no length" }
-}
-
-/// The object at `index` (counting from 1) of the device's object list, with its name and present value.
-/// A refusal of one object is kept in the entry; only a missing answer or a broken socket fails.
-pub fn Client.read_entry(mut client: Client, device: Device, index: u32) -> Entry needs { Wire } fails { std.sys.IoError, Error } {
-    let problems: Vec<Problem> = []
-    let listed = match move client.ask(device, device.id, PROPERTY_OBJECT_LIST, .Some(index))? {
-        .Values(values) => values
-        .Failed(error) => {
-            if error is .NoAnswer { fail Error.NoAnswer }
-            problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error })
-            return Entry { object: .None, name: .None, present_value: [], problems }
-        }
-    }
-    let .Some(first) = listed.get_cloned(0) else {
-        problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error: Error.BadMessage { why: "the entry is empty" } })
-        return Entry { object: .None, name: .None, present_value: [], problems }
-    }
-    let .Object(object) = first else {
-        problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error: Error.BadMessage { why: "the entry is not an object identifier" } })
-        return Entry { object: .None, name: .None, present_value: [], problems }
-    }
-    let name: Option<str> = if client.read_optional(device, object, PROPERTY_OBJECT_NAME, mut problems)? is .Some(values) { .Some(Value.show_list(values)) } else { .None }
-    let present_value = client.read_optional(device, object, PROPERTY_PRESENT_VALUE, mut problems)? ?? []
-    Entry { object: .Some(object), name, present_value, problems }
 }

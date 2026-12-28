@@ -9,14 +9,16 @@ priv struct MemoryState {
     /// Every datagram that came back; those before `read` were received already.
     inbox: Vec<Datagram>
     read: u64
+    /// What the devices keep between two calls of `play`.
+    pending: Vec<u8>
 }
 
 pub layer Wire.Memory(scenario: Scenario): Wire {
     let state: std.sync.Shared<std.sync.Mutex<MemoryState>> =
-        std.sync.Shared.new_mutex<MemoryState>(MemoryState { sent: 0, now: 0, inbox: [], read: 0 })
+        std.sync.Shared.new_mutex<MemoryState>(MemoryState { sent: 0, now: 0, inbox: [], read: 0, pending: [] })
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
         std.sync.Shared.with_mutex<MemoryState, ()>(state) { mut memory =>
-            let replies = play(scenario, memory.sent, to, frame)
+            let replies = play(scenario, memory.sent, to, frame, mut memory.pending)
             memory.sent += 1
             for reply in replies { memory.inbox.push(reply.clone()) }
         }

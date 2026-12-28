@@ -1,0 +1,183 @@
+/// The plant's answers to ReadPropertyMultiple, and its answers in segments. Built octet by octet,
+/// apart from the code under test.
+namespace bacnet
+
+/// How many service octets one segment of the plant holds.
+const SEGMENT_OCTETS: u64 = 24
+/// The most service octets the plant with a small buffer answers.
+const SMALL_BUFFER_OCTETS: u64 = 40
+/// The abort reason "segmentation not supported".
+const NOT_SEGMENTED: u8 = 4
+
+/// What a ReadPropertyMultiple asks for of one object.
+priv struct Wanted {
+    object: ObjectId
+    properties: Vec<WantedProperty>
+}
+
+@derive(Copy)
+priv struct WantedProperty {
+    property: u8
+    index: Option<u64>
+}
+
+/// The objects and properties of a ReadPropertyMultiple request, read octet by octet: property
+/// numbers and indexes fit in one octet here.
+priv fn wanted_in(frame: [u8]) -> Vec<Wanted> {
+    let at = apdu_start(frame) + 4
+    let wanted: Vec<Wanted> = []
+    while at < frame.len() {
+        let object = ObjectId.from_bits(number_at(frame, at + 1, 4).to_u32())
+        // the tag of the object (1 octet), the object (4) and the opening tag 1
+        at += 6
+        let properties: Vec<WantedProperty> = []
+        while frame[at] != 0x1f {
+            let property = frame[at + 1]
+            at += 2
+            let index: Option<u64> = .None
+            if frame[at] == 0x19 {
+                index = .Some(frame[at + 1].to_u64())
+                at += 2
+            }
+            properties.push(WantedProperty { property, index })
+        }
+        at += 1
+        wanted.push(Wanted { object, properties })
+    }
+    wanted
+}
+
+/// The service octets of the answer to a ReadPropertyMultiple of the plant.
+priv fn multiple_octets(wanted: Vec<Wanted>) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    for entry in wanted {
+        octets.push_byte(0x0c)
+        octets.push_u32_be(resolved(entry.object).bits())
+        octets.push_byte(0x1e)
+        for asked in entry.properties {
+            octets.push_byte(0x29)
+            octets.push_byte(asked.property)
+            if asked.index is .Some(i) {
+                octets.push_byte(0x39)
+                octets.push_byte(i.to_u8())
+            }
+            match read_of(entry.object, asked.property, asked.index) {
+                .Octets(values) => {
+                    octets.push_byte(0x4e)
+                    octets.push_bytes(values.view_of())
+                    octets.push_byte(0x4f)
+                }
+                .Refused { class, code } => {
+                    octets.push_bytes(b"\x5e\x91")
+                    octets.push_byte(class)
+                    octets.push_byte(0x91)
+                    octets.push_byte(code)
+                    octets.push_byte(0x5f)
+                }
+            }
+        }
+        octets.push_byte(0x1f)
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+priv fn multiple_ack(invoke: u8, wanted: Vec<Wanted>, source: Option<Station>) -> Vec<u8> {
+    ack(invoke, 14, multiple_octets(wanted).view_of(), source)
+}
+
+/// An unsegmented ComplexACK of `service`.
+priv fn ack(invoke: u8, service: u8, octets: [u8], source: Option<Station>) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_byte(0x30)
+    apdu.push_byte(invoke)
+    apdu.push_byte(service)
+    apdu.push_bytes(octets)
+    to_client(source, apdu.view_of())
+}
+
+/// The service octets of what the plant answers to a request of the two services it answers with
+/// more than a few octets, or `.None` for any other request.
+priv fn service_octets(frame: [u8]) -> Option<Vec<u8>> {
+    if is_read_multiple(frame) { return .Some(multiple_octets(wanted_in(frame))) }
+    let start = apdu_start(frame)
+    let is_whole_list = is_read_property(frame) && frame.len() == start + 11 && frame[start + 10] == PROPERTY_OBJECT_LIST.to_u8()
+    if !is_whole_list { return .None }
+    let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
+    let .Octets(values) = read_of(object, PROPERTY_OBJECT_LIST.to_u8(), .None) else { return .None }
+    let octets = std.bytes.Bytes.new()
+    octets.push_bytes(b"\x0c")
+    octets.push_u32_be(resolved(object).bits())
+    octets.push_bytes(b"\x19\x4c\x3e")
+    octets.push_bytes(values.view_of())
+    octets.push_byte(0x3f)
+    .Some(std.bytes.Bytes.into_vec(move octets))
+}
+
+/// The plant cannot segment: what does not fit its small buffer is aborted.
+priv fn small_buffer(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    let answers = plant_answers(to, frame)
+    if answers.is_empty() || is_who_is(frame) { return answers }
+    let is_too_big = match service_octets(frame) {
+        .Some(octets) => is_read_property(frame) || octets.len() > SMALL_BUFFER_OCTETS
+        .None => false
+    }
+    if !is_too_big { return answers }
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x71")
+    apdu.push_byte(invoke_of(frame))
+    apdu.push_byte(NOT_SEGMENTED)
+    [Datagram { from: plant_address(), frame: to_client(.None, apdu.view_of()) }]
+}
+
+/// The plant answers a request of more than `SEGMENT_OCTETS` octets in segments, and goes on with
+/// the next window when the client acknowledges.
+priv fn segmenting(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8], mut pending: Vec<u8>) -> Vec<Datagram> {
+    let window: u8 = if scenario is .SegmentLost { 3 } else { 2 }
+    let start = apdu_start(frame)
+    // a SegmentACK: the client says which segment it has, and the plant goes on after it
+    if frame[start] >> 4 == 4 {
+        if pending.len() < 2 || frame[start + 1] != pending[0] { return [] }
+        if scenario is .SegmentsThenSilence { return [] }
+        return segments_from(scenario, frame[start + 2].to_u64() + 1, window, pending.view_of(), false)
+    }
+    if to != plant_address() { return [] }
+    let .Some(octets) = service_octets(frame) else { return plant_answers(to, frame) }
+    let is_endless = scenario is .SegmentsEndless
+    if octets.len() <= SEGMENT_OCTETS && !is_endless { return plant_answers(to, frame) }
+    pending.items.clear()
+    pending.push_byte(invoke_of(frame))
+    pending.push_byte(if is_read_multiple(frame) { 14 } else { 12 })
+    pending.push_bytes(octets.view_of())
+    segments_from(scenario, 0, window, pending.view_of(), scenario is .SegmentLost && sent == 0)
+}
+
+/// The segments `first` and the ones after it up to a window. `lose_second` drops segment 1.
+priv fn segments_from(scenario: Scenario, first: u64, window: u8, pending: [u8], lose_second: bool) -> Vec<Datagram> {
+    let invoke = pending[0]
+    let service = pending[1]
+    let octets = pending[2..pending.len()]
+    let is_endless = scenario is .SegmentsEndless
+    let size = if is_endless { 1000 } else { SEGMENT_OCTETS }
+    let count = if is_endless { 100_000 } else { (octets.len() + size - 1) / size }
+    let datagrams: Vec<Datagram> = []
+    for number in first..first + window.to_u64() {
+        if number >= count { break }
+        if lose_second && number == 1 { continue }
+        let more = number + 1 < count
+        let apdu = std.bytes.Bytes.new()
+        apdu.push_byte(if more { 0x3c } else { 0x38 })
+        apdu.push_byte(invoke)
+        apdu.push_byte((number & 0xff).to_u8())
+        apdu.push_byte(window)
+        apdu.push_byte(service)
+        if is_endless { for _ in 0..size { apdu.push_byte(0) } } else {
+            let from = number * size
+            let to = if from + size > octets.len() { octets.len() } else { from + size }
+            apdu.push_bytes(octets[from..to])
+        }
+        let datagram = Datagram { from: plant_address(), frame: to_client(.None, apdu.view_of()) }
+        datagrams.push(datagram.clone())
+        if scenario is .SegmentsTwice { datagrams.push(datagram) }
+    }
+    datagrams
+}

@@ -41,6 +41,23 @@ pub enum Scenario {
     OneDeaf
     /// A BBMD at 10.0.0.3 forwards the plant's I-Am, which the plant sent from 10.0.0.5.
     Forwarded
+    /// The plant does not know ReadPropertyMultiple: it rejects it as an unrecognized service.
+    NoMultiple
+    /// The plant refuses ReadPropertyMultiple with an error of the class "services".
+    DeniesMultiple
+    /// The plant cannot segment and has a small buffer: a ReadPropertyMultiple answer of more than 40
+    /// octets and a read of the whole object list are aborted ("segmentation not supported").
+    SmallBuffer
+    /// The plant segments answers of more than 24 octets, a window of 2 segments at a time.
+    Segmented
+    /// ... but loses the second segment of the first answer, with a window of 3.
+    SegmentLost
+    /// ... and sends every segment twice.
+    SegmentsTwice
+    /// ... and never ends: every segment says that more follow.
+    SegmentsEndless
+    /// ... and sends the first window only, then says nothing.
+    SegmentsThenSilence
 }
 
 pub const PLANT_INSTANCE: u32 = 1001
@@ -63,8 +80,10 @@ priv fn plant_objects() -> Vec<ObjectId> {
     ]
 }
 
-pub fn play(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
-    if frame.len() < 12 { return [] }
+/// The devices' answers to what the client sent. `pending` is the devices' memory between calls:
+/// the answer that is being sent in segments.
+pub fn play(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8], mut pending: Vec<u8>) -> Vec<Datagram> {
+    if frame.len() < 10 { return [] }
     match scenario {
         .Silent => []
         .Healthy => plant_answers(to, frame)
@@ -84,6 +103,10 @@ pub fn play(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8]) 
         .GarbledName => garble_names(to, frame)
         .OneDeaf => one_deaf(to, frame)
         .Forwarded => forwarded(to, frame)
+        .NoMultiple => if is_read_multiple(frame) { refuse(to, frame, reject(invoke_of(frame))) } else { plant_answers(to, frame) }
+        .DeniesMultiple => if is_read_multiple(frame) { refuse(to, frame, error_ack(invoke_of(frame), 5, 9)) } else { plant_answers(to, frame) }
+        .SmallBuffer => small_buffer(to, frame)
+        .Segmented | .SegmentLost | .SegmentsTwice | .SegmentsEndless | .SegmentsThenSilence => segmenting(scenario, sent, to, frame, mut pending)
     }
 }
 
@@ -101,10 +124,15 @@ priv fn is_who_is(frame: [u8]) -> bool {
     frame[start] == 0x10 && frame[start + 1] == 0x08
 }
 
-priv fn is_read_property(frame: [u8]) -> bool {
+/// A confirmed request (the first octet of the APDU has the type 0, whatever its flags) for `service`.
+priv fn is_request_for(frame: [u8], service: u8) -> bool {
     let start = apdu_start(frame)
-    frame[start] == 0x00 && frame[start + 3] == 12
+    frame.len() > start + 3 && frame[start] >> 4 == 0 && frame[start + 3] == service
 }
+
+priv fn is_read_property(frame: [u8]) -> bool { is_request_for(frame, 12) }
+
+priv fn is_read_multiple(frame: [u8]) -> bool { is_request_for(frame, 14) }
 
 priv fn plant_answers(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
     answer_from(plant_address(), to, frame, .None)
@@ -114,6 +142,7 @@ priv fn plant_answers(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
 priv fn answer_from(at: std.sys.SocketAddr, to: std.sys.SocketAddr, frame: [u8], source: Option<Station>) -> Vec<Datagram> {
     if to != at { return [] }
     if is_who_is(frame) { return [Datagram { from: at, frame: i_am(PLANT_INSTANCE, source) }] }
+    if is_read_multiple(frame) { return [Datagram { from: at, frame: multiple_ack(invoke_of(frame), wanted_in(frame), source) }] }
     if !is_read_property(frame) { return [] }
     let start = apdu_start(frame)
     let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
@@ -205,7 +234,7 @@ priv fn no_values(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
 
 /// Every read sent to the plant is answered with `refusal`, whatever it is.
 priv fn refuse(to: std.sys.SocketAddr, frame: [u8], refusal: Vec<u8>) -> Vec<Datagram> {
-    if to != plant_address() || !is_read_property(frame) { return [] }
+    if to != plant_address() || !(is_read_property(frame) || is_read_multiple(frame)) { return [] }
     [Datagram { from: plant_address(), frame: refusal.clone() }]
 }
 
@@ -237,49 +266,68 @@ priv fn number_at(frame: [u8], at: u64, count: u64) -> u64 {
     number
 }
 
-/// What the plant answers to one ReadProperty.
-priv fn answer(invoke: u8, asked: ObjectId, property: u8, index: Option<u64>, source: Option<Station>) -> Vec<u8> {
-    let plant = object_of(8, 1001)
-    let objects = plant_objects()
-    // a device asked as "any device" answers as itself
-    let object = if asked == ANY_DEVICE { plant } else { asked }
-    if property == PROPERTY_OBJECT_IDENTIFIER.to_u8() {
-        return complex_ack(invoke, object, property, index, application_object(plant), source)
-    }
-    if property == PROPERTY_OBJECT_LIST.to_u8() {
-        if index is .Some(0) { return complex_ack(invoke, object, property, index, b"\x21\x05", source) }
-        if index is .Some(i) && i <= objects.len() { return complex_ack(invoke, object, property, index, application_object(objects[i - 1]), source) }
-        return error_ack(invoke, 2, 50)
-    }
-    if property == PROPERTY_OBJECT_NAME.to_u8() { return name_ack(invoke, object, source) }
-    if property == PROPERTY_PRESENT_VALUE.to_u8() { return present_value_ack(invoke, object, source) }
-    error_ack(invoke, 2, 32)
+/// What the plant has for one property: the octets of its values, or the error it refuses with.
+priv enum Reading {
+    Octets(Vec<u8>)
+    Refused { class: u8, code: u8 }
 }
 
-priv fn name_ack(invoke: u8, object: ObjectId, source: Option<Station>) -> Vec<u8> {
-    let name = match (object.kind(), object.instance()) {
+/// A device asked as "any device" answers with its real instance.
+priv fn resolved(asked: ObjectId) -> ObjectId {
+    if asked == ANY_DEVICE { object_of(8, 1001) } else { asked }
+}
+
+/// What the plant has for `property` (and `index`) of `asked`.
+priv fn read_of(asked: ObjectId, property: u8, index: Option<u64>) -> Reading {
+    let plant = object_of(8, 1001)
+    let objects = plant_objects()
+    let object = resolved(asked)
+    if property == PROPERTY_OBJECT_IDENTIFIER.to_u8() { return .Octets(application_object(plant)) }
+    if property == PROPERTY_OBJECT_LIST.to_u8() {
+        if index is .Some(0) { return .Octets(b"\x21\x05".to_vec()) }
+        if index is .Some(i) && i <= objects.len() { return .Octets(application_object(objects[i - 1])) }
+        if index is .None {
+            let all: Vec<u8> = []
+            for listed in objects { all.push_bytes(application_object(listed).view_of()) }
+            return .Octets(all)
+        }
+        return .Refused { class: 2, code: 50 }
+    }
+    // object 4 is one the device refuses to name
+    if property == PROPERTY_OBJECT_NAME.to_u8() && object.kind() == 2 { return .Refused { class: 2, code: 27 } }
+    if property == PROPERTY_OBJECT_NAME.to_u8() { return .Octets(character_string(name_of(object))) }
+    if property == PROPERTY_PRESENT_VALUE.to_u8() { return present_value_of(object) }
+    .Refused { class: 2, code: 32 }
+}
+
+priv fn name_of(object: ObjectId) -> str {
+    match (object.kind(), object.instance()) {
         (8, 1001) => "AHU-01"
         (0, 1) => "Supply air temp"
         (5, 2) => "Filter alarm"
         (20, 3) => "Fault log"
         _ => ""
     }
-    // object 4 is one the device refuses to name
-    if object.kind() == 2 { return error_ack(invoke, 2, 27) }
-    complex_ack(invoke, object, PROPERTY_OBJECT_NAME.to_u8(), .None, character_string(name), source)
 }
 
-priv fn present_value_ack(invoke: u8, object: ObjectId, source: Option<Station>) -> Vec<u8> {
-    let property = PROPERTY_PRESENT_VALUE.to_u8()
+priv fn present_value_of(object: ObjectId) -> Reading {
     match object.kind() {
         // analog input: 21.5
-        0 => complex_ack(invoke, object, property, .None, b"\x44\x41\xac\x00\x00", source)
+        0 => .Octets(b"\x44\x41\xac\x00\x00".to_vec())
         // binary value: active
-        5 => complex_ack(invoke, object, property, .None, b"\x91\x01", source)
+        5 => .Octets(b"\x91\x01".to_vec())
         // analog value: 7.0
-        2 => complex_ack(invoke, object, property, .None, b"\x44\x40\xe0\x00\x00", source)
+        2 => .Octets(b"\x44\x40\xe0\x00\x00".to_vec())
         // the device and the trend log have no present value
-        _ => error_ack(invoke, 2, 32)
+        _ => .Refused { class: 2, code: 32 }
+    }
+}
+
+/// What the plant answers to one ReadProperty.
+priv fn answer(invoke: u8, asked: ObjectId, property: u8, index: Option<u64>, source: Option<Station>) -> Vec<u8> {
+    match read_of(asked, property, index) {
+        .Octets(octets) => complex_ack(invoke, resolved(asked), property, index, octets.view_of(), source)
+        .Refused { class, code } => error_ack(invoke, class, code)
     }
 }
 

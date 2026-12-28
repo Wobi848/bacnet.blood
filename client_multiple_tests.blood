@@ -1,0 +1,221 @@
+namespace bacnet
+
+// Reading many properties, and answers in segments, against the plant of the in-memory network.
+
+priv fn name_and_value() -> Vec<PropertyRef> {
+    [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }]
+}
+
+/// Name and present value of every object of the plant but the device itself.
+priv fn plant_specs() -> Vec<ReadSpec> {
+    [
+        ReadSpec { object: object_of(0, 1), properties: name_and_value() }
+        ReadSpec { object: object_of(5, 2), properties: name_and_value() }
+        ReadSpec { object: object_of(20, 3), properties: name_and_value() }
+        ReadSpec { object: object_of(2, 4), properties: name_and_value() }
+    ]
+}
+
+/// What `plant_specs` give: one line per object, `property=value` or `property=!error` per property.
+priv fn expected_lines() -> Vec<str> {
+    [
+        "analog-input 1: object-name=Supply air temp present-value=21.5"
+        "binary-value 2: object-name=Filter alarm present-value=1"
+        "trend-log 3: object-name=Fault log present-value=!error class property, code unknown-property"
+        "analog-value 4: object-name=!error class property, code read-access-denied present-value=7.0"
+    ]
+}
+
+priv fn lines_of(results: Vec<ObjectResult>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for result in results {
+        let parts: Vec<str> = []
+        for property in result.results {
+            let text = match property.outcome {
+                .Values(values) => Value.show_list(values)
+                .Failed(error) => "!${error.show()}"
+            }
+            parts.push("${property_name(property.property)}=$text")
+        }
+        lines.push("${result.object.show()}: ${std.text.join(parts, " ")}")
+    }
+    lines
+}
+
+priv fn read_many_lines(mut client: Client, specs: Vec<ReadSpec>) -> Vec<str> needs { Wire } {
+    try { lines_of(client.read_many(plant_device_of_tests(), specs)?) } catch {
+        Error.NoAnswer => ["no answer"]
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => ["refused"]
+        std.sys.IoError { .. } => ["the network failed"]
+    }
+}
+
+priv fn plant_device_of_tests() -> Device {
+    Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None }
+}
+
+/// The failure of a read of the plant's object list, as text.
+priv fn failure_of_list(mut client: Client) -> str needs { Wire } {
+    try { "${client.read(plant_device_of_tests(), object_of(8, PLANT_INSTANCE), PROPERTY_OBJECT_LIST, .None)?.len()} values" } catch {
+        Error.NoAnswer => Error.NoAnswer.show()
+        Error.Device { class, code } => Error.Device { class, code }.show()
+        Error.TooLarge => Error.TooLarge.show()
+        Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } => "refused"
+        std.sys.IoError { .. } => "the network failed"
+    }
+}
+
+test "many properties of many objects come in one answer, an error for one property stays with it" {
+    provide { Wire.Memory(.Healthy) } {
+        let client = Client.new()
+        assert read_many_lines(mut client, plant_specs()) == expected_lines()
+    }
+}
+
+test "nothing to read is nothing asked" {
+    provide { Wire.Memory(.Silent) } {
+        let client = Client.new()
+        assert read_many_lines(mut client, []) == []
+        assert Wire.now() == 0
+    }
+}
+
+test "a device that rejects ReadPropertyMultiple is read property by property, and not asked for it again" {
+    provide { Wire.Memory(.NoMultiple) } {
+        let client = Client.new()
+        assert read_many_lines(mut client, plant_specs()) == expected_lines()
+        assert client.without_multiple.len() == 1
+        assert read_many_lines(mut client, plant_specs()) == expected_lines()
+        assert client.without_multiple.len() == 1
+    }
+}
+
+test "a device that answers ReadPropertyMultiple with an error of the class services is read property by property" {
+    provide { Wire.Memory(.DeniesMultiple) } {
+        let client = Client.new()
+        assert read_many_lines(mut client, plant_specs()) == expected_lines()
+        assert client.without_multiple.len() == 1
+    }
+}
+
+test "a device that cannot send a large answer is asked for less, until it can" {
+    provide { Wire.Memory(.SmallBuffer) } {
+        let client = Client.new()
+        assert read_many_lines(mut client, plant_specs()) == expected_lines()
+        // the device is still thought able to read many properties: only its answer was too large
+        assert client.without_multiple.is_empty()
+    }
+}
+
+test "an answer in segments is put together" {
+    provide { Wire.Memory(.Segmented) } {
+        let client = Client.new()
+        assert read_many_lines(mut client, plant_specs()) == expected_lines()
+    }
+}
+
+test "an answer in segments survives a lost segment and repeated ones" {
+    provide { Wire.Memory(.SegmentLost) } {
+        let client = Client.new()
+        assert read_many_lines(mut client, plant_specs()) == expected_lines()
+    }
+    provide { Wire.Memory(.SegmentsTwice) } {
+        let client = Client.new()
+        assert read_many_lines(mut client, plant_specs()) == expected_lines()
+    }
+}
+
+test "an answer that never ends is refused as too large" {
+    provide { Wire.Memory(.SegmentsEndless) } {
+        let client = Client.new()
+        assert failure_of_list(mut client) == "the answer is too large"
+    }
+}
+
+test "an answer that stops after its first window is no answer" {
+    provide { Wire.Memory(.SegmentsThenSilence) } {
+        let client = Client.new()
+        assert read_many_lines(mut client, plant_specs()) == ["no answer"]
+    }
+}
+
+test "a read of a whole property is put together from segments" {
+    provide { Wire.Memory(.Segmented) } {
+        let client = Client.new()
+        let values = client.read(plant_device_of_tests(), object_of(8, PLANT_INSTANCE), PROPERTY_OBJECT_LIST, .None)?
+        assert values.len() == 5
+    }
+}
+
+test "the object list is read whole when the device sends it, and index by index when it cannot" {
+    for scenario in [Scenario.Healthy, Scenario.Segmented, Scenario.SegmentLost, Scenario.SmallBuffer] {
+        provide { Wire.Memory(scenario) } {
+            let client = Client.new()
+            let list = client.list_objects(plant_device_of_tests())?
+            assert [object.show() for object in list.objects] == ["device 1001", "analog-input 1", "binary-value 2", "trend-log 3", "analog-value 4"]
+            assert list.problems.is_empty()
+        }
+    }
+}
+
+test "an object list the device refuses is refused, a silent device is no answer" {
+    provide { Wire.Memory(.RefusesEverything) } {
+        let client = Client.new()
+        assert failure_of_list(mut client) == Error.Device { class: 1, code: 31 }.show()
+    }
+    provide { Wire.Memory(.Silent) } {
+        let client = Client.new()
+        assert failure_of_list(mut client) == Error.NoAnswer.show()
+    }
+}
+
+test "entries come from ReadPropertyMultiple, as the one-by-one read gives them" {
+    for scenario in [Scenario.Healthy, Scenario.NoMultiple, Scenario.SmallBuffer, Scenario.Segmented] {
+        provide { Wire.Memory(scenario) } {
+            let client = Client.new()
+            let device = plant_device_of_tests()
+            let list = client.list_objects(device)?
+            let entries = client.read_entries(device, list.objects)?
+            assert entries.len() == 5
+            for index in 0..entries.len() {
+                let single = client.read_entry(device, (index + 1).to_u32())?
+                assert entry_text(entries[index]) == entry_text(single)
+            }
+        }
+    }
+}
+
+priv fn entry_text(entry: Entry) -> str {
+    let object = if entry.object is .Some(id) { id.show() } else { "-" }
+    "$object|${entry.name ?? ""}|${Value.show_list(entry.present_value)}|${entry.problems.len()}"
+}
+
+test "entries of more objects than one request holds are asked for in several" {
+    provide { Wire.Memory(.Healthy) } {
+        let client = Client.new()
+        let objects: Vec<ObjectId> = []
+        for _ in 0..(2 * OBJECTS_PER_REQUEST + 5) { objects.push(object_of(0, 1)) }
+        let entries = client.read_entries(plant_device_of_tests(), objects)?
+        assert entries.len() == 45
+        assert entries[44].name == .Some("Supply air temp")
+    }
+}
+
+test "a silent device ends the entries with no answer" {
+    provide { Wire.Memory(.Silent) } {
+        let client = Client.new()
+        let outcome = try { "${client.read_entries(plant_device_of_tests(), [object_of(0, 1)])?.len()}" } catch {
+            Error.NoAnswer => Error.NoAnswer.show()
+            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => "refused"
+            std.sys.IoError { .. } => "the network failed"
+        }
+        assert outcome == Error.NoAnswer.show()
+    }
+}
+
+test "an answer that names other objects than the request is a bad message" {
+    let asked: Vec<ReadSpec> = [ReadSpec { object: object_of(0, 1), properties: name_and_value() }]
+    let other: Vec<ObjectResult> = [ObjectResult { object: object_of(0, 2), results: [] }]
+    assert !is_answer_to(asked, other)
+    assert !is_answer_to(asked, [])
+}

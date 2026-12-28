@@ -1,0 +1,108 @@
+/// ReadPropertyMultiple (ASHRAE 135, clause 15.7): many properties of many objects in one request,
+/// as bytes. It knows no network.
+namespace bacnet
+
+/// One property to read: the property's number, and an element of it when it is an array.
+@derive(Copy, Eq)
+pub struct PropertyRef {
+    pub property: u32
+    pub index: Option<u32>
+}
+
+/// What to read of one object.
+pub struct ReadSpec {
+    pub object: ObjectId
+    pub properties: Vec<PropertyRef>
+}
+
+/// What came of reading one property.
+pub enum Outcome {
+    /// The values the device sent.
+    Values(Vec<Value>)
+    /// The property could not be read; the other properties of the request are not affected.
+    Failed(Error)
+}
+
+/// The result for one property of an object.
+pub struct PropertyResult {
+    pub property: u32
+    pub index: Option<u32>
+    pub outcome: Outcome
+}
+
+/// The results for one object, in the order of the request.
+pub struct ObjectResult {
+    pub object: ObjectId
+    pub results: Vec<PropertyResult>
+}
+
+/// ReadPropertyMultiple for the properties of `specs`: many properties of many objects in one request.
+/// `station` and `invoke` are as in `read_property`. A request must name at least one object, each
+/// with at least one property; the device's maximum APDU size limits how many fit.
+pub fn read_property_multiple(station: Option<Station>, invoke: u8, specs: Vec<ReadSpec>) -> std.bytes.Bytes {
+    let parameters = std.bytes.Bytes.new()
+    for spec in specs {
+        parameters.push_byte(0x0c)
+        parameters.push_u32_be(spec.object.bits())
+        parameters.push_byte(0x1e)
+        for reference in spec.properties {
+            push_context_number(mut parameters, 0, reference.property)
+            if reference.index is .Some(i) { push_context_number(mut parameters, 1, i) }
+        }
+        parameters.push_byte(0x1f)
+    }
+    confirmed_request(station, invoke, READ_PROPERTY_MULTIPLE, parameters.view_of())
+}
+
+/// The objects of a ReadPropertyMultiple-ACK, from the octets of the service: for each object its
+/// identifier (context tag 0) and the results between the tags 1, which are a property identifier
+/// (2), perhaps an array index (3), and the values between the tags 4 or the error between the tags 5.
+priv fn take_multiple_answer(data: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    if data.is_empty() { fail BadMessage { why: "an answer without objects" } }
+    let results: Vec<ObjectResult> = []
+    while at < data.len() {
+        results.push(take_object_result(data, mut at)?)
+    }
+    .Multiple { invoke, results }
+}
+
+priv fn take_object_result(data: [u8], mut at: u64) -> ObjectResult fails { BadMessage } {
+    if take_context(data, mut at, 0)? != 4 { fail BadMessage { why: "an object identifier that is not 4 octets" } }
+    let object = ObjectId.from_bits(take_number(data, mut at, 4)?.to_u32())
+    if take_tag(data, mut at)? != (Tag { number: 1, context: true, body: .Opening }) { fail BadMessage { why: "an object without its list of results" } }
+    let results: Vec<PropertyResult> = []
+    while !is_closing(data, at)? {
+        results.push(take_property_result(data, mut at)?)
+    }
+    // the closing tag 1
+    let _ = take_tag(data, mut at)?
+    ObjectResult { object, results }
+}
+
+priv fn take_property_result(data: [u8], mut at: u64) -> PropertyResult fails { BadMessage } {
+    let property_length = take_context(data, mut at, 2)?
+    if property_length == 0 || property_length > 4 { fail BadMessage { why: "a property identifier of an impossible length" } }
+    let property = take_number(data, mut at, property_length)?.to_u32()
+    let index: Option<u32> = .None
+    let ahead = at
+    let tag = take_tag(data, mut ahead)?
+    if tag.context && tag.number == 3 && tag.body is .Content(length) {
+        if length == 0 || length > 4 { fail BadMessage { why: "an array index of an impossible length" } }
+        at = ahead
+        index = .Some(take_number(data, mut at, length)?.to_u32())
+    }
+    let outcome: Outcome = match move take_nested(data, mut at, 0)? {
+        .Constructed { number: 4, values } => .Values(values.clone())
+        .Constructed { number: 5, values } => .Failed(refusal_of_values(values)?)
+        _ => fail BadMessage { why: "a result with neither its values nor its error" }
+    }
+    PropertyResult { property, index, outcome }
+}
+
+/// The error class and error code, two enumerated values, between the tags 5 of a result.
+priv fn refusal_of_values(values: Vec<Value>) -> Error fails { BadMessage } {
+    if values.len() == 2 && values[0] is .Enumerated(class) && values[1] is .Enumerated(code) {
+        return Error.Device { class, code }
+    }
+    fail BadMessage { why: "an error of a result without its class and code" }
+}

@@ -1,0 +1,152 @@
+/// The object list of a device and a line for each of its objects, as few requests as the device allows.
+namespace bacnet
+
+/// How many objects `read_entries` asks about in one request. A request names an object in 11
+/// octets, so this stays far below the smallest APDU a device takes, and its answer (a name and a
+/// value per object) is mostly small enough to fit in one APDU; if not, the request is halved.
+const OBJECTS_PER_REQUEST: u64 = 20
+
+/// The values of a property that an object may lack. A refusal of the device is noted in
+/// `problems` and gives `.None`, and so does a missing property, which is nothing to note;
+/// only a missing answer or a broken socket fails.
+priv fn Client.read_optional(mut client: Client, device: Device, object: ObjectId, property: u32, mut problems: Vec<Problem>) -> Option<Vec<Value>> needs { Wire } fails { std.sys.IoError, Error } {
+    match move ask_property(mut client, device, object, property, .None)? {
+        .Values(values) => .Some(values)
+        .Many(_) => .None
+        .Failed(error) => {
+            if error is .NoAnswer { fail Error.NoAnswer }
+            if !error.is_unknown_property() { problems.push(Problem { object, property, index: .None, error }) }
+            .None
+        }
+    }
+}
+
+/// One line of an object list.
+pub struct Entry {
+    /// `.None` when the device would not say which object this is.
+    pub object: Option<ObjectId>
+    pub name: Option<str>
+    /// Empty when the object has no present value.
+    pub present_value: Vec<Value>
+    /// What the device refused, to be shown without ending the list.
+    pub problems: Vec<Problem>
+}
+
+/// The number of objects in the device's object list.
+pub fn Client.count_objects(mut client: Client, device: Device) -> u64 needs { Wire } fails { std.sys.IoError, Error } {
+    let values = client.read(device, device.id, PROPERTY_OBJECT_LIST, .Some(0))?
+    if values.len() == 1 && values[0] is .Unsigned(count) { return count }
+    fail Error.BadMessage { why: "the object list has no length" }
+}
+
+/// The object at `index` (counting from 1) of the device's object list, with its name and present value.
+/// A refusal of one object is kept in the entry; only a missing answer or a broken socket fails.
+pub fn Client.read_entry(mut client: Client, device: Device, index: u32) -> Entry needs { Wire } fails { std.sys.IoError, Error } {
+    let problems: Vec<Problem> = []
+    let listed = match move ask_property(mut client, device, device.id, PROPERTY_OBJECT_LIST, .Some(index))? {
+        .Values(values) => values
+        .Many(_) => []
+        .Failed(error) => {
+            if error is .NoAnswer { fail Error.NoAnswer }
+            problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error })
+            return Entry { object: .None, name: .None, present_value: [], problems }
+        }
+    }
+    let .Some(first) = listed.get_cloned(0) else {
+        problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error: Error.BadMessage { why: "the entry is empty" } })
+        return Entry { object: .None, name: .None, present_value: [], problems }
+    }
+    let .Object(object) = first else {
+        problems.push(Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index: .Some(index), error: Error.BadMessage { why: "the entry is not an object identifier" } })
+        return Entry { object: .None, name: .None, present_value: [], problems }
+    }
+    let name: Option<str> = if client.read_optional(device, object, PROPERTY_OBJECT_NAME, mut problems)? is .Some(values) { .Some(Value.show_list(values)) } else { .None }
+    let present_value = client.read_optional(device, object, PROPERTY_PRESENT_VALUE, mut problems)? ?? []
+    Entry { object: .Some(object), name, present_value, problems }
+}
+
+/// The objects of a device's object list.
+pub struct ObjectList {
+    pub objects: Vec<ObjectId>
+    /// What the device refused while the list was read index by index, to be shown without ending the list.
+    pub problems: Vec<Problem>
+}
+
+/// The device's object list: the whole property in one read (in segments when the device segments),
+/// or, when the device cannot send it in one piece, index by index. A refused index is a problem in
+/// the result, and the list goes on. It fails when the device stops answering or refuses the list.
+pub fn Client.list_objects(mut client: Client, device: Device) -> ObjectList needs { Wire } fails { std.sys.IoError, Error } {
+    match move ask_property(mut client, device, device.id, PROPERTY_OBJECT_LIST, .None)? {
+        .Values(values) => return object_list_of(values, device, .None)
+        .Many(_) => fail Error.BadMessage { why: "the answer does not say what was asked" }
+        .Failed(error) => if !error.is_too_large() { fail error }
+    }
+    client.list_objects_by_index(device)?
+}
+
+priv fn Client.list_objects_by_index(mut client: Client, device: Device) -> ObjectList needs { Wire } fails { std.sys.IoError, Error } {
+    let list = ObjectList { objects: [], problems: [] }
+    for index in 1..=client.count_objects(device)? {
+        let index = index.to_u32()
+        match move ask_property(mut client, device, device.id, PROPERTY_OBJECT_LIST, .Some(index))? {
+            .Values(values) => {
+                let found = object_list_of(values, device, .Some(index))
+                list.objects.append_cloned(found.objects)
+                list.problems.append_cloned(found.problems)
+            }
+            .Many(_) => list.problems.push(object_list_problem(device, .Some(index), Error.BadMessage { why: "the answer does not say what was asked" }))
+            .Failed(error) => {
+                if error is .NoAnswer { fail Error.NoAnswer }
+                list.problems.push(object_list_problem(device, .Some(index), error))
+            }
+        }
+    }
+    list
+}
+
+/// The object identifiers among `values`; anything else is a problem, not a crash.
+priv fn object_list_of(values: Vec<Value>, device: Device, index: Option<u32>) -> ObjectList {
+    let list = ObjectList { objects: [], problems: [] }
+    for value in values {
+        if value is .Object(object) { list.objects.push(object) } else {
+            list.problems.push(object_list_problem(device, index, Error.BadMessage { why: "an entry is not an object identifier" }))
+        }
+    }
+    list
+}
+
+priv fn object_list_problem(device: Device, index: Option<u32>, move error: Error) -> Problem {
+    Problem { object: device.id, property: PROPERTY_OBJECT_LIST, index, error }
+}
+
+/// A line for each of `objects`, in their order, with name and present value, asked for with
+/// ReadPropertyMultiple, `OBJECTS_PER_REQUEST` objects at a time (see `read_many` for what happens
+/// when a device does not take that). A refusal is kept in the entry; only a missing answer or a
+/// broken socket fails.
+pub fn Client.read_entries(mut client: Client, device: Device, objects: Vec<ObjectId>) -> Vec<Entry> needs { Wire } fails { std.sys.IoError, Error } {
+    let entries: Vec<Entry> = []
+    let first: u64 = 0
+    while first < objects.len() {
+        let end = if first + OBJECTS_PER_REQUEST < objects.len() { first + OBJECTS_PER_REQUEST } else { objects.len() }
+        let specs = [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }] } for object in objects[first..end]]
+        for result in client.read_many(device, specs)? { entries.push(entry_of(result)) }
+        first = end
+    }
+    entries
+}
+
+priv fn entry_of(result: ObjectResult) -> Entry {
+    let entry = Entry { object: .Some(result.object), name: .None, present_value: [], problems: [] }
+    for property in result.results {
+        match property.outcome {
+            .Values(values) => {
+                if property.property == PROPERTY_OBJECT_NAME { entry.name = .Some(Value.show_list(values)) }
+                if property.property == PROPERTY_PRESENT_VALUE { entry.present_value = values.clone() }
+            }
+            .Failed(error) => {
+                if !error.is_unknown_property() { entry.problems.push(Problem { object: result.object, property: property.property, index: property.index, error: error.clone() }) }
+            }
+        }
+    }
+    entry
+}

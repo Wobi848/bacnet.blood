@@ -1,6 +1,6 @@
 /// The messages this library sends and understands: BACnet/IP (annex J), the network header
-/// (clause 6) and the services Who-Is, I-Am and ReadProperty, as bytes. It knows no network. There
-/// is no service that writes.
+/// (clause 6) and the services Who-Is, I-Am, ReadProperty and ReadPropertyMultiple, as bytes. It knows
+/// no network. There is no service that writes.
 namespace bacnet
 
 const BACNET_IP: u8 = 0x81
@@ -8,6 +8,14 @@ const UNICAST: u8 = 0x0a
 const BROADCAST: u8 = 0x0b
 const FORWARDED: u8 = 0x04
 const READ_PROPERTY: u8 = 12
+const READ_PROPERTY_MULTIPLE: u8 = 14
+/// A request is a confirmed request (0x00) that accepts a segmented answer (0x02).
+const SEGMENTED_ANSWER_ACCEPTED: u8 = 0x02
+/// Up to 64 segments (6 in bits 6 to 4) of up to 1476 octets (5 in bits 3 to 0) each.
+const MAX_SEGMENTS_AND_APDU: u8 = 0x65
+const SEGMENT_ACK: u8 = 0x40
+const NEGATIVE_ACK: u8 = 0x02
+const ABORT: u8 = 0x70
 
 /// The object type number of a device object.
 pub const DEVICE_TYPE: u32 = 8
@@ -46,8 +54,12 @@ pub enum Answer {
     Reject { invoke: u8, reason: u64 }
     /// An Abort PDU, with the reason number of clause 18.
     Abort { invoke: u8, reason: u64 }
-    /// A ReadProperty answer that comes in segments, which is not supported.
-    Segmented { invoke: u8 }
+    /// The answer to a ReadPropertyMultiple: for each object asked, what was read of each property.
+    Multiple { invoke: u8, results: Vec<ObjectResult> }
+    /// One segment of an answer that comes in several; `Client` puts them together. `service` is the
+    /// confirmed service the answer belongs to, `sequence` the segment's number (counting from 0,
+    /// modulo 256), `window` how many segments the device sends before it wants a SegmentACK.
+    Segment { invoke: u8, sequence: u8, window: u8, more: bool, service: u8, data: Vec<u8> }
     /// Anything this library did not ask for or does not understand.
     Other
 }
@@ -80,27 +92,62 @@ pub fn who_is(delivery: Delivery) -> std.bytes.Bytes {
 /// ReadProperty for `property` of `object`, or of one element (`index`) of an array property. With a
 /// `station` the request goes to a device behind a router, and is sent to the router's address.
 /// `invoke` is the invoke ID; `Client` chooses it, so use this only to encode without a `Client`.
+/// The request accepts an answer in segments (`Client` puts them together).
 pub fn read_property(station: Option<Station>, invoke: u8, object: ObjectId, property: u32, index: Option<u32>) -> std.bytes.Bytes {
-    let body = std.bytes.Bytes.new()
-    body.push_byte(1)
-    if station is .Some(s) {
-        // 0x24: a destination follows, an answer is expected
-        body.push_byte(0x24)
-        body.push_u16_be(s.network)
-        body.push_byte(s.address.len().to_u8())
-        body.push_bytes(s.address.view_of())
-        body.push_byte(255)
-    } else {
-        body.push_byte(0x04)
-    }
-    // a confirmed request that takes answers of up to 1476 octets, not segmented
-    body.push_bytes(b"\x00\x05")
+    let parameters = std.bytes.Bytes.new()
+    parameters.push_byte(0x0c)
+    parameters.push_u32_be(object.bits())
+    push_context_number(mut parameters, 1, property)
+    if index is .Some(i) { push_context_number(mut parameters, 2, i) }
+    confirmed_request(station, invoke, READ_PROPERTY, parameters.view_of())
+}
+
+/// A confirmed request that takes a segmented answer of up to 64 segments of 1476 octets.
+priv fn confirmed_request(station: Option<Station>, invoke: u8, service: u8, parameters: [u8]) -> std.bytes.Bytes {
+    let body = network_header(station, true)
+    body.push_byte(SEGMENTED_ANSWER_ACCEPTED)
+    body.push_byte(MAX_SEGMENTS_AND_APDU)
     body.push_byte(invoke)
-    body.push_byte(READ_PROPERTY)
-    body.push_byte(0x0c)
-    body.push_u32_be(object.bits())
-    push_context_number(mut body, 1, property)
-    if index is .Some(i) { push_context_number(mut body, 2, i) }
+    body.push_byte(service)
+    body.push_bytes(parameters)
+    framed(UNICAST, body.view_of())
+}
+
+/// The network header (clause 6.2): to a device behind a router when there is a `station`.
+priv fn network_header(station: Option<Station>, expects_reply: bool) -> std.bytes.Bytes {
+    let header = std.bytes.Bytes.new()
+    header.push_byte(1)
+    if station is .Some(s) {
+        // 0x20: a destination follows; 0x04: an answer is expected
+        header.push_byte(if expects_reply { 0x24 } else { 0x20 })
+        header.push_u16_be(s.network)
+        header.push_byte(s.address.len().to_u8())
+        header.push_bytes(s.address.view_of())
+        header.push_byte(255)
+    } else {
+        header.push_byte(if expects_reply { 0x04 } else { 0x00 })
+    }
+    header
+}
+
+/// The SegmentACK a client sends for the segments of an answer (clause 20.1.6): `sequence` is the
+/// last segment received in order, `window` the window the device proposed. With `negative` it
+/// says that a segment was missed, and asks the device to go on after `sequence`.
+pub fn segment_ack(station: Option<Station>, invoke: u8, sequence: u8, window: u8, negative: bool) -> std.bytes.Bytes {
+    let body = network_header(station, false)
+    body.push_byte(if negative { SEGMENT_ACK | NEGATIVE_ACK } else { SEGMENT_ACK })
+    body.push_byte(invoke)
+    body.push_byte(sequence)
+    body.push_byte(window)
+    framed(UNICAST, body.view_of())
+}
+
+/// The Abort that ends a request whose answer is larger than this library takes.
+priv fn abort_too_large(station: Option<Station>, invoke: u8) -> std.bytes.Bytes {
+    let body = network_header(station, false)
+    body.push_byte(ABORT)
+    body.push_byte(invoke)
+    body.push_byte(ABORT_REASON_BUFFER_OVERFLOW.to_u8())
     framed(UNICAST, body.view_of())
 }
 
@@ -168,10 +215,15 @@ priv fn take_answer(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
 
 priv fn take_confirmed_answer(frame: [u8], mut at: u64, first: u64, invoke: u8) -> Answer fails { BadMessage } {
     match first >> 4 {
-        3 if first & 8 != 0 => .Segmented { invoke }
+        3 if first & 8 != 0 => {
+            let sequence = take_number(frame, mut at, 1)?.to_u8()
+            let window = take_number(frame, mut at, 1)?.to_u8()
+            let service = take_number(frame, mut at, 1)?.to_u8()
+            .Segment { invoke, sequence, window, more: first & 4 != 0, service, data: frame[at..frame.len()].to_vec() }
+        }
         3 => {
-            if take_number(frame, mut at, 1)? != READ_PROPERTY.to_u64() { return .Other }
-            take_property_answer(frame, mut at, invoke)?
+            let service = take_number(frame, mut at, 1)?.to_u8()
+            take_ack(invoke, service, frame[at..frame.len()])?
         }
         5 => {
             let _ = take(frame, mut at, 1)?
@@ -182,6 +234,25 @@ priv fn take_confirmed_answer(frame: [u8], mut at: u64, first: u64, invoke: u8) 
         6 => .Reject { invoke, reason: take_number(frame, mut at, 1)? }
         7 => .Abort { invoke, reason: take_number(frame, mut at, 1)? }
         _ => .Other
+    }
+}
+
+/// What a ComplexACK of `service` says, from the service's own octets; `Client` calls it with the
+/// octets of the segments put together.
+priv fn take_ack(invoke: u8, service: u8, data: [u8]) -> Answer fails { BadMessage } {
+    let at: u64 = 0
+    match service {
+        READ_PROPERTY => take_property_answer(data, mut at, invoke)?
+        READ_PROPERTY_MULTIPLE => take_multiple_answer(data, mut at, invoke)?
+        _ => .Other
+    }
+}
+
+/// `take_ack`, with a body that cannot be read as an answer to the request `invoke` that is still one.
+priv fn ack_of(invoke: u8, service: u8, data: [u8]) -> Answer {
+    match try take_ack(invoke, service, data) {
+        .Ok(answer) => answer
+        .Err(bad) => .Garbled { invoke, why: bad.why.clone() }
     }
 }
 
