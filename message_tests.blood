@@ -3,8 +3,9 @@ namespace bacnet_blood
 // The byte sequences below are written out from ASHRAE 135 (BACnet/IP annex J, network layer
 // clause 6, application layer clause 20), not taken from this program's output.
 
-test "Who-Is to every network is an Original-Broadcast-NPDU, whatever it is sent to" {
-    assert who_is().view_of().eq(b"\x81\x0b\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
+test "Who-Is to every network, as a broadcast and to one device" {
+    assert who_is(true).view_of().eq(b"\x81\x0b\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
+    assert who_is(false).view_of().eq(b"\x81\x0a\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
 }
 
 test "ReadProperty of a present value" {

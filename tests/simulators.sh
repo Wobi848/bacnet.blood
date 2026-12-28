@@ -15,8 +15,9 @@
 #   - analog inputs and outputs may differ by up to 1.0, because the plant's values move with time;
 #   - other numbers (including "35" against "35.0") must be equal as numbers;
 #   - binary objects: bacnetio says inactive/active, bacnet_blood prints the enumeration 0/1;
-#   - multi-state objects: bacnetio prints the state text, bacnet_blood the state number, so
-#     only "both have a value" is compared;
+#   - multi-state objects: bacnetio prints the state text, bacnet_blood the state number, so only
+#     "bacnet_blood shows a state number (a whole number from 1 up) and bacnetio shows some text, which
+#     is not a "(not supported ..." note" is compared;
 #   - the unit column of the CSV is not compared: bacnet_blood does not read units.
 # The comparison is itself tested: a doctored list must be refused.
 #
@@ -38,7 +39,7 @@ fail() {
 for program in examples/simulated_plant examples/simulated_controller bacnetio; do
     [ -x "$simulators/$program" ] || fail "$simulators/$program is missing; build the bacnetio simulators first (set BACNET_SIMULATORS to their folder)"
 done
-for tool in unshare nsenter ip awk; do
+for tool in unshare nsenter ip awk socat; do
     command -v "$tool" >/dev/null || fail "$tool is needed and not installed"
 done
 
@@ -94,7 +95,7 @@ compare_objects() {
         function kind_of(type) { type = tolower(type); gsub(/ /, "-", type); return type }
         function value_differs(kind, mine, theirs) {
             if (mine == "" || theirs == "") return mine != theirs
-            if (kind ~ /^multi-state/) return 0
+            if (kind ~ /^multi-state/) return !(mine ~ /^[1-9][0-9]*$/ && theirs != "" && theirs !~ /not supported/)
             if (kind ~ /^binary/) return (mine == 0 ? "inactive" : "active") != theirs
             if (number(mine) && number(theirs)) {
                 limit = kind ~ /^analog-(input|output)$/ ? drift : 0.0001
@@ -147,7 +148,7 @@ check_scan() {
     local id=$1 port=$2 name=$3
     local found
     # one device asked at its address ...
-    found=$(timeout 30 "$reader" scan --target "$inner_ip" --bind "$outer_ip" --port "$port" --wait 1 2>"$work/scan.err") \
+    found=$(timeout 30 "$reader" scan --target "$inner_ip" --unicast --bind "$outer_ip" --port "$port" --wait 1 2>"$work/scan.err") \
         || fail "bacnet_blood scan failed: $(cat "$work/scan.err")"
     [ "$found" = "$(printf '%s\t%s\t%s\t' "$id" "$name" "$inner_ip")" ] || fail "scan of $inner_ip:$port shows '$found'"
     grep -q "^1 device" "$work/scan.err" || fail "scan did not count its device on stderr: $(cat "$work/scan.err")"
@@ -164,6 +165,30 @@ check_broadcast_scan() {
         || fail "broadcast scan failed: $(cat "$work/broadcast.err")"
     [ "$found" = "$(printf '1001\tAHU-01\t%s\t' "$inner_ip")" ] || fail "broadcast scan shows '$found' (stderr: $(cat "$work/broadcast.err"))"
     echo "ok: a broadcast scan finds the plant"
+}
+
+# Real devices answer a search by a broadcast to the subnet's broadcast address. A socket bound to
+# our own address does not get those on Linux, so this sends one from a second address of the inner
+# network (as device 4242) while `scan --bind` runs.
+check_broadcast_answer() {
+    local announcer_ip=10.77.0.9 found sender
+    nsenter -t "$holder" -n ip addr add "$announcer_ip/24" dev veth1
+    (
+        for _ in $(seq 12); do
+            printf '\x81\x0b\x00\x18\x01\x20\xff\xff\x00\xff\x10\x00\xc4\x02\x00\x10\x92\x22\x05\xc4\x91\x00\x21\x0f' \
+                | nsenter -t "$holder" -n socat -u - "UDP-DATAGRAM:10.77.0.255:47808,broadcast,bind=$announcer_ip:47808" 2>/dev/null || true
+            sleep 0.25
+        done
+    ) &
+    sender=$!
+    found=$(timeout 30 "$reader" scan --bind "$outer_ip" --wait 3 2>"$work/announce.err") \
+        || fail "scan failed while a device announced itself by broadcast: $(cat "$work/announce.err")"
+    wait "$sender" || true
+    printf '%s\n' "$found" | grep -q "^4242	.*	$announcer_ip	\$" \
+        || fail "scan --bind $outer_ip did not list the device that announced itself by broadcast: '$found'"
+    printf '%s\n' "$found" | grep -q "^1001	AHU-01	$inner_ip	\$" || fail "the plant is missing next to the broadcasting device: '$found'"
+    grep -q "^2 device" "$work/announce.err" || fail "the count is not 2: $(cat "$work/announce.err")"
+    echo "ok: a device that answers by broadcast is found by scan --bind $outer_ip"
 }
 
 check_silence() {
@@ -183,4 +208,5 @@ check_device 21 47809 'DDC_#21'
 check_scan 1001 47808 AHU-01
 check_scan 21 47809 'DDC_#21'
 check_broadcast_scan
+check_broadcast_answer
 check_silence

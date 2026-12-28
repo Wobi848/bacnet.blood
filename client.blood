@@ -46,9 +46,10 @@ pub fn Session.open_at(address: std.sys.SocketAddr) -> Session {
     Session.open(Device { id: ANY_DEVICE, address, station: .None })
 }
 
-/// Sends Who-Is to `target` and collects the devices that answer within `wait_ns`, by instance.
-pub fn search(target: std.sys.SocketAddr, wait_ns: u64) -> Vec<Device> needs { Wire } fails { std.sys.IoError } {
-    Wire.send(target, who_is().view_of())?
+/// Sends Who-Is to `target`, as a broadcast frame or (`broadcast` unset) a frame to one device, and
+/// collects the devices that answer within `wait_ns`, by instance.
+pub fn search(target: std.sys.SocketAddr, broadcast: bool, wait_ns: u64) -> Vec<Device> needs { Wire } fails { std.sys.IoError } {
+    Wire.send(target, who_is(broadcast).view_of())?
     let found: Vec<Device> = []
     let end = Wire.now() + wait_ns
     loop {

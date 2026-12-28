@@ -12,6 +12,8 @@ pub enum Command {
     Scan {
         @cli.Command(help: "Address to search: a broadcast address or one device", default: "255.255.255.255")
         target: str
+        @cli.Command(help: "Send the search as a frame to one device, not as a broadcast frame (for --target with a device's address)")
+        unicast: bool
         @cli.Command(help: "Own address to send from", default: "0.0.0.0")
         bind: str
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
@@ -30,12 +32,12 @@ pub enum Command {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } {
     try {
         match cli.parse<Command>(std.os.args())? {
-            .Scan { target, bind, port, wait } => {
+            .Scan { target, unicast, bind, port, wait } => {
                 if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
-                scan(target, bind, port, wait)?
+                scan(target, !unicast, bind, port, wait)?
             }
             .Read { address, bind, port } => list_objects(address, bind, port)?
         }
@@ -55,11 +57,11 @@ priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn scan(target: str, bind: str, port: u16, wait: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+priv fn scan(target: str, broadcast: bool, bind: str, port: u16, wait: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
     let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(target)?, port)
     let own = std.sys.Ipv4Addr.parse(bind)?
     provide { Wire.Udp(own, port) } {
-        let devices = search(address, wait * NANOS_PER_SECOND)?
+        let devices = search(address, broadcast, wait * NANOS_PER_SECOND)?
         for listed in name_devices(devices)? {
             report_problems(listed.problems)
             let network = if listed.device.station is .Some(station) { "${station.network}" } else { "" }
@@ -69,7 +71,7 @@ priv fn scan(target: str, bind: str, port: u16, wait: u64) needs { std.sys.Stdio
     }
 }
 
-priv fn list_objects(address: str, bind: str, port: u16) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, ReadError } {
+priv fn list_objects(address: str, bind: str, port: u16) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError, std.Malformed, ReadError } {
     let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
     let own = std.sys.Ipv4Addr.parse(bind)?
     provide { Wire.Udp(own, port) } {

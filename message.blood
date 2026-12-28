@@ -72,12 +72,12 @@ pub struct Incoming {
     answer: Answer
 }
 
-/// Who-Is to every device, on this network and behind routers, always as an Original-Broadcast-NPDU:
-/// a device takes it also when it is sent to its address alone, and what the address looks like says
-/// nothing about the network's mask.
-pub fn who_is() -> std.bytes.Bytes {
+/// Who-Is to every device, on this network and behind routers. It goes out as an
+/// Original-Broadcast-NPDU when `broadcast` is set, else as an Original-Unicast-NPDU to one device.
+/// The caller says which; the address it is sent to says nothing about the network's mask.
+pub fn who_is(broadcast: bool) -> std.bytes.Bytes {
     // to network 65535 (all), with 255 hops left
-    framed(BROADCAST, b"\x01\x20\xff\xff\x00\xff\x10\x08")
+    framed(if broadcast { BROADCAST } else { UNICAST }, b"\x01\x20\xff\xff\x00\xff\x10\x08")
 }
 
 pub fn read_property(station: Option<Station>, invoke: u8, object: ObjectId, property: u32, index: Option<u32>) -> std.bytes.Bytes {
