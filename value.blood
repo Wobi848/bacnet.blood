@@ -1,19 +1,23 @@
 /// BACnet's application values and how they read as text.
 namespace bacnet
 
+/// An object of a device: its type and its number.
 @derive(Copy, Eq)
 pub struct ObjectId {
-    kind: u32
-    instance: u32
+    /// The object type number, for example 8 for a device (`DEVICE_TYPE`).
+    pub kind: u32
+    pub instance: u32
 }
 
-/// Object type and instance share 32 bits: 10 for the type, 22 for the instance.
+/// The object of the 32 bits as they stand on the wire: 10 for the type, 22 for the instance.
 pub fn ObjectId.from_bits(bits: u32) -> ObjectId {
     ObjectId { kind: bits >> 22, instance: bits & 0x3f_ffff }
 }
 
+/// The 32 bits of the object as they stand on the wire.
 pub fn ObjectId.bits(id: ObjectId) -> u32 { id.kind << 22 | id.instance }
 
+/// An application value of a property, as a device sends it.
 pub enum Value {
     Null
     Boolean(bool)
@@ -21,16 +25,18 @@ pub enum Value {
     Signed(i64)
     Real(f32)
     Double(f64)
+    /// A character string (UTF-8 or ISO 8859-1 on the wire), as UTF-8.
     Text(str)
+    /// An enumeration's number; binary values and multi-state values are numbers too.
     Enumerated(u64)
     Object(ObjectId)
-    /// A value this program does not interpret; the text says why, ready to be shown.
+    /// A value this library does not interpret; the text says why, ready to be shown.
     Unsupported(str)
 }
 
 /// The application value at `at`. A constructed value (one inside opening and closing tags) and
 /// the application types this program does not read are skipped and come back as `Unsupported`.
-pub fn take_value(bytes: [u8], mut at: u64) -> Value fails { BadMessage } {
+priv fn take_value(bytes: [u8], mut at: u64) -> Value fails { BadMessage } {
     let tag = take_tag(bytes, mut at)?
     match tag.body {
         .Opening => {
@@ -129,6 +135,7 @@ priv fn latin1(characters: [u8]) -> str {
     std.text.from_utf8_lossy(utf8.view_of())
 }
 
+/// The value as text: numbers as numbers, enumerations and binary values as their number.
 pub fn Value.show(value: Value) -> str {
     match value {
         .Null => "null"
@@ -157,7 +164,8 @@ pub fn Value.show_list(values: Vec<Value>) -> str {
     std.text.join([value.show() for value in values], ", ")
 }
 
-/// The object type names of ASHRAE 135-2020; a type of a later edition or of a vendor shows its number.
+/// The object as text, with the type name of ASHRAE 135-2020 ("analog-input 1"); a type of a
+/// later edition or of a vendor shows its number ("type-99 1").
 pub fn ObjectId.show(id: ObjectId) -> str {
     let kind = match id.kind {
         0 => "analog-input"

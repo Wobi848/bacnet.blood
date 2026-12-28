@@ -1,5 +1,6 @@
-/// The messages this program sends and understands: BACnet/IP (annex J), the network header
-/// (clause 6) and the services Who-Is, I-Am and ReadProperty. There is no service that writes.
+/// The messages this library sends and understands: BACnet/IP (annex J), the network header
+/// (clause 6) and the services Who-Is, I-Am and ReadProperty, as bytes. It knows no network. There
+/// is no service that writes.
 namespace bacnet
 
 const BACNET_IP: u8 = 0x81
@@ -7,11 +8,17 @@ const UNICAST: u8 = 0x0a
 const BROADCAST: u8 = 0x0b
 const FORWARDED: u8 = 0x04
 const READ_PROPERTY: u8 = 12
-const DEVICE_TYPE: u32 = 8
 
+/// The object type number of a device object.
+pub const DEVICE_TYPE: u32 = 8
+
+/// The property numbers `Client` reads, for `Client.read`.
 pub const PROPERTY_OBJECT_IDENTIFIER: u32 = 75
+/// See `PROPERTY_OBJECT_IDENTIFIER`.
 pub const PROPERTY_OBJECT_LIST: u32 = 76
+/// See `PROPERTY_OBJECT_IDENTIFIER`.
 pub const PROPERTY_OBJECT_NAME: u32 = 77
+/// See `PROPERTY_OBJECT_IDENTIFIER`.
 pub const PROPERTY_PRESENT_VALUE: u32 = 85
 
 /// A device object's instance that every device answers as its own (clause 15.5.2).
@@ -20,11 +27,14 @@ pub const ANY_DEVICE: ObjectId = ObjectId { kind: 8, instance: 0x3f_ffff }
 /// Where a device behind a router sits: its network and its address there.
 @derive(Eq)
 pub struct Station {
-    network: u16
-    address: Vec<u8>
+    pub network: u16
+    /// The device's address on that network (its MAC address, for BACnet/IP six octets).
+    pub address: Vec<u8>
 }
 
+/// What a message from a device says, as far as this library understands it.
 pub enum Answer {
+    /// A device announces itself; `vendor` is its vendor identifier.
     IAm { device: ObjectId, vendor: u64 }
     /// The answer to a ReadProperty, with what it answers: object, property and array index.
     Property { invoke: u8, object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value> }
@@ -38,15 +48,17 @@ pub enum Answer {
     Abort { invoke: u8, reason: u64 }
     /// A ReadProperty answer that comes in segments, which is not supported.
     Segmented { invoke: u8 }
-    /// Anything this program did not ask for.
+    /// Anything this library did not ask for or does not understand.
     Other
 }
 
+/// A BACnet/IP frame that arrived.
 pub struct Incoming {
     /// The original source in a Forwarded-NPDU (annex J.2.5): where the device really is, not the BBMD.
-    forwarded_from: Option<std.sys.SocketAddr>
-    station: Option<Station>
-    answer: Answer
+    pub forwarded_from: Option<std.sys.SocketAddr>
+    /// The network and address of a device behind a router; `.None` for a device on this network.
+    pub station: Option<Station>
+    pub answer: Answer
 }
 
 /// Who-Is to every device, on this network and behind routers. It goes out as an
@@ -57,6 +69,9 @@ pub fn who_is(broadcast: bool) -> std.bytes.Bytes {
     framed(if broadcast { BROADCAST } else { UNICAST }, b"\x01\x20\xff\xff\x00\xff\x10\x08")
 }
 
+/// ReadProperty for `property` of `object`, or of one element (`index`) of an array property. With a
+/// `station` the request goes to a device behind a router, and is sent to the router's address.
+/// `invoke` is the invoke ID; `Client` chooses it, so use this only to encode without a `Client`.
 pub fn read_property(station: Option<Station>, invoke: u8, object: ObjectId, property: u32, index: Option<u32>) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     body.push_byte(1)
@@ -90,6 +105,8 @@ priv fn framed(function: u8, body: [u8]) -> std.bytes.Bytes {
     frame
 }
 
+/// Reads a frame as a device sent it. Anything this library did not ask for comes back as
+/// `Answer.Other`; a frame that breaks the encoding fails with `BadMessage`, and never traps.
 pub fn parse(frame: [u8]) -> Incoming fails { BadMessage } {
     let at: u64 = 0
     if take_number(frame, mut at, 1)? != BACNET_IP.to_u64() { fail BadMessage { why: "not BACnet/IP" } }

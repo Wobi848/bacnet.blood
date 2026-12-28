@@ -1,101 +1,211 @@
-# bacnet-blood
+# blood-bacnet
 
-A small BACnet/IP reader for the terminal, written entirely in [Blood](https://github.com/anomalyco/blood)
-0.0.25 (pre-alpha), the command line included. It is a trial of the language: does Blood carry a tool
-like [bacnetio](../bacnetio) (Rust)? That tool stays as it is and is the reference for correct answers.
+A BACnet/IP client library for [Blood](https://github.com/anomalyco/blood) 0.0.25, written entirely in
+Blood. Package and namespace: `bacnet`. It searches for devices and reads from them; it does not write.
+`examples/reader` is a small command line program built on it.
 
-The program only reads. There is no message in it that writes to a device.
+**State: pre-alpha, not for real plants.** Blood itself is pre-alpha and changes without
+backward compatibility; the library is checked only against simulators (bacnetio's, in a network
+namespace). Do not point it at a building you depend on. The version is pinned to Blood 0.0.25.
 
-## Build and run
+## What it can do
+
+- Search for devices (Who-Is, I-Am), on this network, behind routers, and forwarded by a BBMD.
+- Read one property of one object (ReadProperty), the list of a device's objects, and their names and
+  present values; devices behind a router are asked through the router.
+- Retries with a timeout and a count you choose; one invoke ID counter per `Client`, so late or stray
+  answers are not taken for the answer to the next request.
+- Encode and decode messages with no socket at all (`who_is`, `read_property`, `parse`), and run the
+  client over any network you provide, such as one in memory.
+- Report failures as values you can match on (`Error`), never as texts.
+
+## What it cannot do
+
+Shown as such (never guessed), or ignored:
+
+- **Anything that writes.** There is no WriteProperty and no message that changes a device.
+- **Segmented answers**: reported as `Error.Segmented`.
+- **Constructed values** (inside opening and closing tags) are `Value.Unsupported("constructed value")`.
+  The same goes for dates, times, bit strings, octet strings, and texts in a character set other than
+  UTF-8 and ISO 8859-1.
+- **ReadPropertyMultiple, COV, alarms, trend logs, schedules.**
+- **Foreign device registration and BBMD management.** A Forwarded-NPDU is understood (the
+  device's address is the original source, not the BBMD), but devices on other subnets are found only when a
+  BBMD forwards their answers to this host, or when the search is sent to a directed broadcast address.
+- Network layer messages (Who-Is-Router-To-Network and the like), BACnet/SC and MS/TP.
+- An object list is read by index only; a device without array access to it is not handled.
+- IPv6.
+
+## Add it
+
+```sh
+blood pkg add github:OWNER/blood-bacnet@v0.1.0     # replace OWNER by where the repository lives
+```
+
+In `package.blood`, the package needs the capabilities of the UDP layer, and nothing else; there is
+no `ffi`:
+
+```text
+Dep { name: "bacnet", source: .Git { url: "https://github.com/OWNER/blood-bacnet.git", tag: "v0.1.0" }, caps: [.Net, .Clock] }
+```
+
+`blood pkg add` prints the line to use. Code that only encodes and decodes needs no capability at all.
+
+## Search for devices
+
+`search` sends a Who-Is and collects the devices that answer within the time you give, ordered by
+instance. It needs the service `Wire`, so it works over any network.
+
+```blood
+fn find_devices(target: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError } {
+    bacnet.search(target, true, 3_000_000_000)?
+}
+```
+
+The `true` says the Who-Is goes out as a broadcast frame; use `false` to ask one device by its address.
+The caller says which: the address says nothing about the network's mask, so the library never guesses
+from the look of an address.
+
+To use the real network, provide the UDP layer. It is given the address to send from, the port, and
+which broadcasts to hear:
+
+```blood
+fn find_devices_on_the_network(own_address: std.sys.Ipv4Addr, subnet_broadcast: std.sys.Ipv4Addr) -> Vec<bacnet.Device> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    provide { bacnet.Wire.Udp(own_address, 47808, .Subnet(subnet_broadcast)) } {
+        find_devices(std.sys.SocketAddr.v4(subnet_broadcast, 47808))?
+    }
+}
+```
+
+## Read from a device
+
+A `Client` numbers the requests of one `Wire`; keep one for all requests over it. Timeout and attempts
+are in `client.options` (default: one second, three attempts).
+
+```blood
+fn describe(device: bacnet.Device, object: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let client = bacnet.Client.new()
+    let name = client.read_name(device, object)?
+    let values = client.read(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None)?
+    "$name = ${bacnet.Value.show_list(values)}"
+}
+```
+
+For a device whose I-Am you do not receive, `client.identify(address)` asks it which device it is. To list a
+device, `client.count_objects(device)` and `client.read_entry(device, index)` (index from 1) give each
+object with its name and present value; a refusal of one object is kept in the entry's `problems` and
+the list goes on. `client.name_devices(devices)` does the same for the result of a search.
+
+## Errors
+
+A request fails with `bacnet.Error` (or with `std.sys.IoError` when a socket breaks), so a caller can
+match on it:
+
+| Variant | Meaning |
+|---|---|
+| `NoAnswer` | every attempt went unanswered |
+| `Device { class, code }` | the device understood and refused (Error PDU); `is_unknown_property()` tells a missing property |
+| `Rejected { reason }`, `Aborted { reason }` | Reject and Abort PDUs |
+| `Segmented` | the answer comes in segments |
+| `BadMessage { why }` | the answer cannot be read, or does not say what was asked |
+
+`error.show()` gives a sentence for a person. `parse` fails with `BadMessage` (a struct) for a frame that
+breaks the encoding; input from the network never crashes the program.
+
+## Test without a network
+
+The network is the service `Wire` (send, receive, clock). Write a layer that answers from memory and
+`provide` it in a test; the tests of this repository do that (`memory_wire_tests.blood`, with devices in
+`simulated_device_tests.blood`), including lost, late, repeated and foreign answers. Time can be
+virtual too, since `Wire.now()` is part of the service.
+
+Encoding and decoding need no `Wire` at all: `who_is(true)` and `read_property(...)` give the bytes,
+`parse(frame)` reads what came back.
+
+## The network layer
+
+`Wire.Udp(bind, port, broadcasts)` opens one socket on `bind`:`port` to send from and receive answers.
+Linux gives a socket bound to one address no broadcasts, and devices may answer a search by
+broadcast, so for a search the layer opens more sockets bound to the broadcast addresses themselves:
+`.Limited` hears 255.255.255.255, `.Subnet(address)` also the subnet's broadcast address, which
+**you** give. `.Unheard` opens none and is enough for reading from known devices.
+
+- The port is not shared (no `SO_REUSEADDR`). A second program, or a second layer, on the same address and
+  port fails to open with an `std.sys.IoError` of kind `.Other { code: std.os.EADDRINUSE }`.
+- A broadcast socket hears only broadcasts to its address, so a search does not list devices of other
+  networks reached through the subnet's broadcast address. A broadcast to 255.255.255.255 is heard whichever
+  interface it came in on; use the subnet's address to be sure.
+- With `bind` set to 0.0.0.0 the socket hears everything already, from every interface, and
+  `broadcasts` has no effect.
+
+## The example program
+
+`examples/reader` is a workspace member that uses only the public functions:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood build            # writes ./bacnet_blood
-```
+blood build bacnet_reader.main -o bacnet_reader
 
-```sh
 # find devices (Who-Is; broadcast by default), one line per device: instance, name, address, network
-bacnet_blood scan [--target IP] [--unicast] [--bind IP] [--port N] [--wait S]
+bacnet_reader scan [--target IP] [--unicast] [--bind IP] [--port N] [--wait S]
 
 # list the objects of one device: type and instance, name, present value
-bacnet_blood read ADDRESS [--bind IP] [--port N]
+bacnet_reader read ADDRESS [--bind IP] [--port N]
 ```
 
 - Output is tab-separated on stdout; counts and warnings go to stderr.
 - `scan` ends with a column for the network number, empty unless the device sits behind a router.
-  The Who-Is goes out as an "original broadcast" frame; with `--unicast` it goes as an "original
-  unicast" frame instead, which is what to use with `--target` set to one device's address. The program
-  does not guess from the look of the address (a `.255` need not be a broadcast address, and a broadcast
-  address need not end in `.255`). `--wait` is at most 3600 seconds.
-- With `--bind IP` the program also listens on all addresses of the same port, because Linux gives a
-  socket bound to one address no broadcasts, and devices answer a Who-Is by broadcast.
+  With `--unicast` the Who-Is goes as a frame to one device (use it with `--target` set to a device's address).
+  A broadcast scan with `--bind` also listens on 255.255.255.255 and on the `--target` address, which
+  must then be the subnet's broadcast address. `--wait` is at most 3600 seconds.
 - A device that answers the search but not the read of its name is listed with an empty name and a
-  warning on stderr; the others follow.
-- Control characters in names from devices are shown as spaces.
-- `read` does not need an I-Am: it asks device instance 4194303 for its object identifier, then reads
-  the object list index by index. An object without a present value shows an empty field. If the device
-  refuses one object, a warning goes to stderr and the list goes on.
+  warning on stderr; the others follow. Control characters in names from devices are shown as spaces.
+- `read` asks device instance 4194303 for its object identifier, then reads the object list index
+  by index. An object without a present value shows an empty field.
 - `read` does not reach devices behind a router yet: it needs the device's own IP address.
-- `--port` is both the UDP port of the target and the one the program binds to.
-- A request that gets no answer is sent three times, a second apart. After that the program says that
-  the device does not answer, and exits with code 1.
-- Values are shown as the device sends them: binary and multi-state values are numbers (`0`, `1`),
-  reals as `21.5` or `35.0`, no units.
+- A request without an answer is sent three times, a second apart; then the program says so and exits
+  with code 1. A port in use is reported in plain words, also with code 1.
+- Values are shown as the device sends them: binary and multi-state values are numbers, reals as
+  `21.5` or `35.0`, no units.
 
 ## Test
 
 ```sh
 blood check && blood lint && blood test     # unit tests, about 1.5 s cold
-tests/simulators.sh                         # against the simulators, about 20 s
+tests/simulators.sh                         # against the simulators, about 40 s
 ```
 
 The unit tests cover tags, values, frames (byte sequences written out from ASHRAE 135), cut-off
-frames, hostile lengths and random frames, and the client's search and read over an in-memory network:
-a lost answer is asked for again, an answer with a foreign invoke ID or from a foreign address is
-ignored, an answer for another property, object or index or from another station ignored, a late
-second answer to an earlier request, an error answer, a reject, an answer that cannot be read (reported
-for its property), no answer, and a device that answers a search but no read.
+frames, hostile lengths and random frames, the client's search and read over an in-memory network, and
+the examples of this README, which a test compares with the code here word for word.
 
-`tests/simulators.sh` builds the program, then starts `simulated_plant` (device 1001 AHU-01) and
+`tests/simulators.sh` builds the example, then starts `simulated_plant` (device 1001 AHU-01) and
 `simulated_controller` (device 21) from `~/.cache/bacnet-blood-simulators/debug` in a network namespace
-of its own (`unshare -Urn`, nothing reaches a real network) and compares what `scan` and `read` show with
-what `bacnetio read --csv` shows, and that `scan --bind` hears a device that answers by a real broadcast
-(sent with `socat`, which the script needs). How the values are compared is written at the top of the
-script. It fails when the simulators are missing; `BACNET_SIMULATORS=DIR` points to another folder.
+of its own (`unshare -Urn`, nothing reaches a real network) and compares what `scan` and `read` show
+with what `bacnetio read --csv` shows. It also checks a real broadcast I-Am sent with `socat` (which the
+script needs), that a second program on the same port fails in plain words, that a device on another
+network is not listed, and that `read` works while another program holds the broadcast address. How the
+values are compared is written at the top of the script. It fails when the simulators are missing;
+`BACNET_SIMULATORS=DIR` points to another folder.
 
 ## Layout
 
 | File | What it holds |
 |---|---|
-| `tag.blood` | BACnet's tagged encoding |
-| `value.blood` | application values and their text |
+| `tag.blood` | BACnet's tagged encoding (private) |
+| `value.blood` | `ObjectId`, `Value`, and their text |
 | `message.blood` | frames, network header, Who-Is, I-Am, ReadProperty and its answers |
-| `wire.blood` | the `Wire` service (send, receive, clock) and its UDP layer |
-| `client.blood` | search, identify, read, object list entries, over any `Wire` |
-| `main.blood` | the command line |
-| `*_tests.blood`, `tests/` | tests; `memory_wire_tests.blood` and `simulated_device_tests.blood` are the in-memory network and its devices |
+| `error.blood` | `Error` |
+| `wire.blood` | the `Wire` service and its UDP layer `Wire.Udp` |
+| `client.blood` | `Client`, `Options`, `search`, entries |
+| `examples/reader` | the command line |
+| `*_tests.blood`, `tests/` | tests; `memory_wire_tests.blood` and `simulated_device_tests.blood` are the in-memory network and its devices; `readme_tests.blood` holds the README's code |
 
-The protocol files know no sockets and no output. The client knows only the `Wire` service, so the
-tests put a network in memory in place of UDP.
-
-## Not supported
-
-Shown as such (never guessed), or ignored:
-
-- **Segmented answers**: the device's answer is reported as refused ("comes in segments").
-- **Constructed values** (inside opening and closing tags): shown as `(not supported: constructed value)`.
-  The same goes for dates, times, bit strings, octet strings, and texts in a character set other than
-  UTF-8 and ISO 8859-1 (`(not supported: date)`, ...).
-- **BBMDs and foreign devices**: a Forwarded-NPDU is understood (the device's address is the original
-  source in the frame, not the BBMD that sent it), but the program does not register as a foreign
-  device and BVLC management is ignored, so devices on other subnets are found only when a BBMD
-  forwards their answers to this host, or when `scan --target` names a directed broadcast address.
-- Network layer messages (Who-Is-Router-To-Network and the like), BACnet/SC and MS/TP.
-- Object-list reading by index only; a device without array access to its object list is not handled.
+The protocol files know no sockets and no output. The client knows only the `Wire` service.
 
 ## What Blood is like so far
 
-Facts from building this with Blood 0.0.25 on Linux x86-64, about 2300 lines including tests.
+Facts from building this with Blood 0.0.25 on Linux x86-64, about 2900 lines including tests and the example.
 
 - **Compile time**: cold build about 1.2 s (the standard library comes precompiled), 0.35 s when nothing
   changed; `blood check` and `blood lint` are instant on a warm store; the 82 tests run in 1.4 s cold.
@@ -108,14 +218,31 @@ Facts from building this with Blood 0.0.25 on Linux x86-64, about 2300 lines inc
   be `.clone()`d before it is kept (`view_escapes`); there is no `type` alias for a function type.
   One refusal was not helpful: a layer taking a function pointer as constructor argument died with
   `[lower] unsupported construct: invalid_bir (rule 34)`; the in-memory network takes an enum instead.
-- **Missing or awkward in the library**: no way to set `SO_REUSEADDR` on a UDP socket short of
-  `std.os.Libc.setsockopt`, which makes the package declare `ffi: Ffi {}` (and every function that
-  provides the UDP layer `needs { std.os.Libc }`); `std.os.Fd` is linear, so a list of sockets cannot be
+- **Missing or awkward in the library**: `SO_REUSEADDR` can only be set through `std.os.Libc.setsockopt`,
+  which forces `ffi: Ffi {}` on the package and on everyone who adds it. That was the way the first
+  version listened for broadcasts; it also shared the port with other programs. Binding the second
+  socket to the broadcast addresses needs neither (see below); `std.os.Fd` is linear, so a list of sockets cannot be
   closed in a `for` loop (two named sockets are used); no UDP receive with a timeout (a poller is opened, registered and
   waited on for every datagram); no `to_str` on integers (interpolation does it); `Vec` has no
   non-failing `remove`; I found no way to let `std.sim.SimNet` answer a request from a scripted
   device in a single thread, so the tests use a layer of their own; `--help` prints
   `Usage: command <COMMAND>` instead of the program's name.
+- **Library packages**: a repository can be a workspace and its root package at once
+  (`workspace.blood` with `members: [".", "examples/reader"]`); `caps` in `package.blood` bound what the
+  package may provide, and a dependent names them again in `Dep { caps }`. Fields can be
+  marked `pub` or `priv` one by one, so `Client` keeps its invoke counter to itself. A struct with a
+  counter must not be `@derive(Copy)`: list it under `"affine"` in `blood-lint.json`. A layer's `let`
+  needs a type, and a call argument inside a layer must be a parameter or an earlier `let`, so
+  `limited_address(broadcasts)` has to be bound to a name first. A test that reads a file needs
+  `test_caps: [.Fs]`. There is no constant for 255.255.255.255; `std.sys.Ipv4Addr { addr: 0xffff_ffff }`
+  does it.
+- **Sockets**: on Linux a socket bound to 255.255.255.255 or to a subnet's broadcast address hears only
+  broadcasts sent to that address and shares nothing with a socket bound to a unicast address on
+  the same port, so no `SO_REUSEADDR` is needed. A socket bound to 0.0.0.0 would clash with
+  both. One limit: a broadcast to 255.255.255.255 is heard whichever interface it arrived on (there is no
+  `SO_BINDTODEVICE` in `std`), so a search on a host with several networks can still hear a limited
+  broadcast of another network; use the subnet's broadcast address to be sure. A port in use shows as
+  `IoKind.Other { code: std.os.EADDRINUSE }`.
 - **What worked well**: `@derive(cli.Command)` on an enum gives sub-commands, defaults and help from a few
   lines; services and layers (`Wire`) made the client testable without a mocking library; random
   tests with `std.Tape` run 2000 seeds of three tests in 1.5 s; bounds checks turn a missed length check into a trap

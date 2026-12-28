@@ -58,6 +58,7 @@ pub struct Client {
     priv next_invoke: u8
 }
 
+/// A client with the default `Options`.
 pub fn Client.new() -> Client {
     Client { options: Options.default(), next_invoke: 0 }
 }

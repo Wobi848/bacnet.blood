@@ -11,11 +11,14 @@ const SUBNET_LISTENER: u64 = 3
 
 /// One datagram that arrived, and who sent it.
 pub struct Datagram {
-    from: std.sys.SocketAddr
-    frame: Vec<u8>
+    pub from: std.sys.SocketAddr
+    pub frame: Vec<u8>
 }
 
+/// What `Client` and `search` need from a network. `Wire.Udp` is the real one; a test can provide
+/// a layer of its own that answers from memory.
 pub service Wire {
+    /// Sends one datagram.
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError };
     /// The next datagram, or `.None` when `timeout_ns` pass first.
     fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError };

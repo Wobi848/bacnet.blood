@@ -1,0 +1,47 @@
+/// The code of the README, compiled and run here. A test checks that every block the README marks
+/// as Blood is in this file word for word, so the README cannot show what does not work.
+namespace bacnet
+
+fn find_devices(target: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError } {
+    bacnet.search(target, true, 3_000_000_000)?
+}
+
+fn describe(device: bacnet.Device, object: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let client = bacnet.Client.new()
+    let name = client.read_name(device, object)?
+    let values = client.read(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None)?
+    "$name = ${bacnet.Value.show_list(values)}"
+}
+
+fn find_devices_on_the_network(own_address: std.sys.Ipv4Addr, subnet_broadcast: std.sys.Ipv4Addr) -> Vec<bacnet.Device> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    provide { bacnet.Wire.Udp(own_address, 47808, .Subnet(subnet_broadcast)) } {
+        find_devices(std.sys.SocketAddr.v4(subnet_broadcast, 47808))?
+    }
+}
+
+test "the search example finds the devices of a broadcast in memory" {
+    provide { Wire.Memory(.Crowd) } {
+        let devices = find_devices(address(255))?
+        assert devices.len() == 3 && devices[2].id.instance == PLANT_INSTANCE
+    }
+}
+
+test "the read example reads a name and a present value in memory" {
+    provide { Wire.Memory(.Healthy) } {
+        let device = Device { id: ObjectId { kind: 8, instance: PLANT_INSTANCE }, address: plant_address(), station: .None }
+        assert describe(device, ObjectId { kind: 0, instance: 1 })? == "Supply air temp = 21.5"
+    }
+}
+
+test "every Blood block of the README is in this file" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        let source = std.sys.Fs.read_text("readme_tests.blood")?
+        let pieces = std.text.split(readme, "```blood\n")
+        assert pieces.len() > 3
+        for piece in pieces.slice(1, pieces.len()) {
+            let block = piece[0..std.text.find(piece, "```")?]
+            assert std.text.contains(source, block)
+        }
+    }
+}
