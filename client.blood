@@ -7,8 +7,6 @@ const DEFAULT_ATTEMPTS: u64 = 3
 /// Tseg of clause 5.4: how long a device waits for an acknowledgement of a segment, two seconds unless
 /// the network says otherwise.
 const DEFAULT_SEGMENT_TIMEOUT_NS: u64 = 2_000_000_000
-/// How many times Tseg a client waits for the next segment of an answer (clause 5.4.5.2).
-const SEGMENT_TIMEOUTS_WAITED: u64 = 4
 
 /// How long and how often a request is tried. The caller chooses; `Options.default()` is a sensible start.
 @derive(Copy, Eq)
@@ -79,20 +77,6 @@ priv fn Client.read_max_apdu(mut client: Client, device: Device) -> Option<u64> 
     }
 }
 
-/// What a request asks for, to check that an answer is about that and not about something else.
-@derive(Copy)
-priv struct Question {
-    object: ObjectId
-    property: u32
-    index: Option<u32>
-}
-
-/// A device asked as "any device" answers with its real instance.
-priv fn Question.is_answered_by(question: Question, object: ObjectId, property: u32, index: Option<u32>) -> bool {
-    let is_asked_object = object == question.object || (question.object == ANY_DEVICE && object.kind() == DEVICE_TYPE)
-    is_asked_object && property == question.property && index == question.index
-}
-
 /// One property of one object (of one element of it, with `index`), as the values the device
 /// answers with. It fails with `Error.NoAnswer` after all attempts, or with the device's refusal.
 /// An answer in segments is put together.
@@ -102,197 +86,6 @@ pub fn Client.read(mut client: Client, device: Device, object: ObjectId, propert
         .Failed(error) => fail error
         .Many(_) => fail Error.BadMessage { why: "the answer does not say what was asked" }
     }
-}
-
-/// What a device answered to one request, apart from a broken socket.
-priv enum Reply {
-    Values(Vec<Value>)
-    Many(Vec<ObjectResult>)
-    Failed(Error)
-}
-
-/// What one request asks for.
-priv enum Request {
-    One(Question)
-    Many(Vec<ReadSpec>)
-}
-
-priv fn ask_property(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>) -> Reply needs { Wire } fails { std.sys.IoError } {
-    client.exchange(device, Request.One(Question { object, property, index }))?
-}
-
-/// What one attempt came to.
-priv enum Attempt {
-    Replied(Reply)
-    /// Nothing came: the request is sent again as it was.
-    Silent
-    /// The answer began in segments and stopped coming. The device may still be in that transaction,
-    /// which a request with the same invoke ID would only be taken for part of, so the next request
-    /// gets a new one.
-    Stalled
-}
-
-/// Whether a request cannot be sent to the device: a station address is in a field of one octet, so a longer one does not fit.
-priv fn has_unsendable_station(device: Device) -> bool {
-    device.station is .Some(station) && station.address.len() > MAX_STATION_ADDRESS
-}
-
-/// Sends the request and waits for its answer, as often as `options` say.
-priv fn Client.exchange(mut client: Client, device: Device, request: Request) -> Reply needs { Wire } fails { std.sys.IoError } {
-    if has_unsendable_station(device) { return .Failed(Error.TooLarge) }
-    let pending = begin_pending(device.clone(), request.clone(), take_invoke(mut client))
-    for _ in 0..attempts_of(client) {
-        restart_pending(mut pending, Wire.now(), client.options.timeout_ns)
-        Wire.send(device.address, request_frame_of(client, pending).view_of())?
-        match move client.await_reply(mut pending)? {
-            .Replied(reply) => return reply
-            .Silent => {}
-            .Stalled => pending.invoke = take_invoke(mut client)
-        }
-    }
-    .Failed(Error.NoAnswer)
-}
-
-/// How often a request is sent before it counts as unanswered.
-priv fn attempts_of(client: Client) -> u64 {
-    if client.options.attempts == 0 { 1 } else { client.options.attempts }
-}
-
-priv fn take_invoke(mut client: Client) -> u8 {
-    let invoke = client.next_invoke
-    client.next_invoke = invoke.wrapping_add(1)
-    invoke
-}
-
-priv fn request_frame_of(client: Client, pending: Pending) -> std.bytes.Bytes {
-    match pending.request {
-        .One(question) => read_property_for(pending.device.station, pending.invoke, question.object, question.property, question.index, client.options.max_apdu)
-        .Many(specs) => multiple_request_for(pending.device.station, pending.invoke, specs.view_of(), client.options.max_apdu)
-    }
-}
-
-/// A request that is sent and waits for its answer: one attempt of it. It is the one thing that
-/// `Client.exchange` (a request after the other) and `Client.exchange_all` (several at once) share.
-priv struct Pending {
-    device: Device
-    request: Request
-    invoke: u8
-    /// The segments of the answer that came so far.
-    assembly: Assembly
-    /// When the attempt gives up: the timeout for the answer to begin, and, once segments come in, four
-    /// Tseg for each next segment that comes in order, within `last_end`.
-    end: u64
-    /// When the whole of a segmented answer is too late: `MAX_ANSWER_SEGMENTS` Tseg after its first segment.
-    last_end: u64
-}
-
-priv fn begin_pending(move device: Device, move request: Request, invoke: u8) -> Pending {
-    Pending { device, request, invoke, assembly: start_assembly(), end: 0, last_end: 0 }
-}
-
-/// A new attempt at `now`: no segments, and `timeout_ns` for the answer to begin. The invoke ID stays
-/// unless the caller changes it.
-priv fn restart_pending(mut pending: Pending, now: u64, timeout_ns: u64) {
-    pending.assembly = start_assembly()
-    pending.end = now.saturating_add(timeout_ns)
-    pending.last_end = pending.end
-}
-
-/// Whether a frame from `address` that names `station` can be an answer to this request.
-priv fn is_awaited_from(pending: Pending, address: std.sys.SocketAddr, station: Option<Station>) -> bool {
-    address == pending.device.address && station == pending.device.station
-}
-
-/// What an attempt that ran out of time came to.
-priv fn silence_of(pending: Pending) -> Attempt {
-    if pending.assembly.count == 0 { .Silent } else { .Stalled }
-}
-
-/// Takes what a device answered (from the right address and station): the segments are put together and
-/// acknowledged, and the answer to this request is the result. `arrived` is when the datagram arrived: the wait for it
-/// may have been long, and the time of the next segment counts from it.
-priv fn accept_answer(mut pending: Pending, options: Options, move answer: Answer, arrived: u64) -> Option<Reply> needs { Wire } fails { std.sys.IoError } {
-    let invoke = pending.invoke
-    let device = pending.device.clone()
-    let whole: Answer = match move answer {
-        .Segment { invoke: answered, sequence, window, more, service, data } if answered == invoke => {
-            let taken = pending.assembly.count
-            let reaction = match try accept_segment(mut pending.assembly, sequence, window, more, service, data.view_of()) {
-                .Ok(reaction) => reaction
-                .Err(error) => {
-                    if error is .TooLarge { Wire.send(device.address, abort_too_large(device.station, invoke).view_of())? }
-                    return .Some(.Failed(error))
-                }
-            }
-            if reaction.acknowledgement is .Some(acknowledgement) {
-                Wire.send(device.address, segment_ack(device.station, invoke, acknowledgement.sequence, acknowledgement.window, acknowledgement.negative).view_of())?
-            }
-            if !reaction.complete {
-                // only a segment that came in order gives the device more time
-                if pending.assembly.count > taken {
-                    if taken == 0 { pending.last_end = arrived.saturating_add(options.segment_timeout_ns.saturating_mul(MAX_ANSWER_SEGMENTS)) }
-                    pending.end = arrived.saturating_add(options.segment_timeout_ns.saturating_mul(SEGMENT_TIMEOUTS_WAITED))
-                    if pending.end > pending.last_end { pending.end = pending.last_end }
-                }
-                return .None
-            }
-            ack_of(invoke, pending.assembly.service, pending.assembly.data.view_of())
-        }
-        other => other
-    }
-    pending.request.reply_to(invoke, move whole)
-}
-
-/// Waits for the answer to the request: `options.timeout_ns` for it to begin, and, when it comes in
-/// segments, four Tseg for each next segment that comes in order, and `MAX_ANSWER_SEGMENTS` Tseg for all of them.
-priv fn Client.await_reply(mut client: Client, mut pending: Pending) -> Attempt needs { Wire } fails { std.sys.IoError } {
-    loop {
-        let now = Wire.now()
-        if now >= pending.end { break }
-        let .Some(datagram) = Wire.receive(pending.end - now)? else { continue }
-        // the time counts from the arrival: the wait for this datagram may have been long
-        let arrived = Wire.now()
-        let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
-        if !is_awaited_from(pending, source_of(datagram, incoming), incoming.station) { continue }
-        if accept_answer(mut pending, client.options, move incoming.answer, arrived)? is .Some(reply) { return .Replied(reply) }
-    }
-    silence_of(pending)
-}
-
-/// What the answer means for this request, or `.None` when it is not the answer to it.
-priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> Option<Reply> {
-    match move answer {
-        .Property { invoke: answered, object, property, index, values } if answered == invoke && request.asks_property(object, property, index) => .Some(Reply.Values(values))
-        .Multiple { invoke: answered, results } if answered == invoke && request is .Many(_) => {
-            let .Many(specs) = request else { return .None }
-            if is_answer_to(specs, results) { return .Some(Reply.Many(results)) }
-            .Some(Reply.Failed(Error.BadMessage { why: "the answer does not say what was asked" }))
-        }
-        .Garbled { invoke: answered, why } if answered == invoke => .Some(Reply.Failed(Error.BadMessage { why }))
-        .Error { invoke: answered, class, code } if answered == invoke => .Some(Reply.Failed(Error.Device { class, code }))
-        .Reject { invoke: answered, reason } if answered == invoke => .Some(Reply.Failed(Error.Rejected { reason }))
-        .Abort { invoke: answered, reason } if answered == invoke => .Some(Reply.Failed(Error.Aborted { reason }))
-        _ => .None
-    }
-}
-
-priv fn Request.asks_property(request: Request, object: ObjectId, property: u32, index: Option<u32>) -> bool {
-    request is .One(question) && question.is_answered_by(object, property, index)
-}
-
-/// True when `results` name the objects and properties of `specs`, in the same order. An object asked
-/// for with `PROPERTY_ALL` and the like is answered with the properties the device chose.
-priv fn is_answer_to(specs: Vec<ReadSpec>, results: Vec<ObjectResult>) -> bool {
-    if specs.len() != results.len() { return false }
-    for i in 0..specs.len() {
-        if specs[i].object != results[i].object { return false }
-        if names_many(specs[i]) { continue }
-        if specs[i].properties.len() != results[i].results.len() { return false }
-        for j in 0..specs[i].properties.len() {
-            if specs[i].properties[j].property != results[i].results[j].property || specs[i].properties[j].index != results[i].results[j].index { return false }
-        }
-    }
-    true
 }
 
 /// Many properties of many objects, as `specs` say, in as few requests as the device allows: one
@@ -332,7 +125,7 @@ priv fn read_pieces(mut client: Client, device: Device, specs: [ReadSpec], mut p
 /// One request, or the single reads and halves that stand in for it; the results go to `pieces`.
 priv fn Client.read_group(mut client: Client, device: Device, specs: Vec<ReadSpec>, mut pieces: Vec<ObjectResult>) needs { Wire } fails { std.sys.IoError, Error } {
     if rejects_multiple(client, device) { return client.read_each(device, specs, Error.Rejected { reason: REJECT_REASON_UNRECOGNIZED_SERVICE }, mut pieces)? }
-    match move client.exchange(device, Request.Many(specs.clone()))? {
+    match move exchange(mut client, device, Request.Many(specs.clone()))? {
         .Many(results) => {
             note_answered_multiple(mut client, device)
             pieces.append_cloned(results)
