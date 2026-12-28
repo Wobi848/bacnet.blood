@@ -87,6 +87,24 @@ pub enum Scenario {
     /// same invoke ID as long as it is in that answer, and sends the rest of it when a request with
     /// another comes, before the new answer.
     SegmentsStall
+    /// The plant takes every write and answers with a SimpleACK.
+    WriteAccepts
+    /// The plant refuses every write with "write-access-denied".
+    WriteRefuses
+    /// The plant rejects every write.
+    WriteRejects
+    /// The plant aborts every write.
+    WriteAborts
+    /// The first datagram of a write is lost, the next write request is accepted.
+    WriteFirstLost
+    /// The answer to a write is the one to the write before it: a SimpleACK with the invoke ID one lower.
+    WriteLate
+    /// Only answers that are not the answer to the write: another invoke ID, another address, another service.
+    WriteStrays
+    /// The same strays, then the right SimpleACK.
+    WriteStraysFirst
+    /// The SimpleACK stops after the invoke ID.
+    WriteBadAck
     /// ... and the first segment of its first answer arrives `SLOW_START_NS` after the request, late
     /// for the next segment but not for the request.
     SegmentsSlowStart
@@ -149,6 +167,7 @@ pub fn play(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8], 
         .WholeListResources => if is_whole_list(frame) { refuse(to, frame, error_ack(invoke_of(frame), 3, 18)) } else { plant_answers(to, frame) }
         .WholeListDropped => if is_whole_list(frame) { [] } else { plant_answers(to, frame) }
         .DiesAfterTwo => if sent >= 2 { [] } else { plant_answers(to, frame) }
+        .WriteAccepts | .WriteRefuses | .WriteRejects | .WriteAborts | .WriteFirstLost | .WriteLate | .WriteStrays | .WriteStraysFirst | .WriteBadAck => written(scenario, sent, to, frame)
         .Segmented | .SegmentLost | .SegmentsWindowLost | .SegmentAckLost | .SegmentsTwice | .SegmentsEndless | .SegmentsEmpty | .SegmentsDrip | .SegmentsThenSilence | .SegmentsStall | .SegmentsSlowStart => segmenting(scenario, to, frame, mut pending)
     }
 }

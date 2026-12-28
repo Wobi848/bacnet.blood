@@ -1,6 +1,6 @@
 # Security
 
-bacnet.blood is a BACnet/IP client library. This version reads from devices and has no function that writes to one.
+bacnet.blood is a BACnet/IP client library. This version reads from devices, and writes to one property of one device only when the caller calls `Client.write` or `Client.release`.
 It is pre-alpha, and it has been tried only against simulators and bacnet-stack, not on real equipment.
 
 ## Reporting a problem
@@ -17,9 +17,11 @@ person. The fix is made before the problem is made public.
 - A frame from the network that makes the program **crash**, **hang**, or use **unbounded memory**.
   The library checks every length it reads from the network; a frame that gets past those checks is a
   security problem, not only a bug.
-- Anything that **changes a device without the caller having asked for exactly that**. This version has no function
-  that writes at all. The one thing it changes elsewhere is its own entry in a BBMD's foreign device table, when you ask it to
-  register there; changing any other entry of a BBMD counts as a security problem.
+- Anything that **changes a device without the caller having asked for exactly that**: a write that goes to another
+  device, object, property, value or priority than the one named, to a broadcast address or to the wildcard device, a
+  write that is sent without a call to `Client.write` or `Client.release`, a value that is changed on its way to the wire,
+  or a refused value that is sent. The one thing the library changes elsewhere is its own entry in a BBMD's foreign
+  device table, when you ask it to register there; changing any other entry of a BBMD counts as a security problem.
 
 Wrong output, for example a value shown wrongly, a property not understood, or a device that gets no answer,
 is a bug: use a [bug report](https://github.com/Wobi848/bacnet.blood/issues/new?template=bug_report.md) or a
@@ -30,6 +32,9 @@ is a bug: use a [bug report](https://github.com/Wobi848/bacnet.blood/issues/new?
 - **BACnet/IP has no authentication.** Anyone on the network can send any frame, also a forged answer.
   The library cannot tell a real device from a program that pretends to be one. Keep the building network
   apart from other networks.
+- **A write is a command to a plant.** The library cannot know what a valve does when it is written to; the caller
+  chooses the priority and the value, and a write that goes unanswered may have been done (`WriteOutcome.Unconfirmed`).
+  Try writing only on simulators or a test bench, never on a plant without the OK of the person responsible for it.
 - **Never try it on a plant you are not responsible for**, not even a search. A search is a broadcast that
   every device on the network has to read.
 - Blood itself is pre-alpha; a problem in the compiler or the standard library is a matter for the

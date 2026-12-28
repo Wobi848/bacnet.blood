@@ -88,8 +88,6 @@ test "a segment that is cut off is a garbled answer to its request, or refused" 
 }
 
 test "what this program did not ask for is not an answer" {
-    // a Simple-ACK
-    assert parse(b"\x81\x0a\x00\x09\x01\x00\x20\x07\x0c")?.answer is .Other
     // a network layer message (Who-Is-Router-To-Network)
     assert parse(b"\x81\x0a\x00\x07\x01\x80\x00")?.answer is .Other
     // a BVLC management message (Read-Broadcast-Distribution-Table)

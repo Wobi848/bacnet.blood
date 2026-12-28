@@ -1,0 +1,76 @@
+# Writing to a device
+
+Part of the [README](../README.md). A wrong write moves a valve: this page says what the library does to keep that in
+the caller's hands. Nothing is written unless you call `Client.write` or `Client.release`.
+
+```rust
+fn hold_the_valve_at_half(mut client: bacnet.Client, device: bacnet.Device, valve: bacnet.ObjectId) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.write(device, valve, bacnet.PROPERTY_PRESENT_VALUE, .None, [bacnet.Value.Real(50.0)], .Some(8))?
+}
+```
+
+`Client.write(device, object, property, index, values, priority)` is WriteProperty (ASHRAE 135, clause 15.9). `index` is
+the element of an array property, `.None` for the property as a whole. `priority` is `.Some(1)` to `.Some(16)`, 1 the
+highest, for an object that has a priority array, and `.None` for one that has not. A write with `.None` to an
+object that does have one is taken by the device as priority 16, the lowest. `Client.release(device, object,
+priority)` writes Null to the present value at that priority, which takes it back: the device uses the next priority
+that holds a value, or the relinquish default. The priority of a release has no default and is not optional.
+
+## What is written
+
+Null, boolean, unsigned, signed, real, double, octet string, character string (always as UTF-8), bit string, enumerated,
+date, time and object identifier: the application types that `Value` reads, in the form the standard gives them, with as
+few octets as a number needs. `Value.Tagged`, `Value.Constructed` and `Value.Unsupported` are refused (`Error.Unwritable`):
+a context tag says nothing of its type, and what this library does not interpret it does not write. A bit string with more than
+7 unused bits, a date with a month, a day or a weekday that does not exist, a time with an hour of 24 or more an empty
+list of values and a real or double that is not a number or is infinite are refused too. An octet of a date or time may be 255, "unspecified", and a month 13 or 14 and a day 32, 33 or 34
+are the standard's "odd", "even" and "last". Nothing is rounded or cut: a `Real` is written as the 32 bits it is.
+
+## What is refused before anything is sent
+
+| What | The error |
+|---|---|
+| a priority below 1 or above 16 | `Error.OutOfRange` |
+| the wildcard device (instance 4194303) as the object | `Error.OutOfRange` |
+| a device at 255.255.255.255, at a multicast or an unspecified address, or with a station of the network 65535 or of no address (a whole network) | `Error.OutOfRange` |
+| a value that cannot be written as it is, or no value | `Error.Unwritable { what }` |
+| a request that does not fit the largest APDU of the device (`Device.max_apdu`, 480 octets if not known) | `Error.TooLarge` |
+
+A write is always one frame to one device (an Original-Unicast-NPDU), never a broadcast and never in segments. The library
+cannot tell the directed broadcast of a subnet (192.168.1.255) from the address of a device, because it does not know the mask:
+the caller names the device.
+
+## What a write comes to
+
+`Client.write` returns a `WriteOutcome`, or fails:
+
+- `WriteOutcome.Accepted`: the device answered with a SimpleACK for this request, from its address.
+- `WriteOutcome.Unconfirmed`: nothing came. **The write is not known to have failed**: the request may have arrived and been
+  done, and only the answer been lost. Read the property back before you write again.
+- `Error.Device { class, code }`, `Error.Rejected { reason }`, `Error.Aborted { reason }`: the device refused. It did not write.
+- `Error.BadMessage { why }`: an answer for this request that cannot be read. It is not taken for an acceptance.
+
+```rust
+fn set_and_check(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId, setpoint: f32) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    match client.write(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None, [bacnet.Value.Real(setpoint)], .Some(8))? {
+        .Accepted => "accepted"
+        .Unconfirmed => "no answer; the property holds ${bacnet.Value.show_list(client.read(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None)?)}"
+    }
+}
+```
+
+## Sending again
+
+The standard's client repeats a request that gets no answer (three times, as `Options.attempts` does for reads), always with the same
+invoke ID. For a write the default here is **one attempt** (`Options.write_attempts`, 1): a device that did the write and lost the
+answer would do it again, and the second write could undo what another writer set in between. The cost of one attempt is an
+`Unconfirmed` more often, which the read-back above settles. A caller who knows that nothing else writes there can set
+`client.options.write_attempts = 3`. The attempts of a write keep the same invoke ID, and a late answer to an earlier write is never
+taken for the answer to the next one, because every request has an invoke ID of its own.
+
+## Tests
+
+The tests write only to simulators. In memory the plant accepts, refuses, rejects, aborts, loses, answers late, answers with the wrong
+invoke ID, address or service, and cuts the answer off; `tests/writes.sh` writes to the plant of bacnetio and the server of bacnet-stack
+in a network namespace, reads the result with `bacnetio` and takes it back ([testing](testing.md)). Never try a write on a real device without the OK of the
+person responsible for it.

@@ -1,6 +1,6 @@
 /// The messages this library sends and understands: BACnet/IP (annex J), the network header
-/// (clause 6) and the services Who-Is, I-Am, ReadProperty and ReadPropertyMultiple, as bytes. It knows
-/// no network. There is no service that writes.
+/// (clause 6) and the services Who-Is, I-Am, ReadProperty, ReadPropertyMultiple and WriteProperty, as bytes. It
+/// knows no network.
 namespace bacnet
 
 priv const BACNET_IP: u8 = 0x81
@@ -9,6 +9,7 @@ priv const BROADCAST: u8 = 0x0b
 priv const FORWARDED: u8 = 0x04
 priv const READ_PROPERTY: u8 = 12
 priv const READ_PROPERTY_MULTIPLE: u8 = 14
+priv const WRITE_PROPERTY: u8 = 15
 /// A request is a confirmed request (0x00) that accepts a segmented answer (0x02).
 priv const SEGMENTED_ANSWER_ACCEPTED: u8 = 0x02
 /// Up to 64 segments (6 in bits 6 to 4, `MAX_ANSWER_SEGMENTS`) in the first octet after the flags;
@@ -60,6 +61,8 @@ pub enum Answer {
     Garbled { invoke: u8, why: str }
     /// An Error PDU: the device understood the request and says why it cannot do it.
     Error { invoke: u8, class: u64, code: u64 }
+    /// A SimpleACK: the device did what the confirmed request `invoke` of `service` asked (the answer to a write).
+    SimpleAck { invoke: u8, service: u8 }
     /// A Reject PDU, with the reason number of clause 18.
     Reject { invoke: u8, reason: u64 }
     /// An Abort PDU, with the reason number of clause 18.
@@ -265,6 +268,7 @@ priv fn take_confirmed_answer(frame: [u8], mut at: u64, first: u64, invoke: u8) 
             let service = take_number(frame, mut at, 1)?.to_u8()
             take_ack(invoke, service, frame[at..frame.len()])?
         }
+        2 => .SimpleAck { invoke, service: take_number(frame, mut at, 1)?.to_u8() }
         5 => {
             let _ = take(frame, mut at, 1)?
             let class = take_enumerated(frame, mut at)?

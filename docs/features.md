@@ -20,6 +20,10 @@ Part of the [README](../README.md); the short list of limits is there, the full 
 - Read every application type: null, boolean, unsigned, signed, real, double, character strings
   (UTF-8, ISO 8859-1, UCS-2, UCS-4), enumerated, object identifiers, octet strings, bit strings, dates
   and times, and values with context tags as a tree (a priority array, a structure), up to 16 levels deep.
+- Write one property of one object (WriteProperty, with a priority of 1 to 16 if you want one) and release a priority
+  (a write of Null), to one device only: [writing](writing.md). Null, boolean, unsigned, signed, real, double, octet
+  and bit strings, UTF-8 text, enumerated, date, time and object identifiers are written; what cannot be written as it
+  is, is refused before anything is sent. A write that gets no answer is an outcome of its own, not a failure.
 - Retries with a timeout and a count you choose; one invoke ID counter per `Client`, so late or stray
   answers are not taken for the answer to the next request.
 - Encode and decode messages with no socket at all (`who_is`, `read_property`, `parse`), and run the
@@ -30,7 +34,8 @@ Part of the [README](../README.md); the short list of limits is there, the full 
 
 Shown as such (never guessed), or ignored:
 
-- **Anything that writes, yet.** Writing comes next; there is no WriteProperty so far and no message that changes a device.
+- **Any change but one property of one device.** `Client.write` (WriteProperty) and `Client.release` are the only messages that
+  change a device; no WritePropertyMultiple, no write of a structure with context tags, nothing to a broadcast.
 - **Sending segments.** Requests are never segmented; an answer in segments is put together.
 - **Character sets** other than UTF-8, ISO 8859-1, UCS-2 and UCS-4 (IBM/Microsoft DBCS, JIS X 0208)
   are `Value.Unsupported`, and so is an application tag number this library does not know.

@@ -111,6 +111,6 @@ Open the issues of [first-issues.md](first-issues.md) that you want, with the la
 
 - [ ] Add the project to the awesome-blood list (the list of Blood projects; find its repository from the Blood
   project's page and follow its rules for a pull request). One line: name, link, what it is, "pre-alpha".
-- [ ] Say where it stands, in plain words: pre-alpha, only reads so far, tried against simulators and bacnet-stack,
+- [ ] Say where it stands, in plain words: pre-alpha, writes only when called, tried against simulators and bacnet-stack,
   **not** on real equipment; and ask for device reports.
 - [ ] Do not announce it as ready for plants.

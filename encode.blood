@@ -1,0 +1,161 @@
+/// Application values as the standard writes them (ASHRAE 135, clause 20.2), for the services that write.
+/// What cannot be written faithfully is refused (`Unwritable`), never changed.
+namespace bacnet
+
+/// Why a value cannot be written as it is, as `Error.Unwritable` says it.
+@derive(Copy, Eq)
+pub enum Unwritable {
+    /// No value at all was given.
+    NoValue
+    /// A value with a context tag, which says nothing about its type: only the property does.
+    ContextTagged
+    /// Values between an opening and a closing tag.
+    Constructed
+    /// A value that this library does not interpret (`Value.Unsupported`).
+    Unsupported
+    /// A bit string with more than 7 unused bits, or with unused bits and no octets.
+    BitString
+    /// A date with a month, a day or a weekday that is no number of clause 20.2.12 and not unspecified.
+    Date
+    /// A time with an hour, a minute, a second or a hundredth that is out of range and not unspecified.
+    Time
+    /// A real or a double that is not a number, or infinite.
+    NotFinite
+}
+
+/// The longest tag of an application type without an octet of its own for the length.
+priv const MAX_SHORT_LENGTH: u64 = 4
+/// The length octet that says that two octets of length follow.
+priv const LENGTH_IN_TWO_OCTETS: u8 = 254
+/// The length octet that says that four octets of length follow.
+priv const LENGTH_IN_FOUR_OCTETS: u8 = 255
+/// The character set octet of UTF-8 in a character string.
+priv const CHARACTER_SET_UTF8: u8 = 0
+priv const LAST_MONTH: u8 = 14
+priv const LAST_DAY: u8 = 34
+priv const LAST_WEEKDAY: u8 = 7
+
+/// The tag of an application type with `length` octets of content (a Boolean: its value).
+priv fn push_tag(mut out: std.bytes.Bytes, number: u8, length: u64) {
+    if length <= MAX_SHORT_LENGTH {
+        out.push_byte(number << 4 | length.to_u8())
+        return
+    }
+    out.push_byte(number << 4 | 5)
+    if length < LENGTH_IN_TWO_OCTETS.to_u64() {
+        out.push_byte(length.to_u8())
+    } else if length <= std.u16.MAX.to_u64() {
+        out.push_byte(LENGTH_IN_TWO_OCTETS)
+        out.push_u16_be(length.to_u16())
+    } else {
+        out.push_byte(LENGTH_IN_FOUR_OCTETS)
+        out.push_u32_be(length.to_u32())
+    }
+}
+
+/// How many octets an unsigned number takes: as few as it fits in, at least one.
+priv fn unsigned_length(number: u64) -> u64 {
+    let length: u64 = 1
+    while length < 8 && number >> (8 * length) != 0 { length += 1 }
+    length
+}
+
+/// How many octets a signed number takes in two's complement: as few as it fits in, at least one.
+priv fn signed_length(number: i64) -> u64 {
+    let length: u64 = 1
+    while length < 8 {
+        let bound: i64 = 1 << (8 * length - 1).to_i64()
+        if number >= -bound && number < bound { return length }
+        length += 1
+    }
+    8
+}
+
+/// The `length` low octets of `number`, high octet first.
+priv fn push_octets(mut out: std.bytes.Bytes, number: u64, length: u64) {
+    for i in 0..length {
+        out.push_byte((number >> (8 * (length - 1 - i)) & 0xff).to_u8())
+    }
+}
+
+/// An unsigned number under the application tag `number` (Unsigned and Enumerated).
+priv fn push_unsigned_like(mut out: std.bytes.Bytes, number: u8, content: u64) {
+    let length = unsigned_length(content)
+    push_tag(mut out, number, length)
+    push_octets(mut out, content, length)
+}
+
+/// An unspecified octet (255) or a number up to `last` and at least `first`.
+priv fn is_specified_or_in(octet: u8, first: u8, last: u8) -> bool {
+    octet == UNSPECIFIED || (octet >= first && octet <= last)
+}
+
+priv fn is_valid_date(month: u8, day: u8, weekday: u8) -> bool {
+    is_specified_or_in(month, 1, LAST_MONTH) && is_specified_or_in(day, 1, LAST_DAY) && is_specified_or_in(weekday, 1, LAST_WEEKDAY)
+}
+
+priv fn is_valid_time(hour: u8, minute: u8, second: u8, hundredth: u8) -> bool {
+    is_specified_or_in(hour, 0, 23) && is_specified_or_in(minute, 0, 59) && is_specified_or_in(second, 0, 59) && is_specified_or_in(hundredth, 0, 99)
+}
+
+priv fn push_four(mut out: std.bytes.Bytes, number: u8, octets: [u8; 4]) {
+    push_tag(mut out, number, 4)
+    out.push_bytes(octets)
+}
+
+/// The value as the standard writes an application value. A value that has no such form, or is not one
+/// of its allowed values, fails as `Error.Unwritable` and `out` keeps what came before it.
+priv fn push_value(mut out: std.bytes.Bytes, value: Value) fails { Error } {
+    match value {
+        .Null => push_tag(mut out, 0, 0)
+        .Boolean(on) => push_tag(mut out, 1, if on { 1 } else { 0 })
+        .Unsigned(number) => push_unsigned_like(mut out, 2, number)
+        .Signed(number) => {
+            let length = signed_length(number)
+            push_tag(mut out, 3, length)
+            // the bits of the two's complement are those of the number as it stands
+            push_octets(mut out, number.cast_unsigned(), length)
+        }
+        .Real(number) => {
+            if !number.is_finite() { fail Error.Unwritable { what: Unwritable.NotFinite } }
+            push_tag(mut out, 4, 4)
+            out.push_u32_be(std.f32.to_bits(number))
+        }
+        .Double(number) => {
+            if !number.is_finite() { fail Error.Unwritable { what: Unwritable.NotFinite } }
+            push_tag(mut out, 5, 8)
+            out.push_u64_be(std.f64.to_bits(number))
+        }
+        .OctetString(octets) => {
+            push_tag(mut out, 6, octets.len())
+            out.push_bytes(octets.view_of())
+        }
+        .Text(text) => {
+            push_tag(mut out, 7, text.len() + 1)
+            out.push_byte(CHARACTER_SET_UTF8)
+            out.push_str(text)
+        }
+        .BitString { unused, octets } => {
+            if unused > 7 || (octets.is_empty() && unused != 0) { fail Error.Unwritable { what: Unwritable.BitString } }
+            push_tag(mut out, 8, octets.len() + 1)
+            out.push_byte(unused)
+            out.push_bytes(octets.view_of())
+        }
+        .Enumerated(number) => push_unsigned_like(mut out, 9, number)
+        .Date { year, month, day, weekday } => {
+            if !is_valid_date(month, day, weekday) { fail Error.Unwritable { what: Unwritable.Date } }
+            push_four(mut out, 10, [year, month, day, weekday])
+        }
+        .Time { hour, minute, second, hundredth } => {
+            if !is_valid_time(hour, minute, second, hundredth) { fail Error.Unwritable { what: Unwritable.Time } }
+            push_four(mut out, 11, [hour, minute, second, hundredth])
+        }
+        .Object(id) => {
+            push_tag(mut out, 12, 4)
+            out.push_u32_be(id.bits())
+        }
+        .Tagged { .. } => fail Error.Unwritable { what: Unwritable.ContextTagged }
+        .Constructed { .. } => fail Error.Unwritable { what: Unwritable.Constructed }
+        .Unsupported(_) => fail Error.Unwritable { what: Unwritable.Unsupported }
+    }
+}

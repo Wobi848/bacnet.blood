@@ -5,7 +5,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000
 /// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
 const MAX_WAIT_SECONDS: u64 = 3600
 
-/// Finds BACnet/IP devices and reads their objects. It never writes.
+/// Finds BACnet/IP devices and reads their objects. It writes only what `write` and `release` are told to, and only with `--yes`.
 @derive(cli.Command)
 pub enum Command {
     /// List the devices that answer a bacnet.search
@@ -88,6 +88,40 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
+    /// Write a value to a property of an object (read first: the value takes the type of what is there); writes only with --yes
+    Write {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The object: TYPE,INSTANCE with the type as a name (analog-value,5) or a number (2,5)")
+        object: str
+        @cli.Command(positional: true, help: "The value: a number for a real, a double, an unsigned, a signed or an enumerated property, true or false for a boolean, any text for a text")
+        value: str
+        @cli.Command(help: "Priority 1 (highest) to 16, for an object with a priority array; leave it out for one without (an object with one takes that as priority 16)")
+        priority: Option<u8>
+        @cli.Command(help: "The property: a number, or present-value", default: "present-value")
+        property: str
+        @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Take back a value written to the present value at a priority (writes Null there); writes only with --yes
+    Release {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The object: TYPE,INSTANCE with the type as a name (analog-value,5) or a number (2,5)")
+        object: str
+        @cli.Command(help: "The priority to release, 1 to 16: always named, never guessed")
+        priority: Option<u8>
+        @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
     /// List the objects of the device at an address, with name and present value
     Read {
         @cli.Command(positional: true, help: "IP address of the device")
@@ -122,6 +156,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                 find_object(search_setup(target, unicast, bind, broadcast, port)?, wait, query_of(from, to, network, hops)?, sought_of(object, name))?
             }
             .Bbmd { address, bind, port } => return show_bbmd_tables(address, bind, port)?
+            .Write { address, object, value, priority, property, yes, bind, port } => return write_property(address, object, value, .Some(property), priority, yes, bind, port)?
+            .Release { address, object, priority, yes, bind, port } => return release_property(address, object, priority, yes, bind, port)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
         }
         0
@@ -138,6 +174,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         bacnet.Error.BbmdRefused { code } => complain(bacnet.Error.BbmdRefused { code }.show())
         bacnet.Error.Expired => complain(bacnet.Error.Expired.show())
         bacnet.Error.Unreachable => complain(bacnet.Error.Unreachable.show())
+        bacnet.Error.Unwritable { what } => complain(bacnet.Error.Unwritable { what }.show())
         bacnet.Error.BadMessage { why } => complain("the device's answer cannot be used: ${why.clone()}")
         usage => cli.report(usage)
     }
@@ -322,55 +359,6 @@ priv fn show_bbmd_tables(address: str, bind: str, port: u16) -> u8 needs { std.s
 priv fn report_table_problem(table: str, error: bacnet.Error) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("bacnet_reader: the $table cannot be read: ${error.show()}")
     1
-}
-
-priv fn list_objects(address: str, bind: str, port: u16, batch: Option<u64>, one_by_one: bool, max_apdu: Option<u64>) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        if max_apdu is .Some(octets) { client.options.max_apdu = octets }
-        let device = client.identify(target)?
-        let count = if one_by_one { list_one_by_one(mut client, device)? } else { list_in_few_requests(mut client, device, batch ?? bacnet.OBJECTS_PER_REQUEST)? }
-        std.sys.Stdio.eprintln("$count object(s) in device ${device.id.instance()}")
-    }
-}
-
-/// The object list in one read or, when the device cannot give that, many indexes at a time, with its
-/// progress on stderr; then the objects' names and values many at a time.
-priv fn list_in_few_requests(mut client: bacnet.Client, device: bacnet.Device, batch: u64) -> u64 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
-    let list = bacnet.ListCursor.new()
-    while !list.is_finished() {
-        client.read_next_objects(device, mut list)?
-        if !list.is_finished() { report_list_progress(list) }
-    }
-    report_problems(list.problems)
-    // line by line as the batches come, so a device that stops answering has shown what it gave
-    let cursor = bacnet.EntryCursor.new(list.objects.clone())
-    while !cursor.is_finished() {
-        for entry in client.read_next_entries(device, mut cursor, batch)? { write_entry(entry)? }
-    }
-    list.objects.len()
-}
-
-priv fn report_list_progress(list: bacnet.ListCursor) needs { std.sys.Stdio } {
-    // before the length is known there is nothing to say
-    let .Some(total) = list.total else { return }
-    std.sys.Stdio.eprintln("bacnet_reader: ${list.objects.len() + list.problems.len()} of $total object list entries read")
-}
-
-/// One request for the length, one for each index, two for each object.
-priv fn list_one_by_one(mut client: bacnet.Client, device: bacnet.Device) -> u64 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
-    let count = client.count_objects(device)?
-    for index in 1..=count { write_entry(client.read_entry(device, index.to_u32())?)? }
-    count
-}
-
-priv fn write_entry(entry: bacnet.Entry) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    report_problems(entry.problems)
-    if entry.object is .Some(object) {
-        write_row([object.show(), (entry.name ?? "").clone(), bacnet.Value.show_list(entry.present_value)])?
-    }
 }
 
 priv fn report_problems(problems: Vec<bacnet.Problem>) needs { std.sys.Stdio } {

@@ -22,6 +22,8 @@ priv fn Question.is_answered_by(question: Question, object: ObjectId, property: 
 priv enum Reply {
     Values(Vec<Value>)
     Many(Vec<ObjectResult>)
+    /// The device did what a write asked.
+    Written
     Failed(Error)
 }
 
@@ -29,6 +31,8 @@ priv enum Reply {
 priv enum Request {
     One(Question)
     Many(Vec<ReadSpec>)
+    /// A WriteProperty, as the parameters that `write_property_parameters` made of it.
+    Write(Vec<u8>)
 }
 
 /// What `reply` says about one property: its values, or why there are none.
@@ -37,6 +41,7 @@ priv fn outcome_of(move reply: Reply) -> Outcome {
         .Values(values) => .Values(values)
         .Failed(error) => .Failed(error)
         .Many(_) => .Failed(unasked_answer())
+        .Written => .Failed(unasked_answer())
     }
 }
 
@@ -85,7 +90,7 @@ priv fn is_address_errno(code: i32) -> bool {
 priv fn exchange(mut client: Client, device: Device, request: Request) -> Reply needs { Wire } fails { std.sys.IoError } {
     if has_unsendable_station(device) { return .Failed(Error.TooLarge) }
     let pending = begin_pending(device.clone(), request.clone(), take_invoke(mut client))
-    for _ in 0..attempts_of(client) {
+    for _ in 0..attempts_for(client, request) {
         restart_pending(mut pending, Wire.now(), client.options.timeout_ns)
         if send_to_device(device, request_frame_of(client, pending).view_of())? is .Some(refused) { return .Failed(refused) }
         match move client.await_reply(mut pending)? {
@@ -115,6 +120,11 @@ priv fn attempts_of(client: Client) -> u64 {
     at_least_one(client.options.attempts)
 }
 
+/// `attempts_of`, except that a write has a number of its own (`Options.write_attempts`).
+priv fn attempts_for(client: Client, request: Request) -> u64 {
+    if request is .Write(_) { at_least_one(client.options.write_attempts) } else { attempts_of(client) }
+}
+
 priv fn take_invoke(mut client: Client) -> u8 {
     let invoke = client.next_invoke
     client.next_invoke = invoke.wrapping_add(1)
@@ -125,6 +135,7 @@ priv fn request_frame_of(client: Client, pending: Pending) -> std.bytes.Bytes {
     match pending.request {
         .One(question) => read_property_for(pending.device.station, pending.invoke, question.object, question.property, question.index, client.options.max_apdu)
         .Many(specs) => multiple_request_for(pending.device.station, pending.invoke, specs.view_of(), client.options.max_apdu)
+        .Write(parameters) => confirmed_request(pending.device.station, pending.invoke, WRITE_PROPERTY, parameters.view_of(), client.options.max_apdu)
     }
 }
 
@@ -222,6 +233,7 @@ priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> O
             if is_answer_to(specs, results) { return .Some(Reply.Many(results)) }
             .Some(Reply.Failed(unasked_answer()))
         }
+        .SimpleAck { invoke: answered, service } if answered == invoke && service == WRITE_PROPERTY && request is .Write(_) => .Some(Reply.Written)
         .Garbled { invoke: answered, why } if answered == invoke => .Some(Reply.Failed(Error.BadMessage { why }))
         .Error { invoke: answered, class, code } if answered == invoke => .Some(Reply.Failed(Error.Device { class, code }))
         .Reject { invoke: answered, reason } if answered == invoke => .Some(Reply.Failed(Error.Rejected { reason }))

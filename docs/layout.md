@@ -10,7 +10,9 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `object_id.blood` | `ObjectId` and its text |
 | | `value.blood` | `Value` and its text |
 | | `error.blood` | `Error` |
+| | `encode.blood` | application values as the standard writes them, and `Unwritable` |
 | messages (no `Wire`, no `Client`) | `message.blood` | frames, network header, Who-Is, I-Am, ReadProperty, SegmentACK and the answers (`parse`) |
+| | `write_request.blood` | WriteProperty: its parameters, and what makes a write refused before it is sent |
 | | `network_message.blood` | the messages of the network layer: the question for routers and the answers |
 | | `multiple.blood` | ReadPropertyMultiple: the request, its answer, how a request is split |
 | | `query.blood` | `Query`, `InstanceRange`, `RemoteNetwork`: what a search asks |
@@ -28,6 +30,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `foreign.blood` | `Registration`, `search_through`, the BBMD tables |
 | | `router.blood` | `search_routers` |
 | | `who_has.blood` | Who-Has and I-Have: `find_object` |
+| | `write_property.blood` | `Client.write`, `Client.release`, `WriteOutcome` |
 
 `examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/`, the tests of the client's faults in `client/`.

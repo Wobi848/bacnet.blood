@@ -8,8 +8,8 @@ body:
         The library is pre-alpha and has been tried only against simulators and bacnet-stack, not on
         real equipment. A report of what a device answers is a real help, good or bad.
 
-        Only try it on a test setup or on equipment you are responsible for. The library reads
-        only so far; this version has no function that writes to a device.
+        Only try it on a test setup or on equipment you are responsible for. The library can write;
+        do that only where a wrong value can do no harm.
 
         **Before you paste anything:** remove real IP addresses, device and object names, and
         site details. Use `192.168.10.x` and names like `AHU-01`.

@@ -1,0 +1,59 @@
+namespace bacnet_reader
+
+fn shown_like(current: bacnet.Value, text: str) -> str {
+    if value_like(current, text) is .Some(value) { value.show() } else { "no" }
+}
+
+test "a value takes the type of what the property holds now" {
+    assert value_like(bacnet.Value.Real(1.0), "80") is .Some(.Real(x)) && x == 80.0
+    assert value_like(bacnet.Value.Double(1.0), "-2.5") is .Some(.Double(x)) && x == -2.5
+    assert value_like(bacnet.Value.Unsigned(1), "7") is .Some(.Unsigned(7))
+    assert value_like(bacnet.Value.Enumerated(1), "0") is .Some(.Enumerated(0))
+    assert value_like(bacnet.Value.Signed(1), "-7") is .Some(.Signed(-7))
+    assert value_like(bacnet.Value.Boolean(false), "true") is .Some(.Boolean(true))
+    assert value_like(bacnet.Value.Text("old"), "new text") is .Some(.Text(text)) && text == "new text"
+}
+
+test "a value that does not fit the type is refused, not changed" {
+    assert shown_like(bacnet.Value.Real(1.0), "abc") == "no"
+    assert shown_like(bacnet.Value.Real(1.0), "nan") == "no"
+    assert shown_like(bacnet.Value.Real(1.0), "inf") == "no"
+    assert shown_like(bacnet.Value.Real(1.0), "") == "no"
+    assert shown_like(bacnet.Value.Unsigned(1), "-1") == "no"
+    assert shown_like(bacnet.Value.Unsigned(1), "1.5") == "no"
+    assert shown_like(bacnet.Value.Enumerated(1), "on") == "no"
+    assert shown_like(bacnet.Value.Boolean(false), "1") == "no"
+    assert shown_like(bacnet.Value.Signed(1), "99999999999999999999") == "no"
+}
+
+test "a property that holds a type this command does not write is refused" {
+    assert shown_like(bacnet.Value.Null, "1") == "no"
+    assert shown_like(bacnet.Value.OctetString([1]), "1") == "no"
+    assert shown_like(bacnet.Value.Date { year: 1, month: 1, day: 1, weekday: 1 }, "1") == "no"
+    assert shown_like(bacnet.Value.Unsupported("x"), "1") == "no"
+}
+
+test "the property is a number or the present value" {
+    assert property_of(.None) == .Some(bacnet.PROPERTY_PRESENT_VALUE)
+    assert property_of(.Some("present-value")) == .Some(bacnet.PROPERTY_PRESENT_VALUE)
+    assert property_of(.Some("104")) == .Some(104)
+    assert property_of(.Some("relinquish")).is_none()
+    assert property_of(.Some("4294967296")).is_none()
+}
+
+fn plan_refusal(object: str, priority: Option<u8>) -> str {
+    try {
+        let plan = plan_of(object, .None, priority, .Some("1"))?
+        "plan ${plan.object.show()}"
+    } catch {
+        Refusal { reason } => reason
+    }
+}
+
+test "a plan names an object, never the wildcard device, and a priority of 1 to 16" {
+    assert plan_refusal("analog-value,5", .Some(8)) == "plan analog-value 5"
+    assert plan_refusal("av,5", .None).starts_with("the object is")
+    assert plan_refusal("device,4194303", .None).starts_with("the wildcard device")
+    assert plan_refusal("analog-value,5", .Some(0)) == "--priority is 1 to 16"
+    assert plan_refusal("analog-value,5", .Some(17)) == "--priority is 1 to 16"
+}

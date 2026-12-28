@@ -35,8 +35,8 @@ frames (ReadPropertyMultiple, the BBMD functions, the network layer) is private 
 tests/simulators.sh
 ```
 
-builds the example `bacnet_reader`, then runs two parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh` and `tests/subnets.sh`. It takes
+builds the example `bacnet_reader`, then runs three parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh` and `tests/writes.sh`. It takes
 about 45 seconds. It first lists everything this machine lacks, then stops.
 
 What it needs:
@@ -62,7 +62,7 @@ no other machine:
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`).
 
 ## What the parts check
 
@@ -74,6 +74,14 @@ must list the same objects, and its requests are counted. It also checks a real 
 script needs), that a second program on the same port fails in plain words, that a device on another
 network is not listed, and that `read` works while another program holds the broadcast address. How the
 values are compared is written at the top of that script. It stops before anything runs when a simulator is missing.
+
+`tests/writes.sh` writes, and only to the two simulated devices in its own namespace: the plant of bacnetio and the server of
+bacnet-stack 1.8.0. On the analog output 1 of each (it has a priority array in both) it checks that `write` without `--yes`
+writes nothing, that a write at priority 8 is accepted and that `bacnetio read` (the independent reader) shows it, that a write at
+priority 12 stays hidden behind it, and that releasing 8 and then 12 brings the old value back; on the plant's analog value 1 the
+same. A write to the present value of an analog input must come back with the device's own error (write-access-denied), and a
+value that does not fit, a priority of 17, a release without a priority and the wildcard device must write nothing. The
+analog value of bacnet-stack has no priority array, so it is not used for the release.
 
 `tests/subnets.sh` builds three subnets joined by a router (`ip_forward`, which does not forward broadcasts) and runs
 two servers of bacnet-stack 1.8.0, the first of which is a BBMD as well (it was built with BBMD support; no

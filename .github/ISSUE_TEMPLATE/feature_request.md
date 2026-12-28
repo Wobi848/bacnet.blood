@@ -4,8 +4,7 @@ about: Something the library should be able to do
 labels: enhancement
 ---
 
-<!-- The library only reads so far; writing is planned.
-     Remove real addresses and site details from anything you paste. -->
+<!-- Remove real addresses and site details from anything you paste. -->
 
 ## What you want to do
 
