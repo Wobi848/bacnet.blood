@@ -92,33 +92,3 @@ pub fn Client.read(mut client: Client, device: Device, object: ObjectId, propert
 pub fn Client.read_name(mut client: Client, device: Device, object: ObjectId) -> str needs { Wire } fails { std.sys.IoError, Error } {
     Value.show_list(client.read(device, object, PROPERTY_OBJECT_NAME, .None)?)
 }
-
-/// A device of a search with its name.
-pub struct Named {
-    pub device: Device
-    /// `.None` when the device would not give it; `problems` says why.
-    pub name: Option<str>
-    /// What went wrong with this device, to be shown without ending the search.
-    pub problems: Vec<Problem>
-}
-
-/// The names of `devices`, in their order, asked many devices at the same time (see `Client.read_at_once`). A
-/// device that answers a search but not a read is listed without a name and with a problem; only a broken
-/// socket fails.
-pub fn Client.name_devices(mut client: Client, devices: Vec<Device>) -> Vec<Named> needs { Wire } fails { std.sys.IoError } {
-    let readings = [DeviceRead { device: device.clone(), object: device.id, property: PROPERTY_OBJECT_NAME, index: .None } for device in devices]
-    let outcomes = client.read_at_once(readings)?
-    let named: Vec<Named> = []
-    for index in 0..devices.len() {
-        let problems: Vec<Problem> = []
-        let name: Option<str> = match outcomes[index].clone() {
-            .Values(values) => .Some(Value.show_list(values))
-            .Failed(error) => {
-                problems.push(Problem { object: devices[index].id, property: PROPERTY_OBJECT_NAME, index: .None, error })
-                .None
-            }
-        }
-        named.push(Named { device: devices[index].clone(), name, problems })
-    }
-    named
-}
