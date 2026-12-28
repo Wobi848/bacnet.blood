@@ -16,7 +16,10 @@ is silent when asked for its name took three attempts of a second each, twenty t
 - **Each answer goes to the request it belongs to**, matched by the address, the station and the invoke ID (and, as
   before, by what was asked); a stray, late or foreign datagram is dropped. Segmented answers are put together as before.
 - A device that refuses, is silent or cannot be sent to fails only its own reading (`Outcome.Failed`, `Problem`,
-  `DeviceEntries.interrupted`); only a broken socket fails the call.
+  `DeviceEntries.interrupted`). Cannot be sent to is a station address of more than 255 octets (`Error.TooLarge`) or an
+  address that the socket refuses (no route, port 0; `Error.Unreachable`); `std.sys.IoError` does not name the address, so
+  they are told by the kind of the error (invalid, denied, not permitted, network or host unreachable, address not
+  available). Any other error of the socket still fails the call.
 
 ```blood
 fn name_many_devices(mut client: bacnet.Client, devices: Vec<bacnet.Device>) -> Vec<bacnet.Named> needs { bacnet.Wire } fails { std.sys.IoError } {

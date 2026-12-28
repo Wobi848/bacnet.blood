@@ -88,6 +88,11 @@ priv fn Client.start_more(mut client: Client, asks: Vec<Ask>, mut started: Vec<b
         let pending = begin_pending(asks[index].device.clone(), asks[index].request.clone(), take_invoke(mut client))
         let slot = Slot { index, pending, attempts_left: asks[index].attempts ?? attempts_of(client), result: .None }
         client.send_attempt(mut slot)?
+        if slot.result is .Some(refused) {
+            replies[index] = .Some(refused.clone())
+            finished += 1
+            continue
+        }
         slots.push(slot)
     }
 }
@@ -103,7 +108,9 @@ priv fn has_open_request(slots: Vec<Slot>, device: Device) -> bool {
 /// Sends the request of the slot, as a new attempt.
 priv fn Client.send_attempt(mut client: Client, mut slot: Slot) needs { Wire } fails { std.sys.IoError } {
     restart_pending(mut slot.pending, Wire.now(), client.options.timeout_ns)
-    Wire.send(slot.pending.device.address, request_frame_of(client, slot.pending).view_of())?
+    if send_to_device(slot.pending.device.clone(), request_frame_of(client, slot.pending).view_of())? is .Some(refused) {
+        slot.result = .Some(Reply.Failed(refused))
+    }
 }
 
 /// Waits for the next datagram or the next end of an attempt, whichever comes first, and does what it
@@ -193,7 +200,8 @@ pub fn DeviceEntries.is_finished(job: DeviceEntries) -> bool {
 /// then on, as `read_entries` does it; when it is silent again (or has answered the service before) it is
 /// interrupted (`Error.NoAnswer`) and the others go on. One that answers with a refusal, that is known to take no
 /// ReadPropertyMultiple or whose request does not fit its APDU is read as `read_entry_batch` does it, after the
-/// others have been asked. It fails only when the socket breaks.
+/// others have been asked. A device that the socket refuses to send to is interrupted with `Error.Unreachable`. It fails only
+/// when the socket itself breaks.
 pub fn Client.read_next_entries_at_once(mut client: Client, mut jobs: Vec<DeviceEntries>, per_request: u64) needs { Wire } fails { std.sys.IoError, Error } {
     let step = at_least_one(per_request)
     let asks: Vec<Ask> = []
@@ -221,6 +229,7 @@ pub fn Client.read_next_entries_at_once(mut client: Client, mut jobs: Vec<Device
                 jobs[index].cursor.done += asked[position].1
             }
             .Failed(Error.NoAnswer) => silent.push(position)
+            .Failed(Error.Unreachable) => jobs[index].interrupted = .Some(Error.Unreachable)
             _ => alone.push(asked[position].0)
         }
     }

@@ -44,7 +44,7 @@ priv fn list_step(mut client: Client, mut cursor: ListCursor) -> str needs { Wir
         "ok"
     } catch {
         Error.NoAnswer => "no answer"
-        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => "refused"
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => "refused"
         std.sys.IoError { .. } => "network"
     }
 }
@@ -224,7 +224,7 @@ test "list_objects gives what the steps give" {
     let seen: (u64, u64, Option<u32>) = provide { Wire.LongList(device), Wire.Recorded(log) } {
         let client = Client.new()
         let list = try { client.list_objects(plant_device_of_tests())? } catch {
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => ObjectList { objects: [], problems: [] }
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => ObjectList { objects: [], problems: [] }
             std.sys.IoError { .. } => ObjectList { objects: [], problems: [] }
         }
         (list.objects.len(), list.problems.len(), if list.problems.len() == 1 { list.problems[0].index } else { .None })

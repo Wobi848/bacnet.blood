@@ -57,6 +57,10 @@ pub enum Error {
     /// The time to live of a foreign device registration has run out, so the BBMD no longer forwards
     /// broadcasts to this host (see `Client.register_foreign_device`). Nothing is sent; register again.
     Expired
+    /// The socket refuses to send to the device's address (no route to it, or an address or port that cannot be
+    /// used, as port 0 of a forged Forwarded-NPDU). Only the reading of that device fails; an error of the socket
+    /// itself is still an `std.sys.IoError`.
+    Unreachable
 }
 
 /// The error as a sentence for a person, for example "no answer" or
@@ -73,6 +77,7 @@ pub fn Error.show(error: Error) -> str {
         .OutOfRange => "a value is out of range"
         .BbmdRefused { code } => "the BBMD refused: ${bvlc_result_text(code)}"
         .Expired => "the registration as a foreign device has run out"
+        .Unreachable => "nothing can be sent to the address of the device"
     }
 }
 

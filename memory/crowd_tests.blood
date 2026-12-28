@@ -22,6 +22,12 @@ pub enum Mood {
     RejectsMultiple
     /// Every read is refused with "unknown object".
     Refuses
+    /// Sending to it fails with "network is unreachable": no route to this one address.
+    NoRoute
+    /// Sending to it fails as it does for port 0: the address cannot be used.
+    BadPort
+    /// Sending to it fails with "bad file descriptor": the socket itself is broken.
+    SocketBroken
     /// Like `Prompt`, but each answer is preceded by garbage, an answer of the right invoke ID from an address
     /// that is not the member's, one of another invoke ID, and one of the right invoke ID from a station that is not its own.
     Noisy
@@ -201,6 +207,12 @@ pub layer Wire.Crowd(members: Vec<Member>, state: std.sync.Shared<std.sync.Mutex
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
         if frame.len() < 10 || !(is_read_property(frame) || is_read_multiple(frame)) { return }
         let .Some(addressed) = member_for(members.clone(), to, frame) else { return }
+        match addressed.mood {
+            .NoRoute => fail std.sys.IoError { kind: .Other { code: std.os.ENETUNREACH }, path: "" }
+            .BadPort => fail std.sys.IoError { kind: .Invalid, path: "" }
+            .SocketBroken => fail std.sys.IoError { kind: .Other { code: std.os.EBADF }, path: "" }
+            _ => {}
+        }
         std.sync.Shared.with_mutex<CrowdState, ()>(state) { mut crowd => crowd.deliver(addressed, frame) }
     }
     fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {

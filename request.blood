@@ -60,13 +60,34 @@ priv fn has_unsendable_station(device: Device) -> bool {
     device.station is .Some(station) && station.address.len() > MAX_STATION_ADDRESS
 }
 
+/// Sends a frame to the device's address. `.Some(Error.Unreachable)` when the socket refuses that one address
+/// (no route, an address or port that cannot be used); any other failure is the socket's and is passed on.
+/// `std.sys.IoError` does not name the address, so the kinds that only an address can cause are told by their code.
+priv fn send_to_device(device: Device, frame: [u8]) -> Option<Error> needs { Wire } fails { std.sys.IoError } {
+    try {
+        Wire.send(device.address, frame)?
+        Option.None
+    } catch {
+        std.sys.IoError { kind: .Invalid, .. } => Option.Some(Error.Unreachable)
+        std.sys.IoError { kind: .Denied, .. } => Option.Some(Error.Unreachable)
+        std.sys.IoError { kind: .NotPermitted, .. } => Option.Some(Error.Unreachable)
+        std.sys.IoError { kind: .Other { code }, .. } if is_address_errno(code) => Option.Some(Error.Unreachable)
+        _ => ?
+    }
+}
+
+/// The codes of a send that fails because of the address alone.
+priv fn is_address_errno(code: i32) -> bool {
+    code == std.os.ENETUNREACH || code == std.os.EHOSTUNREACH || code == std.os.EADDRNOTAVAIL || code == std.os.EAFNOSUPPORT
+}
+
 /// Sends the request and waits for its answer, as often as `options` say.
 priv fn exchange(mut client: Client, device: Device, request: Request) -> Reply needs { Wire } fails { std.sys.IoError } {
     if has_unsendable_station(device) { return .Failed(Error.TooLarge) }
     let pending = begin_pending(device.clone(), request.clone(), take_invoke(mut client))
     for _ in 0..attempts_of(client) {
         restart_pending(mut pending, Wire.now(), client.options.timeout_ns)
-        Wire.send(device.address, request_frame_of(client, pending).view_of())?
+        if send_to_device(device.clone(), request_frame_of(client, pending).view_of())? is .Some(refused) { return .Failed(refused) }
         match move client.await_reply(mut pending)? {
             .Replied(reply) => return reply
             .Silent => {}

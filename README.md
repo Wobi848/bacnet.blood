@@ -146,6 +146,7 @@ match on it:
 | `Rejected { reason }`, `Aborted { reason }` | Reject and Abort PDUs; `is_too_large()` tells the Aborts for a buffer overflow and for no segmentation |
 | `Segmented` | the segments of an answer contradict each other |
 | `TooLarge` | a table of a BBMD that does not fit one frame (over 149 entries); the answer is more than `MAX_ANSWER_OCTETS`, or the device cannot send it; a request that names `PROPERTY_ALL` and the like among more properties than one APDU holds; an object list of more than `MAX_LISTED_OBJECTS` objects; a station address of more than 255 octets (nothing is sent) |
+| `Unreachable` | the socket refuses to send to the device's address (no route, port 0): only the reading of that device fails; an error of the socket itself is an `std.sys.IoError` |
 | `BadMessage { why }` | the answer cannot be read, or does not say what was asked |
 | `OutOfRange` | a range of instances, a network, a hop count or a time to live that cannot be used, or an address that is not IPv4 where one is needed; nothing is sent |
 | `BbmdRefused { code }` | a BBMD answered with a BVLC-Result that is not a success; `code` is one of the `RESULT_...` constants |
