@@ -40,7 +40,9 @@ pub enum Error {
     /// The answer is larger than `MAX_ANSWER_OCTETS`, or the device cannot send it in one piece and
     /// cannot segment it (an Abort for a buffer overflow or for no segmentation). `Client.read_many`
     /// also says it of a request that names `PROPERTY_ALL` and the like and more properties than one
-    /// APDU of the device holds: it is not sent.
+    /// APDU of the device holds: it is not sent. It is also said of an object list of more than
+    /// `MAX_LISTED_OBJECTS` objects, and of a device whose station address is longer than 255 octets
+    /// (nothing is sent to it).
     TooLarge
     /// The device's answer does not follow the encoding, or does not say what the request asked for.
     BadMessage { why: str }

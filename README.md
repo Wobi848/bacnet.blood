@@ -42,8 +42,10 @@ Shown as such (never guessed), or ignored:
   BBMD forwards their answers to this host, or when the search is sent to a directed broadcast address.
 - Network layer messages (Who-Is-Router-To-Network and the like), BACnet/SC and MS/TP.
 - A device that can send its object list neither whole nor by index is not handled.
-- ReadPropertyMultiple with the special property identifiers ALL, REQUIRED and OPTIONAL is sent as the
-  number you give, but nothing here is made for the long answers; read the properties you want.
+- ALL, REQUIRED and OPTIONAL (the special property identifiers of ReadPropertyMultiple) are asked for as
+  they are and their long answers are put together from segments, but they are never read one by one (the
+  standard allows only ReadPropertyMultiple for them): a device that cannot answer them gives a failed
+  `Outcome` for them, and an answer of more than `MAX_ANSWER_OCTETS` is `TooLarge`.
 - IPv6.
 
 ## Add it
@@ -106,7 +108,9 @@ fn find_devices_on_the_network(own_address: std.sys.Ipv4Addr, subnet_broadcast: 
 
 A `Client` numbers the requests of one `Wire`; create it once (inside the `provide` block, because the first
 invoke ID comes from the `Wire`'s clock) and pass it on as `mut client` to everything that asks. Timeout and attempts
-are in `client.options` (default: one second, three attempts).
+are in `client.options` (default: one second, three attempts). While an answer comes in segments,
+`Options.segment_timeout_ns` (Tseg of clause 5.4, default two seconds) says how long the next segment is
+waited for (four times it) and how long the whole answer may take (64 times it).
 
 ```blood
 fn describe(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
@@ -130,11 +134,12 @@ fn read_name_and_value(mut client: bacnet.Client, device: bacnet.Device, object:
 }
 ```
 
-`read_many` adapts to the device: when it rejects ReadPropertyMultiple (or refuses it as a service) the
-properties are read one by one, and the device is not asked for it again by this `Client`; when the answer
+`read_many` adapts to the device: when it rejects ReadPropertyMultiple as an unrecognized service, or refuses it
+with the error "service request denied" of the class services, the properties are read one by one, and the
+device is not asked for it again by this `Client`; after any other refusal they are read one by one this
+time, and the next request asks for ReadPropertyMultiple again; when the answer
 does not fit in one APDU and the device cannot segment it (an Abort for a buffer overflow or for
-segmentation not supported), or is more than `MAX_ANSWER_OCTETS`, the request is halved again and again; any
-other refusal makes it read the properties one by one. `PROPERTY_ALL`, `PROPERTY_REQUIRED` and
+segmentation not supported), or is more than `MAX_ANSWER_OCTETS`, the request is halved again and again. `PROPERTY_ALL`, `PROPERTY_REQUIRED` and
 `PROPERTY_OPTIONAL` are never read one by one (the standard allows only ReadPropertyMultiple for them): when
 that is not possible, they fail in their `Outcome`, with `TooLarge` when the answer is too large. It fails only
 with `NoAnswer` (or an `IoError`).
@@ -161,7 +166,7 @@ match on it:
 | `Device { class, code }` | the device understood and refused (Error PDU); `is_unknown_property()` tells a missing property |
 | `Rejected { reason }`, `Aborted { reason }` | Reject and Abort PDUs; `is_too_large()` tells the Aborts for a buffer overflow and for no segmentation |
 | `Segmented` | the segments of an answer contradict each other |
-| `TooLarge` | the answer is more than `MAX_ANSWER_OCTETS`, or the device cannot send it; for a request that names `PROPERTY_ALL` and the like among more properties than one APDU holds |
+| `TooLarge` | the answer is more than `MAX_ANSWER_OCTETS`, or the device cannot send it; a request that names `PROPERTY_ALL` and the like among more properties than one APDU holds; an object list of more than `MAX_LISTED_OBJECTS` objects; a station address of more than 255 octets (nothing is sent) |
 | `BadMessage { why }` | the answer cannot be read, or does not say what was asked |
 
 `error.show()` gives a sentence for a person. `parse` fails with `BadMessage` (a struct) for a frame that
@@ -227,7 +232,9 @@ bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--
   if the device cannot send it whole), then asks for the names and present values 20 objects at a time
   with ReadPropertyMultiple (`--batch N` for another number). An object without a present value shows an
   empty field. `--one-by-one` reads as the first version did: the length, each index, and each
-  property in a request of its own.
+  property in a request of its own. `--max-apdu N` is the largest answer in octets that the device may send
+  in one piece (`Options.max_apdu`, default 1476); a device with more to say sends segments. `--bind` and
+  `--port` are as for `scan`.
 - Requests for one read of the same device (counted as packets sent, in `tests/simulators.sh`):
 
   | Device | Objects | `read` | `read --one-by-one` |
