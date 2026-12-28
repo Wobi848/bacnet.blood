@@ -25,9 +25,6 @@ const ABORT: u8 = 0x70
 /// The largest APDU a client says it accepts, and the default of `Options.max_apdu`.
 pub const MAX_APDU_OCTETS: u64 = 1476
 
-/// The object type number of a device object.
-pub const DEVICE_TYPE: u32 = 8
-
 /// The property numbers `Client` reads, for `Client.read`.
 pub const PROPERTY_OBJECT_IDENTIFIER: u32 = 75
 /// See `PROPERTY_OBJECT_IDENTIFIER`.
@@ -44,9 +41,6 @@ pub const PROPERTY_ALL: u32 = 8
 pub const PROPERTY_REQUIRED: u32 = 105
 /// In a ReadPropertyMultiple, the optional properties the object has, as `PROPERTY_ALL`.
 pub const PROPERTY_OPTIONAL: u32 = 80
-
-/// A device object's instance that every device answers as its own (clause 15.5.2).
-pub const ANY_DEVICE: ObjectId = ObjectId { bits: 8 << 22 | MAX_OBJECT_INSTANCE }
 
 /// Where a device behind a router sits: its network and its address there.
 @derive(Eq)
