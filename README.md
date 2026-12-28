@@ -58,11 +58,11 @@ instance. It needs the service `Wire`, so it works over any network.
 
 ```blood
 fn find_devices(target: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError } {
-    bacnet.search(target, true, 3_000_000_000)?
+    bacnet.search(target, .Broadcast, 3_000_000_000)?
 }
 ```
 
-The `true` says the Who-Is goes out as a broadcast frame; use `false` to ask one device by its address.
+`.Broadcast` says the Who-Is goes out as a broadcast frame; `.Direct` asks one device by its address.
 The caller says which: the address says nothing about the network's mask, so the library never guesses
 from the look of an address.
 
@@ -79,12 +79,12 @@ fn find_devices_on_the_network(own_address: std.sys.Ipv4Addr, subnet_broadcast: 
 
 ## Read from a device
 
-A `Client` numbers the requests of one `Wire`; keep one for all requests over it. Timeout and attempts
+A `Client` numbers the requests of one `Wire`; create it once (inside the `provide` block, because the first
+invoke ID comes from the `Wire`'s clock) and pass it on as `mut client` to everything that asks. Timeout and attempts
 are in `client.options` (default: one second, three attempts).
 
 ```blood
-fn describe(device: bacnet.Device, object: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
-    let client = bacnet.Client.new()
+fn describe(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     let name = client.read_name(device, object)?
     let values = client.read(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None)?
     "$name = ${bacnet.Value.show_list(values)}"
@@ -119,7 +119,7 @@ The network is the service `Wire` (send, receive, clock). Write a layer that ans
 `simulated_device_tests.blood`), including lost, late, repeated and foreign answers. Time can be
 virtual too, since `Wire.now()` is part of the service.
 
-Encoding and decoding need no `Wire` at all: `who_is(true)` and `read_property(...)` give the bytes,
+Encoding and decoding need no `Wire` at all: `who_is(.Broadcast)` and `read_property(...)` give the bytes,
 `parse(frame)` reads what came back.
 
 ## The network layer

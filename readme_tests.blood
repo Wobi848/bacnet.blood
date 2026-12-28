@@ -3,11 +3,10 @@
 namespace bacnet
 
 fn find_devices(target: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError } {
-    bacnet.search(target, true, 3_000_000_000)?
+    bacnet.search(target, .Broadcast, 3_000_000_000)?
 }
 
-fn describe(device: bacnet.Device, object: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
-    let client = bacnet.Client.new()
+fn describe(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     let name = client.read_name(device, object)?
     let values = client.read(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None)?
     "$name = ${bacnet.Value.show_list(values)}"
@@ -29,7 +28,8 @@ test "the search example finds the devices of a broadcast in memory" {
 test "the read example reads a name and a present value in memory" {
     provide { Wire.Memory(.Healthy) } {
         let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None }
-        assert describe(device, object_of(0, 1))? == "Supply air temp = 21.5"
+        let client = Client.new()
+        assert describe(mut client, device, object_of(0, 1))? == "Supply air temp = 21.5"
     }
 }
 

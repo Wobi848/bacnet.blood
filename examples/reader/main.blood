@@ -10,12 +10,14 @@ const MAX_WAIT_SECONDS: u64 = 3600
 pub enum Command {
     /// List the devices that answer a bacnet.search
     Scan {
-        @cli.Command(help: "Address to search: a broadcast address or one device", default: "255.255.255.255")
-        target: str
+        @cli.Command(help: "Address to search: a broadcast address or one device (default: --broadcast, else 255.255.255.255)")
+        target: Option<str>
         @cli.Command(help: "Send the search as a frame to one device, not as a broadcast frame (for --target with a device's address)")
         unicast: bool
-        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        @cli.Command(help: "Own address to send from; with an address other than 0.0.0.0 only broadcasts to 255.255.255.255 and to --broadcast are heard", default: "0.0.0.0")
         bind: str
+        @cli.Command(help: "The subnet's broadcast address of --bind, which devices may answer to; also the default --target")
+        broadcast: Option<str>
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
         @cli.Command(help: "Seconds to wait for answers", default: "3")
@@ -35,9 +37,9 @@ pub enum Command {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         match cli.parse<Command>(std.os.args())? {
-            .Scan { target, unicast, bind, port, wait } => {
+            .Scan { target, unicast, bind, broadcast, port, wait } => {
                 if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
-                scan(target, !unicast, bind, port, wait)?
+                scan(target, unicast, bind, broadcast, port, wait)?
             }
             .Read { address, bind, port } => list_objects(address, bind, port)?
         }
@@ -50,7 +52,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         bacnet.Error.Rejected { reason } => complain(refusal(bacnet.Error.Rejected { reason }))
         bacnet.Error.Aborted { reason } => complain(refusal(bacnet.Error.Aborted { reason }))
         bacnet.Error.Segmented => complain(refusal(bacnet.Error.Segmented))
-        bacnet.Error.BadMessage { why } => complain(refusal(bacnet.Error.BadMessage { why: why.clone() }))
+        bacnet.Error.BadMessage { why } => complain("the device's answer cannot be used: ${why.clone()}")
         usage => cli.report(usage)
     }
 }
@@ -63,6 +65,9 @@ priv fn refusal(error: bacnet.Error) -> str {
 /// `path` is the address a socket could not be bound to, when the port is taken.
 priv fn network_problem(kind: std.sys.IoKind, path: str) -> str {
     if kind is .Other { code } && code == std.os.EADDRINUSE {
+        if std.text.contains(path, bacnet.LIMITED_BROADCAST.text()) {
+            return "another search on this host already listens for broadcasts to ${bacnet.LIMITED_BROADCAST.text()} ($path); a search always hears that address, so only one search at a time can run on a port, even from another own address"
+        }
         return "another program is using the address $path; only one program at a time can use the BACnet port of an address"
     }
     "network error ($kind) at $path"
@@ -73,14 +78,20 @@ priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn scan(target: str, broadcast: bool, bind: str, port: u16, wait: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
-    let target_ip = std.sys.Ipv4Addr.parse(target)?
-    let address = std.sys.SocketAddr.v4(target_ip, port)
+priv fn scan(target: Option<str>, unicast: bool, bind: str, subnet_broadcast: Option<str>, port: u16, wait: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let own = std.sys.Ipv4Addr.parse(bind)?
-    let broadcasts: bacnet.Broadcasts = if broadcast { .Subnet(target_ip) } else { .Limited }
+    let subnet: Option<std.sys.Ipv4Addr> = if subnet_broadcast is .Some(text) { .Some(std.sys.Ipv4Addr.parse(text)?) } else { .None }
+    let target_ip = if target is .Some(text) { std.sys.Ipv4Addr.parse(text)? } else { subnet ?? bacnet.LIMITED_BROADCAST }
+    let delivery: bacnet.Delivery = if unicast { .Direct } else { .Broadcast }
+    // what is heard never depends on where the search goes: a directed broadcast to another subnet
+    // is not an address of this host
+    let broadcasts: bacnet.Broadcasts = if subnet is .Some(address) { .Subnet(address) } else { .Limited }
+    if own != std.sys.Ipv4Addr.UNSPECIFIED && subnet is .None {
+        std.sys.Stdio.eprintln("bacnet_reader: with --bind, devices that answer to the subnet's broadcast address are not heard; give that address with --broadcast ADDRESS")
+    }
     provide { bacnet.Wire.Udp(own, port, broadcasts) } {
         let client = bacnet.Client.new()
-        let devices = bacnet.search(address, broadcast, wait * NANOS_PER_SECOND)?
+        let devices = bacnet.search(std.sys.SocketAddr.v4(target_ip, port), delivery, wait * NANOS_PER_SECOND)?
         for listed in client.name_devices(devices)? {
             report_problems(listed.problems)
             let network = if listed.device.station is .Some(station) { "${station.network}" } else { "" }

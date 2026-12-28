@@ -4,8 +4,8 @@ namespace bacnet
 // clause 6, application layer clause 20), not taken from this program's output.
 
 test "Who-Is to every network, as a broadcast and to one device" {
-    assert who_is(true).view_of().eq(b"\x81\x0b\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
-    assert who_is(false).view_of().eq(b"\x81\x0a\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
+    assert who_is(.Broadcast).view_of().eq(b"\x81\x0b\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
+    assert who_is(.Direct).view_of().eq(b"\x81\x0a\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
 }
 
 test "ReadProperty of a present value" {

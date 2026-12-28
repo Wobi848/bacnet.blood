@@ -61,12 +61,20 @@ pub struct Incoming {
     pub answer: Answer
 }
 
-/// Who-Is to every device, on this network and behind routers. It goes out as an
-/// Original-Broadcast-NPDU when `broadcast` is set, else as an Original-Unicast-NPDU to one device.
-/// The caller says which; the address it is sent to says nothing about the network's mask.
-pub fn who_is(broadcast: bool) -> std.bytes.Bytes {
+/// How a frame is sent: the BACnet/IP function of its header.
+@derive(Copy, Eq)
+pub enum Delivery {
+    /// An Original-Broadcast-NPDU, for a broadcast address.
+    Broadcast
+    /// An Original-Unicast-NPDU, to the address of one device.
+    Direct
+}
+
+/// Who-Is to every device, on this network and behind routers, sent as `delivery` says. The caller
+/// says which; the address it is sent to says nothing about the network's mask.
+pub fn who_is(delivery: Delivery) -> std.bytes.Bytes {
     // to network 65535 (all), with 255 hops left
-    framed(if broadcast { BROADCAST } else { UNICAST }, b"\x01\x20\xff\xff\x00\xff\x10\x08")
+    framed(if delivery is .Broadcast { BROADCAST } else { UNICAST }, b"\x01\x20\xff\xff\x00\xff\x10\x08")
 }
 
 /// ReadProperty for `property` of `object`, or of one element (`index`) of an array property. With a

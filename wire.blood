@@ -3,8 +3,8 @@
 namespace bacnet
 
 const MAX_FRAME: u64 = 1500
-/// 255.255.255.255
-const LIMITED_BROADCAST: std.sys.Ipv4Addr = std.sys.Ipv4Addr { addr: 0xffff_ffff }
+/// 255.255.255.255, the limited broadcast address.
+pub const LIMITED_BROADCAST: std.sys.Ipv4Addr = std.sys.Ipv4Addr { addr: 0xffff_ffff }
 const SENDER: u64 = 1
 const LIMITED_LISTENER: u64 = 2
 const SUBNET_LISTENER: u64 = 3
@@ -49,6 +49,9 @@ pub enum Broadcasts {
 /// with an `std.sys.IoError` whose kind is `.Other { code: std.os.EADDRINUSE }`. With `bind` set to
 /// 0.0.0.0 the socket hears every address and broadcast already, so `broadcasts` has no effect.
 /// A broadcast address that is not one of this host's networks fails with an `std.sys.IoError`.
+/// Every layer that hears broadcasts listens on 255.255.255.255 too, so two searches of one host
+/// on the same port collide there even from different own addresses; the second fails like a port
+/// in use, with the address 255.255.255.255 in `path`. Run them one after the other.
 pub layer Wire.Udp(bind: std.sys.Ipv4Addr, port: u16, broadcasts: Broadcasts): Wire needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let sender: std.os.Fd = open_socket(bind, port)?
     defer std.sys.Net.close_quiet(move sender)

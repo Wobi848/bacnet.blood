@@ -4,7 +4,7 @@ const WAIT_NS: u64 = 3_000_000_000
 
 test "a search lists each device once, by instance, with its router, and skips noise" {
     provide { Wire.Memory(.Crowd) } {
-        let devices = search(address(255), true, WAIT_NS)?
+        let devices = search(address(255), .Broadcast, WAIT_NS)?
         assert devices.len() == 3
         assert devices[0].id.instance() == 3 && devices[0].address == address(9) && devices[0].station is .None
         assert devices[1].id.instance() == 21 && devices[1].address == address(2)
@@ -15,7 +15,7 @@ test "a search lists each device once, by instance, with its router, and skips n
 
 test "a search waits for the whole time, then ends" {
     provide { Wire.Memory(.Silent) } {
-        let devices = search(address(255), true, WAIT_NS)?
+        let devices = search(address(255), .Broadcast, WAIT_NS)?
         assert devices.len() == 0
         assert Wire.now() == WAIT_NS
     }
@@ -23,7 +23,7 @@ test "a search waits for the whole time, then ends" {
 
 test "a search of one address finds the device that answers" {
     provide { Wire.Memory(.Healthy) } {
-        let devices = search(plant_address(), false, WAIT_NS)?
+        let devices = search(plant_address(), .Direct, WAIT_NS)?
         assert devices.len() == 1 && devices[0].id.instance() == PLANT_INSTANCE
     }
 }
@@ -104,7 +104,7 @@ test "an answer that cannot be read is a bad message for its property, and the l
 
 test "a device that answers a search but no read is listed without a name, and the others go on" {
     provide { Wire.Memory(.OneDeaf) } {
-        let devices = search(address(255), true, WAIT_NS)?
+        let devices = search(address(255), .Broadcast, WAIT_NS)?
         assert devices.len() == 2
         let client = Client.new()
         let named = client.name_devices(devices)?
@@ -117,7 +117,7 @@ test "a device that answers a search but no read is listed without a name, and t
 
 test "a device that a BBMD forwards is found at its own address" {
     provide { Wire.Memory(.Forwarded) } {
-        let devices = search(address(255), true, WAIT_NS)?
+        let devices = search(address(255), .Broadcast, WAIT_NS)?
         assert devices.len() == 1 && devices[0].address == address(5)
         let client = Client.new()
         assert read_name_outcome(mut client, devices[0].clone()) == PLANT_NAME
@@ -193,7 +193,7 @@ test "each read has an invoke ID of its own, and the numbers wrap" {
 
 test "a device behind a router is asked through the router" {
     provide { Wire.Memory(.BehindRouter) } {
-        let devices = search(address(255), true, WAIT_NS)?
+        let devices = search(address(255), .Broadcast, WAIT_NS)?
         assert devices.len() == 1 && devices[0].address == address(2)
         let client = Client.new()
         assert read_name_outcome(mut client, devices[0].clone()) == PLANT_NAME
@@ -325,5 +325,15 @@ priv fn entry_line(mut client: Client, index: u32) -> str needs { Wire } {
         Error.NoAnswer => "no answer"
         Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } => "refused"
         std.sys.IoError { .. } => "the network failed"
+    }
+}
+
+test "a client starts numbering from the clock, not from 0 every time" {
+    provide { Wire.Memory(.Healthy) } {
+        let first = Client.new()
+        assert first.next_invoke == 0
+        assert Wire.receive(7)? is .None
+        let later = Client.new()
+        assert later.next_invoke == 7
     }
 }
