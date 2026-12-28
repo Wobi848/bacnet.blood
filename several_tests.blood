@@ -326,7 +326,7 @@ priv fn assert_read_one_by_one(mood: Mood) {
     let members: Vec<Member> = [member(1, .Prompt), member(2, mood), member(3, .Prompt)]
     let run = run_entries(members.clone(), 2)
     assert run.jobs.len() == 3 && all_finished(run.jobs)
-    let alone = entries_alone(members.clone(), device_of(members[1].clone()), 2)
+    let alone = entries_alone(members, device_of(members[1].clone()), 2)
     assert alone.len() == 5
     for index in 0..3 { assert run.jobs[index].entries.len() == 5 && run.jobs[index].interrupted.is_none() }
     for index in 0..5 { assert run.jobs[1].entries[index].name == alone[index].name && alone[index].name.is_some() }
