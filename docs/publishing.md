@@ -29,8 +29,7 @@ Work on a clean checkout of `main`.
   yourself or for tools do not belong in the public tree.
 - [ ] **No captures, addresses or names of a real site** in `tests/`, in test data or in the docs.
 - [ ] **Install lines in the README.** They name `Wobi848/bacnet.blood` and the version of `package.blood`
-  already. Take out the one line of the README that says the repository is not published yet: the quote
-  that begins "Not published yet" and ends with the HTML comment `remove this line at the release`. Fix the
+  already. Fix the
   sentences that say only a local clone was tried (`docs/install.md`). After the push, try the line in an
   empty folder (step 3).
 - [ ] **Licence and versions.** `LICENSE` is the MIT text with the right year and name; `package.blood` and
