@@ -1,0 +1,102 @@
+# Testing
+
+How to run the tests on a machine that is not the maintainer's. Part of the [README](../README.md).
+
+## What needs nothing else
+
+```sh
+blood check && blood lint && blood test
+tests/structure.sh
+```
+
+`blood check`, `blood lint` and `blood test` need Blood 0.0.25 and nothing more: no network, no other
+program. About 300 tests run in a couple of seconds. They work on byte sequences written out from
+ASHRAE 135, on frames that are cut, hostile or changed (`mutation_tests.blood`), and on a network
+in memory. `tests/structure.sh` needs only a shell: it checks the rules in [CLAUDE.md](../CLAUDE.md) that the
+compiler does not (no file over 400 lines, no use of `Wire` or `Client` in the files of values and messages,
+`pub` or `priv` on every item). CI runs these four commands.
+
+The unit tests cover tags, values, frames (byte sequences written out from ASHRAE 135), cut-off frames,
+hostile lengths and random frames, valid frames that are cut, repeated, flipped or set to telling octets
+(with a fixed seed, fed to every parser and to a running client), the client's search and read over an
+in-memory network, and the code blocks of the README and of the other pages in this folder, which a test
+(`readme_tests.blood`) compares with the code there word for word.
+
+## A network in memory, for your own tests
+
+The network is the service `Wire` (send, receive, clock). Write a layer that answers from memory and
+`provide` it in a test; the tests of this repository do that (`memory/wire_tests.blood`, with devices in
+`simulated/device_tests.blood`), including lost, late, repeated and foreign answers. Time can be virtual too,
+since `Wire.now()` is part of the service. Encoding and decoding need no `Wire` at all.
+
+## Against real implementations
+
+```sh
+tests/simulators.sh
+```
+
+builds the example `bacnet_reader`, then runs two parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh` and `tests/subnets.sh`. It takes
+about 45 seconds. It first lists everything this machine lacks, then stops.
+
+What it needs:
+
+| Needs | What for | How to get it |
+|---|---|---|
+| `unshare`, `nsenter`, `ip`, `ss` (util-linux, iproute2), `socat`, `awk`, `od`, `timeout` | the namespaces, the networks in them, real broadcasts, the checks | your package manager; `unshare -Urn true` has to work, so unprivileged user and network namespaces have to be allowed |
+| the simulators of [bacnetio](https://github.com/Wobi848/bacnetio): `examples/simulated_plant`, `examples/simulated_controller` and `bacnetio`, built | two simulated devices, and the reference that `scan` and `read` are compared with | clone the repository and build them with Rust (`cargo build --bin bacnetio --example simulated_plant --example simulated_controller`); the folder to give is its `target/debug` |
+| [bacnet-stack](https://github.com/bacnet-stack/bacnet-stack) 1.8.0, its server `bacserv` built | a third device (and, in `tests/subnets.sh`, a BBMD) written by someone else | check out the tag `bacnet-stack-1.8.0` and build the server there (`make -C apps server`); the folder to give is the repository folder, which then holds `bin/bacserv` |
+
+bacnet-stack is under the GPL. This repository only **runs** it as a program, and its sources are not read or
+copied (see [CONTRIBUTING.md](../CONTRIBUTING.md)). The commands above are what the maintainer's build logs
+show for bacnet-stack and what bacnetio's manifest names for the simulators; they were not run again on a clean
+machine for this page, so if one fails, the `README` of that project is right and this page is not.
+
+The folders are set by environment variables. The defaults are the maintainer's own folders, which exist on
+no other machine:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BACNET_SIMULATORS` | `~/.cache/bacnet-blood-simulators/debug` | the folder that holds `bacnetio` and `examples/simulated_plant` and `examples/simulated_controller` |
+| `BACNET_STACK` | `~/.cache/bacnet-stack` | the folder of bacnet-stack, which holds `bin/bacserv` |
+| `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
+
+The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
+(`tests/devices.sh`, `tests/subnets.sh`).
+
+## What the parts check
+
+`tests/devices.sh` starts `simulated_plant` (device 1001 AHU-01) and
+`simulated_controller` (device 21) and the server of
+bacnet-stack 1.8.0 (C, device 3001, run as a program) and compares what `scan` and `read` show with what `bacnetio read --csv` shows. The checks of the
+three devices run side by side. `read` is also run with `--batch 1`, `--batch 500` and `--one-by-one`, which
+must list the same objects, and its requests are counted. It also checks a real broadcast I-Am sent with `socat` (which the
+script needs), that a second program on the same port fails in plain words, that a device on another
+network is not listed, and that `read` works while another program holds the broadcast address. How the
+values are compared is written at the top of that script. It stops before anything runs when a simulator is missing.
+
+`tests/subnets.sh` builds three subnets joined by a router (`ip_forward`, which does not forward broadcasts) and runs
+two servers of bacnet-stack 1.8.0, the first of which is a BBMD as well (it was built with BBMD support; no
+source was read): devices 3003 (the BBMD) and 3004 in the far subnet. It checks that a plain search from the host's
+subnet finds nothing (and that the same search from the router, in the far subnet, finds both devices, so the silence is
+not a broken search), that `scan --bbmd` finds both, with and without a range, that the entry is deleted at the end,
+that `bbmd` shows an entry registered by hand with its time to live (the BBMD counts 30 seconds of grace more) and the
+Broadcast Distribution Table, that a silent BBMD is reported, that out-of-range input is refused, and that the frame of
+a search of one remote network, with hops and a range, the question for routers to one network and the Who-Has for a name arrive as the
+standard encodes them, and that the reader deletes its entry at the BBMD right after the search, also when its output cannot be
+written (`/dev/full`) and when the search fails (a BBMD of `socat` and a shell script that registers the host and refuses to
+distribute). The router program of bacnet-stack is not built here (only its server), so there is no independent BACnet router: `routers` is checked against a
+router made of `socat` and a shell script, which proves what the reader sends, hears and shows, not that the standard is read right;
+that is for the unit tests with the bytes of the standard. Who-Has is checked against the independent implementations: the controller of
+bacnetio and the server of bacnet-stack answer `find` by name and by identifier. Answers from behind a router are covered by the unit tests only. Both servers answered the search
+directly, not as Forwarded-NPDU: the relaying of an answer by the BBMD is covered by the BBMD in memory
+(`memory/bbmd_tests.blood`), which accepts, refuses, stays silent, forgets and lets a registration run out.
+
+The bacnet-stack server does not send segments: it answers a request that does not fit one APDU with an Abort
+for "segmentation not supported", also when built with `make server-segmentation`, so against it the reader
+meets the fallbacks (the request halved, the object list index by index, single reads). The bacnetio plant
+(device 1001, Segmentation::BOTH) does send them, with a window of 1, as soon as an answer is larger than the maximum APDU
+the request names: the script reads it with `read --max-apdu 50`, compares the objects with the unsegmented
+read and checks on the interface that segments and SegmentACKs went to and fro. Losing, repeating and never
+ending segments is covered by the unit tests (`segment_tests.blood`, and the in-memory plant of
+`simulated/multiple_tests.blood`).

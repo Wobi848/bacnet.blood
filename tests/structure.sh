@@ -3,7 +3,8 @@
 #   1. no .blood or .sh file has more than 400 lines;
 #   2. the files of the layers `values` and `messages` do not use `Wire` or `Client`
 #      (dependencies go one way: values -> messages -> network -> client -> services);
-#   3. every top-level item and every field of a struct in a library file says `pub` or `priv`
+#   3. every page of docs/ is named in readme_tests.blood, which checks the Blood blocks of the pages;
+#   4. every top-level item and every field of a struct in a library file says `pub` or `priv`
 #      (a bare item is public in Blood today), and every library file is in a layer below.
 # It needs no network and no compiler. Usage: tests/structure.sh
 set -eu
@@ -35,6 +36,10 @@ for file in $values $messages; do
     if grep -v '^[[:space:]]*//' "$file" | grep -qwE 'Wire|Client'; then
         complain "$file is in the layer of values or messages and uses Wire or Client"
     fi
+done
+
+for page in docs/*.md; do
+    grep -q "\"$page\"" readme_tests.blood || complain "$page is not in the list of readme_tests.blood: its Blood blocks would not be checked"
 done
 
 known=" $values $messages $network $client $services "

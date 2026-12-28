@@ -57,6 +57,10 @@ jobs:
       - name: Test
         run: blood test
 
+      # File length, layers and `pub` or `priv` on every item (see CLAUDE.md).
+      - name: Structure
+        run: tests/structure.sh
+
       # The workspace holds the example too; this makes sure it is checked on its own.
       - name: Check and lint the example
         working-directory: examples/reader
