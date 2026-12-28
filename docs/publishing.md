@@ -5,7 +5,7 @@ every command is for you to read first and then run. Publishing is public and ca
 commit may be copied at once, even if the repository is deleted later.
 
 Replace `VERSION` by the version to publish (for example `v0.3.0`) and use the account and name
-`Wobi848/blood-bacnet`.
+`Wobi848/bacnet.blood`.
 
 ## 1. Before
 
@@ -45,9 +45,9 @@ Work on a clean checkout of `main`.
 Push only `main` and the version tag. Other branches and tags stay local.
 
 ```sh
-gh repo create Wobi848/blood-bacnet --public \
+gh repo create Wobi848/bacnet.blood --public \
   --description "BACnet/IP client library for Blood: search for devices and read from them. Pre-alpha, read only."
-git remote add origin https://github.com/Wobi848/blood-bacnet.git
+git remote add origin https://github.com/Wobi848/bacnet.blood.git
 git tag -a VERSION -m "VERSION" main
 git push origin main
 git push origin VERSION
@@ -60,18 +60,18 @@ git push origin VERSION
 
 - [ ] The *Actions* tab shows a green run of CI for `main`.
 - [ ] In an empty folder (and an empty `HOME`), the install line of the README works:
-  `blood pkg add github:Wobi848/blood-bacnet@VERSION --name bacnet --caps Net,Clock`, then `blood check`.
+  `blood pkg add github:Wobi848/bacnet.blood@VERSION --name bacnet --caps Net,Clock`, then `blood check`.
 - [ ] The README renders, links work, the three issue forms open, and the security tab offers *Report a
   vulnerability* (after step 4).
 
 ## 4. Settings
 
 ```sh
-gh repo edit Wobi848/blood-bacnet \
+gh repo edit Wobi848/bacnet.blood \
   --add-topic blood-lang --add-topic bacnet --add-topic building-automation --add-topic bacnet-ip \
   --enable-issues --enable-wiki=false --enable-projects=false
-gh api -X PUT repos/Wobi848/blood-bacnet/private-vulnerability-reporting
-gh label create device-report --description "What a device answered" --repo Wobi848/blood-bacnet
+gh api -X PUT repos/Wobi848/bacnet.blood/private-vulnerability-reporting
+gh label create device-report --description "What a device answered" --repo Wobi848/bacnet.blood
 ```
 
 The labels `bug`, `enhancement` and `good first issue` exist by default; the issue forms name `bug`, `enhancement` and
@@ -82,7 +82,7 @@ before merging, block force pushes and deletion. Do not require an approving rev
 maintainer; you could not merge your own pull requests.
 
 ```sh
-gh api -X PUT repos/Wobi848/blood-bacnet/branches/main/protection --input - <<'JSON'
+gh api -X PUT repos/Wobi848/bacnet.blood/branches/main/protection --input - <<'JSON'
 {
   "required_status_checks": { "strict": true, "contexts": ["check"] },
   "enforce_admins": false,

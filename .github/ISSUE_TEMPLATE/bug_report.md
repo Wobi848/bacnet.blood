@@ -17,7 +17,7 @@ labels: bug
 
 ## Versions
 
-- blood-bacnet (tag or commit):
+- bacnet.blood (tag or commit):
 - Blood (`blood --version`):
 - Operating system:
 - Against what: simulator, bacnet-stack, a device (say which kind, not where)

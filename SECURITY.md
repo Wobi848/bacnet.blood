@@ -1,6 +1,6 @@
 # Security
 
-blood-bacnet is a BACnet/IP client library. It reads from devices and has no function that writes to one.
+bacnet.blood is a BACnet/IP client library. It reads from devices and has no function that writes to one.
 It is pre-alpha, and it has been tried only against simulators and bacnet-stack, not on real equipment.
 
 ## Reporting a problem
@@ -17,12 +17,13 @@ person. The fix is made before the problem is made public.
 - A frame from the network that makes the program **crash**, **hang**, or use **unbounded memory**.
   The library checks every length it reads from the network; a frame that gets past those checks is a
   security problem, not only a bug.
-- Anything that would **write to a device**, or change a BBMD's tables or a device's state. The library is
-  meant never to do that.
+- Anything that would **write to a device** or change its state. The library is meant never to do that. The
+  one thing it changes elsewhere is its own entry in a BBMD's foreign device table, when you ask it to
+  register there; changing any other entry of a BBMD counts as a security problem.
 
 Wrong output, for example a value shown wrongly, a property not understood, or a device that gets no answer,
-is a bug: use a [bug report](https://github.com/Wobi848/blood-bacnet/issues/new?template=bug_report.md) or a
-[device report](https://github.com/Wobi848/blood-bacnet/issues/new?template=device_report.yml).
+is a bug: use a [bug report](https://github.com/Wobi848/bacnet.blood/issues/new?template=bug_report.md) or a
+[device report](https://github.com/Wobi848/bacnet.blood/issues/new?template=device_report.yml).
 
 ## Good to know
 

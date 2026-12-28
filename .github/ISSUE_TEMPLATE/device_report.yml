@@ -44,7 +44,7 @@ body:
     id: versions
     attributes:
       label: Versions
-      description: blood-bacnet (tag or commit), Blood (`blood --version`), operating system.
+      description: bacnet.blood (tag or commit), Blood (`blood --version`), operating system.
     validations:
       required: true
   - type: checkboxes

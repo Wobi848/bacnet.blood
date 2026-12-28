@@ -1,6 +1,6 @@
-# Contributing to blood-bacnet
+# Contributing to bacnet.blood
 
-Thank you for helping. blood-bacnet is a BACnet/IP client library written in
+Thank you for helping. bacnet.blood is a BACnet/IP client library written in
 [Blood](https://github.com/anomalyco/blood) 0.0.25. Both Blood and this library are pre-alpha, and the
 library has been tried only against simulators and bacnet-stack, not on real equipment. Building automation
 equipment runs buildings, so one thing comes before everything else: the library only reads, and nothing in
@@ -12,7 +12,7 @@ Blood programmers who have never met BACnet. [docs/first-issues.md](docs/first-i
 ## Help without writing code
 
 - **Try it on a test setup** and tell us what a device answers: the
-  [device report](https://github.com/Wobi848/blood-bacnet/issues/new?template=device_report.yml) template
+  [device report](https://github.com/Wobi848/bacnet.blood/issues/new?template=device_report.yml) template
   asks for what you need to say. Bad news is as useful as good news: a device that answers in a way the
   library does not understand is exactly what we need to know.
 - Report a bug, a missing property or object type, or a text that is hard to understand.
@@ -39,8 +39,9 @@ for every pull request.
 
 ## Rules for a change
 
-- **Read only.** No WriteProperty and no other service that changes a device or a BBMD table. A pull request
-  that adds one will be declined.
+- **Read only.** No WriteProperty and no other service that changes a device or a router. The library's own
+  registration at a BBMD as a foreign device is the only entry it makes anywhere. A pull request that adds a
+  writing service will be declined.
 - **No `ffi`.** The package needs only the capabilities `Net` and `Clock`, and no `SO_REUSEADDR`.
 - **Every new BACnet service gets a file and a test file of its own**, like `multiple.blood` and
   `multiple_tests.blood`.
@@ -75,5 +76,5 @@ and the review is done. Releases and tags are made by the maintainer only.
 
 ## Licence
 
-blood-bacnet is under the MIT licence (`LICENSE`). By sending a contribution you agree that it is
+bacnet.blood is under the MIT licence (`LICENSE`). By sending a contribution you agree that it is
 published under it, and you say that you wrote it or may pass it on under that licence.
