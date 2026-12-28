@@ -1,6 +1,6 @@
 # Layout
 
-Part of the [README](../README.md); the rules that keep it this way are in [CLAUDE.md](../CLAUDE.md) and are checked
+Part of the [README](../README.md); the rules that keep it this way are at the end of this page and are checked
 by `tests/structure.sh`. The folder is flat: one file for each job, as in Blood's own `redis` and `pg`.
 Dependencies go one way: values -> messages -> network -> client -> services.
 
@@ -35,3 +35,19 @@ networks and their devices are in `memory/` and `simulated/`, the tests of the c
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.
+
+## Rules of the structure
+
+`tests/structure.sh` checks them (it needs Blood on the `PATH`, because it asks `blood map` which file defines which name):
+
+- **One job per file, at most 400 lines** (`.blood` and `.sh`). A longer file is split by what it is responsible for.
+- **Dependencies go one way:** values -> messages -> network (`Wire`) -> client -> services. A file does not use a name
+  that a file of a higher layer defines; so values and messages never use `Wire` or `Client`, and `Wire` knows nothing of the client.
+- **Every library file is in a layer.** A new file, in any folder, goes into the lists of `tests/structure.sh` and the
+  table above; the check fails with that message when it is in none.
+- **Every new BACnet service gets a file and a test file of its own**, like `multiple.blood` and `multiple_tests.blood`.
+- **Every top-level item and every field of a struct says `pub` or `priv`** (a bare item is public in Blood).
+  `pub` only when a user needs it: the README, `examples/reader`, or a use that can be stated in one sentence (for example
+  `ANY_DEVICE`, which whoever writes a simulated device for their own tests needs to answer `identify`). A private method stays in its file;
+  across files use a private free function.
+- **Every page of `docs/` is in `readme_tests.blood`**, which checks the Blood blocks of the pages word for word.

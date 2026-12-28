@@ -3,7 +3,7 @@
 A BACnet/IP client library for [Blood](https://github.com/anomalyco/blood) 0.0.25 (pre-alpha),
 written entirely in Blood. Repository `bacnet.blood` (the local folder is still `blood-bacnet`), package and
 namespace `bacnet`, MIT. **The library is the main thing**; `examples/reader` is a small command line
-program on top of it, and a trial of whether Blood carries a tool like bacnetio (`~/Coding/bacnetio`, Rust),
+program on top of it, and a trial of whether Blood carries a tool like bacnetio (Rust, its own repository),
 which stays as it is and is the reference for correct answers. The concept and roadmap are in `docs/roadmap.md`.
 
 ## Files
@@ -19,10 +19,7 @@ One line each; the flat layout is deliberate (as Blood's own `redis` and `pg`), 
 - `README.md` for users, short; details in `docs/`; `CHANGELOG.md` has *Unreleased* on top
 
 ## Rules
-- One job per file, at most 400 lines (`.blood` and `.sh`). Dependencies go one way: values -> messages -> network (`Wire`) -> client -> services. Values and messages never use `Wire` or `Client`.
-- Every new BACnet service gets a file and a test file of its own.
-- Every top-level item and every field says `pub` or `priv` (a bare item is public in Blood). `pub` only with a named user: the README, `examples/reader`, or a use you can state in one sentence. A private method stays in its file; across files use a private free function.
-- `tests/structure.sh` checks length, layers and `pub`/`priv`; it is part of the check.
+- The rules of the structure (file length, layers, a file and a test file for every service, `pub`/`priv`) are in `docs/layout.md`; `tests/structure.sh` checks them and is part of the check.
 - A new test has been seen failing before it passes (break the code, or write it first).
 - Docs short: README at most about 250 lines, details in `docs/`; every statement true of the code; every Blood block of a page is in `readme_tests.blood`.
 - Errors are values (`bacnet.Error`), never ready-made texts. Do not rename or remove public names without a deprecation (see the global rules for published packages).
@@ -31,15 +28,15 @@ One line each; the flat layout is deliberate (as Blood's own `redis` and `pg`), 
   loopback or in a network namespace (`unshare -Urn`).
 - No `ffi` and no `SO_REUSEADDR`: the broadcast listener is bound to broadcast addresses, named by the caller, never guessed from an address.
 - Everything is written in Blood, no Rust, C or JavaScript of our own. Shell scripts only for tests.
-- Never edit `~/Coding/bacnetio`. Its built simulators and `bacnetio` are in
-  `~/.cache/bacnet-blood-simulators/debug`; `bacserv` of bacnet-stack 1.8.0 (GPL: run it, never read its sources) is in `~/.cache/bacnet-stack/bin`.
+- Never edit the bacnetio repository. Where the simulators and `bacserv` of bacnet-stack 1.8.0 are is set by `BACNET_SIMULATORS` and
+  `BACNET_STACK` (`docs/testing.md`); bacnet-stack is GPL: run it, never read its sources.
 - Input from the network is checked in the parser; a broken frame never crashes the program.
 - Code, docs and commits in English; no AI attribution in commits.
 - Never build into `/tmp`: it is a small RAM disk.
 
 ## Blood
 `export PATH="$HOME/.blood/bin:$PATH"`. Do not guess the syntax: read
-`~/.blood/toolchains/v0.0.25/share/skill/SKILL.md` and its `references/`, use `blood guide <topic>`
+the skill file in the `share/skill/` folder of the Blood toolchain and its `references/`, use `blood guide <topic>`
 (`style`, `naming`, `packages`),`blood map --sig 'std.x.*'` and `blood show --docs NAME`.
 
 ## Check

@@ -57,7 +57,7 @@ jobs:
       - name: Test
         run: blood test
 
-      # File length, layers and `pub` or `priv` on every item (see CLAUDE.md).
+      # File length, layers and `pub` or `priv` on every item (see docs/layout.md).
       - name: Structure
         run: tests/structure.sh
 

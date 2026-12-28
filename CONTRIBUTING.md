@@ -50,7 +50,7 @@ for every pull request.
   must never crash the program; cut-off and hostile input belongs in the tests.
 - **A file has at most 400 lines.** A longer file is split by what it is responsible for; `tests/structure.sh`
   fails when one is longer. Dependencies go one way (values, messages, network, client, services) and every
-  item says `pub` or `priv`: [docs/layout.md](docs/layout.md) has the files, `CLAUDE.md` the rules.
+  item says `pub` or `priv`: [docs/layout.md](docs/layout.md) has the files and the rules.
 - **Public names are deliberate.** `pub` only for what a user needs, a doc comment on every public item,
   names as in `blood guide naming`. Errors are values (`bacnet.Error`), not ready-made texts. Do not rename
   or remove a public name: add the new one, keep the old, mark it deprecated.

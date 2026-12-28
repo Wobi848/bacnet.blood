@@ -12,9 +12,8 @@ tests/structure.sh
 `blood check`, `blood lint` and `blood test` need Blood 0.0.25 and nothing more: no network, no other
 program. About 300 tests run in a couple of seconds. They work on byte sequences written out from
 ASHRAE 135, on frames that are cut, hostile or changed (`mutation_tests.blood`), and on a network
-in memory. `tests/structure.sh` needs only a shell: it checks the rules in [CLAUDE.md](../CLAUDE.md) that the
-compiler does not (no file over 400 lines, no use of `Wire` or `Client` in the files of values and messages,
-`pub` or `priv` on every item). CI runs these four commands.
+in memory. `tests/structure.sh` needs only a shell and `blood map`: it checks the rules in [layout.md](layout.md) that the
+compiler does not (no file over 400 lines, no file that uses a name of a higher layer, `pub` or `priv` on every item and field). CI runs these four commands.
 
 The unit tests cover tags, values, frames (byte sequences written out from ASHRAE 135), cut-off frames,
 hostile lengths and random frames, valid frames that are cut, repeated, flipped or set to telling octets
