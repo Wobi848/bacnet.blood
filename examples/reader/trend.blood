@@ -1,0 +1,47 @@
+/// The `trend` command: the records of a Trend Log or a Trend Log Multiple, one tab-separated line each.
+namespace bacnet_reader
+
+/// The time, then the logged values (or what the log says of itself), then the status flags that are set.
+priv fn record_row(record: bacnet.LogRecord) -> Vec<str> {
+    let row: Vec<str> = [record.time.show()]
+    match record.entry {
+        .Data(values) => for value in values { row.push(value.show()) }
+        .Status(status) => row.push(named_bits("log status", [("disabled", status.log_disabled), ("purged", status.buffer_purged), ("interrupted", status.log_interrupted)]))
+        .TimeChange(seconds) => row.push("clock changed by ${bacnet.Value.Real(seconds).show()} s")
+    }
+    if record.status_flags is .Some(flags) && (flags.in_alarm || flags.fault || flags.overridden || flags.out_of_service) {
+        row.push(named_bits("flags", [("in-alarm", flags.in_alarm), ("fault", flags.fault), ("overridden", flags.overridden), ("out-of-service", flags.out_of_service)]))
+    }
+    row
+}
+
+/// "what: a, b" with the names whose bit is set.
+priv fn named_bits(what: str, bits: Vec<(str, bool)>) -> str {
+    let set: Vec<str> = []
+    for (name, is_set) in bits {
+        if is_set { set.push(name.clone()) }
+    }
+    "$what: ${std.text.join(set, ", ")}"
+}
+
+/// Writes the records page by page as they come, the oldest first; with `last` only the newest so many.
+priv fn show_trend(address: str, object: str, last: Option<u64>, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let .Some(log) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example trend-log,1 or 20,1") }
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let cursor = if last is .Some(count) { bacnet.LogCursor.newest(log, count) } else { bacnet.LogCursor.new(log) }
+        let shown: u64 = 0
+        while !cursor.is_finished() {
+            for record in client.read_next_log_records(device, mut cursor, bacnet.RECORDS_PER_REQUEST)? {
+                write_row(record_row(record))?
+                shown += 1
+            }
+        }
+        if cursor.has_gap { std.sys.Stdio.eprintln("bacnet_reader: the device overwrote records before they could be read; some are missing") }
+        std.sys.Stdio.eprintln("$shown record(s)")
+        0
+    }
+}

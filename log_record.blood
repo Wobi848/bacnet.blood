@@ -1,0 +1,191 @@
+/// The records of a Trend Log and of a Trend Log Multiple (BACnetLogRecord and BACnetLogMultipleRecord of ASHRAE 135,
+/// clause 21), from the values a ReadRange gave.
+namespace bacnet
+
+/// What a log says of itself in a record (BACnetLogStatus).
+@derive(Copy, Eq)
+pub struct LogStatus {
+    pub log_disabled: bool
+    pub buffer_purged: bool
+    pub log_interrupted: bool
+}
+
+/// The status flags a logged value came with.
+@derive(Copy, Eq)
+pub struct StatusFlags {
+    pub in_alarm: bool
+    pub fault: bool
+    pub overridden: bool
+    pub out_of_service: bool
+}
+
+/// One logged value of one property.
+pub enum LogValue {
+    /// The value as it was read: a real, a boolean, an enumeration and so on; `Value.Null` for a property that had
+    /// none, `Value.Constructed` with the number of the choice for a value of any other type.
+    Value(Value)
+    /// The device could not read the property when the record was made.
+    Failed(Error)
+}
+
+/// What one record of a log holds.
+pub enum LogEntry {
+    /// The logged values: one for a Trend Log, one for each logged property of a Trend Log Multiple.
+    Data(Vec<LogValue>)
+    /// The log itself changed.
+    Status(LogStatus)
+    /// The device's clock was set, by this many seconds; 0 when the device does not know by how many.
+    TimeChange(f32)
+}
+
+/// One record of a trend log.
+pub struct LogRecord {
+    /// When the record was made.
+    pub time: DateTime
+    pub entry: LogEntry
+    /// The status flags of the logged value, when the device keeps them (only a Trend Log can).
+    pub status_flags: Option<StatusFlags>
+}
+
+/// The choices of the data of a Trend Log record (BACnetLogRecord), by their context tags.
+priv const CHOICE_STATUS: u8 = 0
+priv const CHOICE_BOOLEAN: u8 = 1
+priv const CHOICE_REAL: u8 = 2
+priv const CHOICE_ENUMERATED: u8 = 3
+priv const CHOICE_UNSIGNED: u8 = 4
+priv const CHOICE_SIGNED: u8 = 5
+priv const CHOICE_BIT_STRING: u8 = 6
+priv const CHOICE_NULL: u8 = 7
+priv const CHOICE_FAILURE: u8 = 8
+priv const CHOICE_TIME_CHANGE: u8 = 9
+priv const CHOICE_ANY: u8 = 10
+/// In a Trend Log Multiple the data is the status (0), the logged values (1) or a change of the clock (2); the
+/// values number their kinds from the boolean (0) to any value (8), one below the numbers of a Trend Log.
+priv const MULTIPLE_VALUES: u8 = 1
+priv const MULTIPLE_TIME_CHANGE: u8 = 2
+priv const MULTIPLE_ANY: u8 = 8
+
+/// The logged value as text; the refusal of a property that could not be read.
+pub fn LogValue.show(value: LogValue) -> str {
+    match value {
+        .Value(logged) => logged.show()
+        .Failed(error) => error.show()
+    }
+}
+
+/// The records that the items of a ReadRange of a log are; `multiple` for a Trend Log Multiple. Each record is its
+/// time (between the tags 0), its data (between the tags 1) and, in a Trend Log, perhaps its status flags (2).
+priv fn log_records_of(items: [Value], multiple: bool) -> Vec<LogRecord> fails { BadMessage } {
+    let records: Vec<LogRecord> = []
+    let at: u64 = 0
+    while at < items.len() {
+        let .Constructed { number: 0, values: moment } = items[at] else { fail BadMessage { why: "a log record without its time" } }
+        if at + 1 >= items.len() { fail BadMessage { why: "a log record without its data" } }
+        let .Constructed { number: 1, values: data } = items[at + 1] else { fail BadMessage { why: "a log record without its data" } }
+        if data.len() != 1 { fail BadMessage { why: "a log record whose data is not one choice" } }
+        at += 2
+        let status_flags: Option<StatusFlags> = .None
+        if !multiple && at < items.len() && items[at] is .Tagged { number: 2, octets } {
+            status_flags = .Some(status_flags_of(octets.view_of())?)
+            at += 1
+        }
+        let entry = if multiple { multiple_log_entry_of(data[0])? } else { log_entry_of(data[0])? }
+        records.push(LogRecord { time: date_time_of(moment.view_of())?, entry, status_flags })
+    }
+    records
+}
+
+priv fn date_time_of(values: [Value]) -> DateTime fails { BadMessage } {
+    if values.len() == 2 && values[0] is .Date { year, month, day, weekday } && values[1] is .Time { hour, minute, second, hundredth } {
+        return DateTime { year, month, day, weekday, hour, minute, second, hundredth }
+    }
+    fail BadMessage { why: "a log record whose time is no date and time" }
+}
+
+priv fn log_entry_of(choice: Value) -> LogEntry fails { BadMessage } {
+    match choice {
+        .Tagged { number: CHOICE_STATUS, octets } => .Status(log_status_of(octets.view_of())?)
+        .Tagged { number: CHOICE_TIME_CHANGE, octets } => .TimeChange(clock_change_of(octets.view_of())?)
+        other => .Data([log_value_of(other, 0)?])
+    }
+}
+
+priv fn multiple_log_entry_of(choice: Value) -> LogEntry fails { BadMessage } {
+    match choice {
+        .Tagged { number: CHOICE_STATUS, octets } => .Status(log_status_of(octets.view_of())?)
+        .Tagged { number: MULTIPLE_TIME_CHANGE, octets } => .TimeChange(clock_change_of(octets.view_of())?)
+        .Constructed { number: MULTIPLE_VALUES, values } => {
+            let logged: Vec<LogValue> = []
+            for value in values { logged.push(log_value_of(value, 1)?) }
+            .Data(logged)
+        }
+        _ => fail BadMessage { why: "a record of a Trend Log Multiple with data of an unknown kind" }
+    }
+}
+
+/// The choice number of a Trend Log for the tag `number` of a value: `shift` is how much lower its own numbers are.
+priv fn choice_of(number: u8, shift: u8) -> u8 {
+    if shift == 0 { return number }
+    if number == MULTIPLE_ANY { return CHOICE_ANY }
+    // the tags above are no kind of value of a Trend Log Multiple
+    if number > MULTIPLE_ANY { return std.u8.MAX }
+    number + shift
+}
+
+priv fn log_value_of(value: Value, shift: u8) -> LogValue fails { BadMessage } {
+    match value {
+        .Tagged { number, octets } => .Value(primitive_of(choice_of(number, shift), number, octets.view_of())?)
+        .Constructed { number, values } => {
+            let choice = choice_of(number, shift)
+            if choice == CHOICE_FAILURE { return .Failed(refusal_of_values(values)?) }
+            if choice == CHOICE_ANY { return .Value(.Constructed { number: CHOICE_ANY, values: values.clone() }) }
+            .Value(unknown_log_value(number))
+        }
+        _ => fail BadMessage { why: "a logged value without its context tag" }
+    }
+}
+
+priv fn unknown_log_value(number: u8) -> Value {
+    .Unsupported("log value with the tag $number")
+}
+
+/// A value of one kind from the content of its context tag, read as the application type of that kind.
+priv fn primitive_of(choice: u8, number: u8, content: [u8]) -> Value fails { BadMessage } {
+    let application: u8 = match choice {
+        CHOICE_BOOLEAN => {
+            if content.len() != 1 || content[0] > 1 { fail BadMessage { why: "a boolean that is not 0 or 1" } }
+            return .Boolean(content[0] == 1)
+        }
+        CHOICE_NULL => 0
+        CHOICE_UNSIGNED => 2
+        CHOICE_SIGNED => 3
+        CHOICE_REAL => 4
+        CHOICE_BIT_STRING => 8
+        CHOICE_ENUMERATED => 9
+        _ => return unknown_log_value(number)
+    }
+    if application == 0 && !content.is_empty() { fail BadMessage { why: "a null with content" } }
+    let at: u64 = 0
+    take_primitive(content, mut at, Tag { number: application, context: false, body: .Content(content.len()) }, content.len())?
+}
+
+/// The bits of a context-tagged bit string, as the first octet; 0 when it has none.
+priv fn bits_of(content: [u8]) -> u8 fails { BadMessage } {
+    let at: u64 = 0
+    take_flag_octet(content, mut at, content.len())?
+}
+
+priv fn log_status_of(content: [u8]) -> LogStatus fails { BadMessage } {
+    let bits = bits_of(content)?
+    LogStatus { log_disabled: bits & 0x80 != 0, buffer_purged: bits & 0x40 != 0, log_interrupted: bits & 0x20 != 0 }
+}
+
+priv fn status_flags_of(content: [u8]) -> StatusFlags fails { BadMessage } {
+    let bits = bits_of(content)?
+    StatusFlags { in_alarm: bits & 0x80 != 0, fault: bits & 0x40 != 0, overridden: bits & 0x20 != 0, out_of_service: bits & 0x10 != 0 }
+}
+
+priv fn clock_change_of(content: [u8]) -> f32 fails { BadMessage } {
+    let at: u64 = 0
+    std.f32.from_bits(take_fixed(content, mut at, content.len(), 4)?.to_u32())
+}

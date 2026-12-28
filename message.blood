@@ -1,5 +1,5 @@
 /// The messages this library sends and understands: BACnet/IP (annex J), the network header
-/// (clause 6) and the services Who-Is, I-Am, ReadProperty, ReadPropertyMultiple and WriteProperty, as bytes. It
+/// (clause 6) and the services Who-Is, I-Am, ReadProperty, ReadPropertyMultiple, ReadRange and WriteProperty, as bytes. It
 /// knows no network.
 namespace bacnet
 
@@ -10,6 +10,7 @@ priv const FORWARDED: u8 = 0x04
 priv const READ_PROPERTY: u8 = 12
 priv const READ_PROPERTY_MULTIPLE: u8 = 14
 priv const WRITE_PROPERTY: u8 = 15
+priv const READ_RANGE: u8 = 26
 /// A request is a confirmed request (0x00) that accepts a segmented answer (0x02).
 priv const SEGMENTED_ANSWER_ACCEPTED: u8 = 0x02
 /// Up to 64 segments (6 in bits 6 to 4, `MAX_ANSWER_SEGMENTS`) in the first octet after the flags;
@@ -69,6 +70,8 @@ pub enum Answer {
     Abort { invoke: u8, reason: u64 }
     /// The answer to a ReadPropertyMultiple: for each object asked, what was read of each property.
     Multiple { invoke: u8, results: Vec<ObjectResult> }
+    /// The answer to a ReadRange, with what it answers: object, property and array index.
+    Range { invoke: u8, object: ObjectId, property: u32, index: Option<u32>, page: RangePage }
     /// One segment of an answer that comes in several; `Client` puts them together. `service` is the
     /// confirmed service the answer belongs to, `sequence` the segment's number (counting from 0,
     /// modulo 256), `window` how many segments the device sends before it wants a SegmentACK.
@@ -288,6 +291,7 @@ priv fn take_ack(invoke: u8, service: u8, data: [u8]) -> Answer fails { BadMessa
     match service {
         READ_PROPERTY => take_property_answer(data, mut at, invoke)?
         READ_PROPERTY_MULTIPLE => take_multiple_answer(data, mut at, invoke)?
+        READ_RANGE => take_range_answer(data, mut at, invoke)?
         _ => .Other
     }
 }

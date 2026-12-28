@@ -22,6 +22,10 @@ bacnet_reader find NAME|TYPE,INSTANCE [--name] [--target IP] [--unicast] [--bind
 # show a BBMD's tables, one line per entry: "bdt" address mask, "fdt" address time-to-live seconds-left
 bacnet_reader bbmd ADDRESS [--bind IP] [--port N]
 
+# list the records of a Trend Log (trend-log,N) or Trend Log Multiple (trend-log-multiple,N), the oldest first:
+# the device's local time, then the values; --last N shows the newest N only
+bacnet_reader trend ADDRESS TYPE,INSTANCE [--last N] [--bind IP] [--port N]
+
 # list the objects of one device: type and instance, name, present value
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
 

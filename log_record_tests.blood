@@ -1,0 +1,112 @@
+namespace bacnet
+
+// The first three are records as the reference devices sent them; the others are written out from ASHRAE 135,
+// clause 21 (BACnetLogRecord, BACnetLogMultipleRecord).
+
+priv fn decoded_values(octets: [u8]) -> Vec<Value> fails { BadMessage } {
+    let at: u64 = 0
+    let values: Vec<Value> = []
+    while at < octets.len() { values.push(take_value(octets, mut at)?) }
+    values
+}
+
+priv fn decoded_records(octets: [u8], multiple: bool) -> Vec<LogRecord> {
+    let values: Option<Vec<Value>> = try decoded_values(octets)
+    let records: Option<Vec<LogRecord>> = try log_records_of((values ?? []).view_of(), multiple)
+    records ?? []
+}
+
+/// The values of the data of a record, entry_words; "status" or "clock" for the other records.
+priv fn entry_words(record: LogRecord) -> str {
+    match record.entry {
+        .Data(values) => std.text.join([value.show() for value in values], " | ")
+        .Status(status) => "status ${status.log_disabled} ${status.buffer_purged} ${status.log_interrupted}"
+        .TimeChange(seconds) => "clock ${Value.Real(seconds).show()}"
+    }
+}
+
+/// A record of 2026-11-01 00:15 with `data` between the tags 1.
+priv fn record_with(data: [u8]) -> Vec<u8> {
+    let octets: Vec<u8> = b"\x0e\xa4\x7e\x0b\x01\x07\xb4\x00\x0f\x00\x00\x0f\x1e".to_vec()
+    octets.push_bytes(data)
+    octets.push(0x1f)
+    octets
+}
+
+priv fn one_shown(data: [u8], multiple: bool) -> str {
+    let records = decoded_records(record_with(data).view_of(), multiple)
+    if records.len() != 1 { return "${records.len()} records" }
+    entry_words(records[0])
+}
+
+test "a record of a Trend Log has its time, its value and its status flags" {
+    let records = decoded_records(b"\x0e\xa4\x6d\x01\x01\x04\xb4\x00\x0f\x00\x00\x0f\x1e\x2c\x3f\x80\x00\x00\x1f\x2a\x04\x50", false)
+    assert records.len() == 1
+    assert records[0].time == DateTime { year: 109, month: 1, day: 1, weekday: 4, hour: 0, minute: 15, second: 0, hundredth: 0 }
+    assert records[0].time.show() == "2009-01-01 (Thu) 00:15:00.00"
+    assert entry_words(records[0]) == "1.0"
+    assert records[0].status_flags == .Some(StatusFlags { in_alarm: false, fault: true, overridden: false, out_of_service: true })
+}
+
+test "several records follow one another, without status flags when the device keeps none" {
+    let both = record_with(b"\x2c\x41\x90\x00\x00")
+    both.push_bytes(record_with(b"\x2c\x41\x90\xcc\xcd").view_of())
+    let records = decoded_records(both.view_of(), false)
+    assert records.len() == 2 && entry_words(records[0]) == "18.0" && entry_words(records[1]) == "18.1"
+    assert records[0].status_flags.is_none()
+}
+
+test "a record of a Trend Log Multiple has one value for each logged property" {
+    assert one_shown(b"\x1e\x1c\x41\x90\x00\x00\x1c\x00\x00\x00\x00\x29\x01\x1f", true) == "18.0 | 0.0 | 1"
+}
+
+test "every kind of value of a Trend Log is read" {
+    assert one_shown(b"\x19\x01", false) == "true"
+    assert one_shown(b"\x19\x00", false) == "false"
+    assert one_shown(b"\x39\x04", false) == "4"
+    assert one_shown(b"\x4a\x01\x00", false) == "256"
+    assert one_shown(b"\x59\xfe", false) == "-2"
+    assert one_shown(b"\x6a\x05\xa0", false) == "bits 101"
+    assert one_shown(b"\x78", false) == "null"
+    assert one_shown(b"\x8e\x91\x01\x91\x1f\x8f", false) == "error class object, code unknown-object"
+    assert one_shown(b"\xae\x21\x05\xaf", false) == "[10]{5}"
+}
+
+test "a Trend Log Multiple numbers the kinds of value in its own way" {
+    // the same kinds, under the tags of BACnetLogMultipleRecord: boolean 0, real 1, ... any value 8
+    let all = b"\x1e\x09\x01\x1c\x3f\x80\x00\x00\x29\x02\x39\x03\x49\xfd\x5a\x05\xa0\x68\x7e\x91\x01\x91\x1f\x7f\x8e\x21\x05\x8f\x1f"
+    assert one_shown(all, true) == "true | 1.0 | 2 | 3 | -3 | bits 101 | null | error class object, code unknown-object | [10]{5}"
+}
+
+test "the records of a log itself: its status and a change of the clock" {
+    assert one_shown(b"\x0a\x05\x80", false) == "status true false false"
+    assert one_shown(b"\x0a\x05\x60", false) == "status false true true"
+    assert one_shown(b"\x9c\x40\x40\x00\x00", false) == "clock 3.0"
+    assert one_shown(b"\x0a\x05\x40", true) == "status false true false"
+    assert one_shown(b"\x2c\x40\x40\x00\x00", true) == "clock 3.0"
+}
+
+test "a kind of value that is not known is said, not guessed" {
+    assert one_shown(b"\xb9\x01", false) == "(not supported: log value with the tag 11)"
+}
+
+priv fn is_refused(octets: [u8], multiple: bool) -> bool {
+    let values: Option<Vec<Value>> = try decoded_values(octets)
+    let .Some(values) = values else { return false }
+    (try log_records_of(values.view_of(), multiple)) is .Err(_)
+}
+
+test "what is not a record is refused" {
+    assert is_refused(b"\x21\x05", false)
+    // a time without its data
+    assert is_refused(b"\x0e\xa4\x7e\x0b\x01\x07\xb4\x00\x0f\x00\x00\x0f", false)
+    // a time that is no date and time
+    assert is_refused(b"\x0e\x21\x01\x0f\x1e\x78\x1f", false)
+    // data with two values in a Trend Log
+    assert is_refused(record_with(b"\x78\x78").view_of(), false)
+    assert is_refused(record_with(b"").view_of(), false)
+    // a real of two octets, a boolean of none, a refusal without its code
+    assert is_refused(record_with(b"\x2a\x00\x00").view_of(), false)
+    assert is_refused(record_with(b"\x18").view_of(), false)
+    assert is_refused(record_with(b"\x8e\x91\x01\x8f").view_of(), false)
+}

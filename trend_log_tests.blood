@@ -1,0 +1,186 @@
+namespace bacnet
+
+// Reading logs from the one in memory of simulated/logs_tests.blood: the record with the sequence number s was made
+// at hour s % 24 and holds the real s.
+
+
+priv fn logged_words(record: LogRecord) -> str {
+    match record.entry {
+        .Data(values) => std.text.join([value.show() for value in values], "+")
+        .Status(_) => "status"
+        .TimeChange(_) => "clock"
+    }
+}
+
+/// The values of the records, separated by spaces, with "gap" at the end when there is one; or the failure in words.
+priv fn log_words(mut client: Client) -> str needs { Wire } {
+    try {
+        let log = client.read_log(plant_device(), trend_object())?
+        let words = std.text.join([logged_words(record) for record in log.records], " ")
+        if log.has_gap { "$words gap" } else { words }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+priv fn read_words(log: SimLog) -> str {
+    provide { Wire.Logger(log) } {
+        let client = Client.new()
+        log_words(mut client)
+    }
+}
+
+/// The words of the numbers `first` to `last`, as a log holds them.
+priv fn numbers(first: u64, last: u64) -> str {
+    std.text.join(["$number.0" for number in first..=last], " ")
+}
+
+test "the whole log is read in order, a page at a time" {
+    assert read_words(sim_log(3)) == numbers(1, 3)
+    assert read_words(sim_log(100)) == numbers(1, 100)
+}
+
+test "an empty log has no records and is not asked for any" {
+    let log = sent_nothing()
+    let seen = "-"
+    provide { Wire.Logger(sim_log(0)), Wire.Recorded(log) } {
+        let client = Client.new()
+        seen = log_words(mut client)
+    }
+    assert seen == ""
+    // the question for the two counts only
+    assert frames_sent(move log).len() == 1
+}
+
+test "a log whose buffer is full is read from its oldest record" {
+    let full = sim_log(250)
+    full.capacity = 100
+    assert read_words(full) == numbers(151, 250)
+}
+
+test "records added while the log is read are not waited for" {
+    let growing = sim_log(100)
+    growing.grows = 7
+    assert read_words(growing) == numbers(1, 100)
+}
+
+test "records overwritten while they are read are a gap, whether the device then answers empty or jumps ahead" {
+    for jumps in [false, true] {
+        let wrapping = sim_log(100)
+        wrapping.capacity = 100
+        wrapping.grows = 60
+        wrapping.jumps = jumps
+        // the first page holds 1 to 40; when it is read, 60 records are written and 1 to 60 are gone
+        assert read_words(wrapping) == "${numbers(1, 40)} ${numbers(61, 100)} gap"
+    }
+}
+
+test "sequence numbers go on at 1 after the largest" {
+    // 5 records up to number 2: 4294967293, 4294967294, 4294967295, 1 and 2, by their hours
+    let turning = sim_log(2)
+    turning.count = 5
+    provide { Wire.Logger(turning) } {
+        let client = Client.new()
+        let log = client.read_log(plant_device(), trend_object())?
+        assert std.text.join(["${record.time.hour}" for record in log.records], " ") == "13 14 15 1 2" && !log.has_gap
+    }
+}
+
+test "a device that gives fewer records than asked is asked again" {
+    let small = sim_log(30)
+    small.page = 7
+    assert read_words(small) == numbers(1, 30)
+}
+
+test "a device that aborts a large answer is asked for half as many, and from then on" {
+    let weak = sim_log(30)
+    weak.abort_above = 12
+    let log = sent_nothing()
+    let seen = ""
+    provide { Wire.Logger(weak), Wire.Recorded(log) } {
+        let client = Client.new()
+        seen = log_words(mut client)
+    }
+    assert seen == numbers(1, 30)
+    // the counts; 30 and 15 records aborted; then 7, 7, 7, 7 and 2
+    assert frames_sent(move log).len() == 8
+}
+
+test "a device that holds records and gives none fails, and does not go on for ever" {
+    let mute = sim_log(10)
+    mute.hides = true
+    assert read_words(mute) == "the answer cannot be read (the device gives none of the records it says it has)"
+}
+
+test "a log longer than the limit is not collected" {
+    let huge = sim_log(100_000)
+    assert read_words(huge) == "the answer is too large"
+}
+
+test "only the newest records of a log are read with a cursor for them" {
+    provide { Wire.Logger(sim_log(100_000)) } {
+        let client = Client.new()
+        let cursor = LogCursor.newest(trend_object(), 3)
+        let words: Vec<str> = []
+        while !cursor.is_finished() {
+            for record in client.read_next_log_records(plant_device(), mut cursor, 2)? { words.push(logged_words(record)) }
+        }
+        assert cursor.total == .Some(3) && !cursor.has_gap
+        assert std.text.join(words, " ") == numbers(99_998, 100_000)
+    }
+}
+
+test "a failed step leaves the cursor where it was" {
+    let steady = sim_log(10)
+    steady.drops_request = .Some(1)
+    provide { Wire.Logger(steady) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let cursor = LogCursor.new(trend_object())
+        let found: u64 = 0
+        let failures: u64 = 0
+        while !cursor.is_finished() && failures < 3 {
+            try {
+                found += client.read_next_log_records(plant_device(), mut cursor, 4)?.len()
+            } catch {
+                Error.NoAnswer => failures += 1
+                _ => ?
+            }
+        }
+        assert failures == 1 && found == 10
+    }
+}
+
+test "a Trend Log Multiple is read with one value for each logged property" {
+    let multiple = sim_log(2)
+    multiple.multiple = true
+    provide { Wire.Logger(multiple) } {
+        let client = Client.new()
+        let log = client.read_log(plant_device(), object_of(27, 1))?
+        assert log.records.len() == 2 && logged_words(log.records[1]) == "2.0+1"
+    }
+}
+
+test "read_log_records gives the records of one range with its flags" {
+    provide { Wire.Logger(sim_log(10)) } {
+        let client = Client.new()
+        let page = client.read_log_records(plant_device(), trend_object(), .Some(.Sequence { number: 9, count: 5 }))?
+        assert page.records.len() == 2 && logged_words(page.records[0]) == "9.0"
+        assert !page.first_item && page.last_item && !page.more_items && page.first_sequence == .Some(9)
+        assert page.records[0].time.hour == 9
+    }
+}
+
+test "only a trend log is read as one, and nothing is sent for another object" {
+    let log = sent_nothing()
+    let seen = ""
+    provide { Wire.Logger(sim_log(10)), Wire.Recorded(log) } {
+        let client = Client.new()
+        let read: Option<TrendLog> = try client.read_log(plant_device(), object_of(25, 1))
+        let page: Option<LogPage> = try client.read_log_records(plant_device(), object_of(0, 1), .None)
+        seen = "${read.is_none()} ${page.is_none()}"
+    }
+    assert seen == "true true"
+    assert frames_sent(move log).is_empty()
+}

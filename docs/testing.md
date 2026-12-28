@@ -35,15 +35,15 @@ frames (ReadPropertyMultiple, the BBMD functions, the network layer) is private 
 tests/simulators.sh
 ```
 
-builds the example `bacnet_reader`, then runs three parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh` and `tests/writes.sh`. It takes
+builds the example `bacnet_reader`, then runs four parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh` and `tests/logs.sh`. It takes
 about 45 seconds. It first lists everything this machine lacks, then stops.
 
 What it needs:
 
 | Needs | What for | How to get it |
 |---|---|---|
-| `unshare`, `nsenter`, `ip`, `ss` (util-linux, iproute2), `socat`, `awk`, `od`, `timeout` | the namespaces, the networks in them, real broadcasts, the checks | your package manager; `unshare -Urn true` has to work, so unprivileged user and network namespaces have to be allowed |
+| `unshare`, `nsenter`, `ip`, `ss` (util-linux, iproute2), `socat`, `awk`, `od`, `timeout`, `curl` | the namespaces, the networks in them, real broadcasts, the checks | your package manager; `unshare -Urn true` has to work, so unprivileged user and network namespaces have to be allowed |
 | the simulators of [bacnetio](https://github.com/Wobi848/bacnetio): `examples/simulated_plant`, `examples/simulated_controller` and `bacnetio`, built | two simulated devices, and the reference that `scan` and `read` are compared with | clone the repository and build them with Rust (`cargo build --bin bacnetio --example simulated_plant --example simulated_controller`); the folder to give is its `target/debug` |
 | [bacnet-stack](https://github.com/bacnet-stack/bacnet-stack) 1.8.0, its server `bacserv` built | a third device (and, in `tests/subnets.sh`, a BBMD) written by someone else | check out the tag `bacnet-stack-1.8.0` and build the server there (`make -C apps server`); the folder to give is the repository folder, which then holds `bin/bacserv` |
 
@@ -62,7 +62,7 @@ no other machine:
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`).
 
 ## What the parts check
 
@@ -82,6 +82,11 @@ priority 12 stays hidden behind it, and that releasing 8 and then 12 brings the 
 same, and on the binary output 1 (an enumeration) and a multi-state object (an unsigned number) of both. A write to the present value of an analog input must come back with the device's own error (write-access-denied), and a
 value that does not fit, a priority of 17, a release without a priority and the wildcard device must write nothing. The
 analog value of bacnet-stack has no priority array, so it is not used for the release.
+
+`tests/logs.sh` reads trend logs: the Trend Log and the Trend Log Multiple of bacnetio's plant (a day of quarter hours) and
+the Trend Log of the server of bacnet-stack, whose buffer of 1000 records is full. `bacnet_reader trend` must list the same
+times and values as the trend export of bacnetio's web server (asked with `curl` inside the namespace), record by record,
+and `--last 3` the newest three.
 
 `tests/subnets.sh` builds three subnets joined by a router (`ip_forward`, which does not forward broadcasts) and runs
 two servers of bacnet-stack 1.8.0, the first of which is a BBMD as well (it was built with BBMD support; no

@@ -1,1 +1,1 @@
-{"affine": ["bacnet.Client"]}
+{"affine": ["bacnet.Client", "bacnet.LogCursor"]}

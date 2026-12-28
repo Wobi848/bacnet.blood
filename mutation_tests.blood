@@ -93,6 +93,7 @@ priv fn valid_frames() -> Vec<Vec<u8>> {
     frames.push(rejection_frame(1, 42))
     frames.push(i_have(object_of(0, 1), "Supply air temp", .None))
     frames.push(handed_on(address(3), i_am(21, .None).view_of()))
+    frames.append_cloned(log_frames())
     frames
 }
 
@@ -124,6 +125,14 @@ priv fn shown_length(incoming: Incoming) -> u64 {
         .BvlcResult { code } => Error.BbmdRefused { code }.show().len()
         .RouterRejected { reason, network } => Rejection { address: address(1), network, reason }.show().len()
         .IHave { device, object, name } => device.show().len() + object.show().len() + printable_text(name ?? "").len()
+        .Range { object, page, .. } => {
+            let length = object.show().len() + Value.show_list(page.items).len()
+            for multiple in [false, true] {
+                let records: Option<Vec<LogRecord>> = try log_records_of(page.items.view_of(), multiple)
+                for record in records ?? [] { length += record.time.show().len() + logged_length(record) }
+            }
+            length
+        }
         _ => 0
     }
 }
@@ -241,7 +250,7 @@ priv fn final_count(move counter: std.sync.Shared<std.sync.Mutex<u64>>) -> u64 {
 /// What the network behind it hands out, changed in most cases, drawn from the word in `state` (the seed
 /// at first); a run that sends and receives more than
 /// `OPERATION_BUDGET` times is broken off with a broken socket, so that a client that does not end is seen.
-priv layer Wire.Mutated(state: std.sync.Shared<std.sync.Mutex<u64>>, counter: std.sync.Shared<std.sync.Mutex<u64>>): Wire needs { Wire } {
+pub layer Wire.Mutated(state: std.sync.Shared<std.sync.Mutex<u64>>, counter: std.sync.Shared<std.sync.Mutex<u64>>): Wire needs { Wire } {
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
         count_operation(counter)?
         Wire.send(to, frame)?

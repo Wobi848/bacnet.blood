@@ -1,0 +1,40 @@
+namespace bacnet
+
+// The parts of mutation_tests.blood that belong to trend logs.
+
+/// The answers to a ReadRange of a Trend Log and of a Trend Log Multiple.
+priv fn log_frames() -> Vec<Vec<u8>> {
+    let multiple = sim_log(3)
+    multiple.multiple = true
+    [range_answer(1, object_of(20, 1), sim_log(3), 1, 3), range_answer(2, object_of(27, 1), multiple, 1, 3)]
+}
+
+priv fn logged_length(record: LogRecord) -> u64 {
+    let length: u64 = 0
+    if record.entry is .Data(values) {
+        for value in values { length += value.show().len() }
+    }
+    length
+}
+
+priv fn operations_reading_a_log(seed: u64) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    let log = sim_log(90)
+    log.grows = 3
+    log.capacity = 100
+    provide { Wire.Logger(log), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        let read: Option<TrendLog> = try client.read_log(plant_device(), object_of(20, 1))
+        if read is .Some(whole) { assert whole.records.len() <= MAX_LOG_RECORDS }
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+test "a client reading a trend log whose answers are changed does not crash and comes to an end" {
+    for seed in 0..SEEDS / 10 {
+        let operations = operations_reading_a_log(seed)
+        assert operations > 0 && operations <= OPERATION_BUDGET
+    }
+}

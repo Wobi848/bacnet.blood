@@ -188,6 +188,32 @@ test "the writing examples are accepted by a device that takes writes, and say w
     }
 }
 
+fn read_a_trend(mut client: bacnet.Client, device: bacnet.Device, log: bacnet.ObjectId) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let lines: Vec<str> = []
+    for record in client.read_log(device, log)?.records {
+        if record.entry is .Data(values) { lines.push("${record.time.show()} ${std.text.join([value.show() for value in values], ", ")}") }
+    }
+    lines
+}
+
+fn count_the_newest(mut client: bacnet.Client, device: bacnet.Device, log: bacnet.ObjectId) -> u64 needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let cursor = bacnet.LogCursor.newest(log, 100)
+    let count: u64 = 0
+    while !cursor.is_finished() {
+        count += client.read_next_log_records(device, mut cursor, bacnet.RECORDS_PER_REQUEST)?.len()
+    }
+    count
+}
+
+test "the trend log examples read the records of a log in memory" {
+    provide { Wire.Logger(sim_log(3)) } {
+        let client = Client.new()
+        let lines = read_a_trend(mut client, plant_device(), object_of(20, 1))?
+        assert lines.len() == 3 && lines[0] == "2026-11-01 (Sun) 01:00:00.00 1.0"
+        assert count_the_newest(mut client, plant_device(), object_of(20, 1))? == 3
+    }
+}
+
 /// The pages that may hold a Blood block: the README and every page of docs/ (`tests/structure.sh` sees to it that none is missing).
 priv fn documents() -> Vec<str> {
     [
@@ -208,6 +234,7 @@ priv fn documents() -> Vec<str> {
         "docs/roadmap.md"
         "docs/several-devices.md"
         "docs/testing.md"
+        "docs/trend-logs.md"
         "docs/writing.md"
     ]
 }
@@ -232,8 +259,8 @@ test "every Blood block of the README and of the pages of docs is in this file" 
                 blocks += 1
             }
         }
-        // the README has 7 blocks, the pages 10 more
-        assert blocks >= 17
+        // the README has 7 blocks, the pages 12 more
+        assert blocks >= 19
     }
 }
 
