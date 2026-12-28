@@ -13,8 +13,6 @@
 
 </div>
 
-> Not published yet: the repository `Wobi848/bacnet.blood` named below does not exist until the first release. <!-- remove this line at the release -->
-
 > [!WARNING]
 > **Not for production yet.** Blood is early pre-alpha and changes without backward compatibility, and so may this
 > library. It has been checked only against simulators and bacnet-stack, **never on real equipment**. Do not point

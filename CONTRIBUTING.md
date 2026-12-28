@@ -26,7 +26,10 @@ post. Use `192.168.10.x` and names like `AHU-01`.
 
 ## Build and test
 
-You need only Blood 0.0.26 (other versions are not tried):
+You need only Blood 0.0.26 (other versions are not tried). Download the archive for your system from
+[release v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), compare it with `SHA256SUMS.txt` from
+the same page, unpack it into a folder of its own and put that folder on your `PATH`. Only Linux x86-64 was tried.
+
 
 ```sh
 blood check && blood lint && blood test && tests/structure.sh
@@ -36,6 +39,12 @@ The unit tests run in a few seconds and use no network: they work on byte sequen
 network. The tests against simulators and bacnet-stack run `tests/simulators.sh` in network namespaces;
 what they need and how to run them is in [docs/testing.md](docs/testing.md). CI runs the commands above
 for every pull request.
+
+## Working with AI tools
+
+AI help is welcome; much of this library was written with it. Whoever opens the pull request has read and
+understood the change, has run the checks, and answers for it. [AGENTS.md](AGENTS.md) holds the rules that
+coding agents are given.
 
 ## Rules for a change
 
