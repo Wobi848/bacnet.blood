@@ -43,7 +43,7 @@ README names what it can and cannot do, and a review found nothing open.
 |---|---|---|
 | 1 Core | Who-Is, I-Am, ReadProperty, simple values, devices behind routers | - |
 | 2 Library | package `bacnet`, deliberate public interface, typed errors, docs, licence | 0.1.0 |
-| 3 Reading well | all value types, constructed values, ReadPropertyMultiple, segmented answers, second reference device | 0.2.0 |
+| 3 Reading well (done) | all value types, constructed values, ReadPropertyMultiple, segmented answers, second reference device | 0.2.0 |
 | 4 Whole networks | BBMD and foreign device, Who-Is ranges, Who-Has, routers, several requests at once | 0.3.0 |
 | 5 Living data | COV subscriptions, alarms and events, ReadRange for trend logs, schedules | 0.4.0 |
 | 6 Writing | WriteProperty with priority and release, simulators only | 0.5.0 |

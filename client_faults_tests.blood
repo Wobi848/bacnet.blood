@@ -190,6 +190,31 @@ test "answers made of empty segments, or of segments that come on their own, are
     }
 }
 
+test "an answer that goes on past the time for all its segments is given up, though every segment came in time" {
+    provide { Wire.Memory(.SegmentsDrip) } {
+        let client = Client.new()
+        // 64 segments, one a second, would take 64 s; all of them are allowed 32 s
+        client.options.segment_timeout_ns = 500_000_000
+        assert failure_of_list(mut client) == "no answer"
+    }
+}
+
+test "a device whose station address is over 255 octets is refused as too large, and nothing is sent" {
+    let behind_router = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .Some(Station { network: 42, address: [7 for _ in 0..256] }), max_apdu: .None }
+    let log = sent_nothing()
+    provide { Wire.Memory(.Healthy), Wire.Recorded(log) } {
+        let client = Client.new()
+        let read_failed = try { client.read(behind_router, object_of(8, PLANT_INSTANCE), PROPERTY_OBJECT_NAME, .None)?.len() == 0 } catch {
+            Error.TooLarge => true
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } => false
+            std.sys.IoError { .. } => false
+        }
+        assert read_failed
+        for line in read_many_lines_of(mut client, behind_router, plant_specs()) { assert line.contains("!the answer is too large") }
+    }
+    assert frames_sent(move log).is_empty()
+}
+
 /// The three properties that stand for several.
 priv fn many_names() -> Vec<PropertyRef> {
     [PropertyRef { property: PROPERTY_ALL, index: .None }, PropertyRef { property: PROPERTY_REQUIRED, index: .None }, PropertyRef { property: PROPERTY_OPTIONAL, index: .None }]

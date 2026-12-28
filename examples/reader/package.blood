@@ -1,6 +1,6 @@
 Package {
     name: "bacnet_reader"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "bacnet_reader.main"
     caps: [.Net, .Clock, .Stdio, .Env]
     deps: [Dep { name: "bacnet", source: .Path { path: "../.." }, caps: [.Net, .Clock] }]

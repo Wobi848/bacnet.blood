@@ -1,32 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - not published
 
-First version of the library.
-
-- The repository is the library package `bacnet` (project `blood-bacnet`). The command line reader
-  is the example `examples/reader`, a workspace member that uses only the public interface.
-- Public interface: `Client` (read, identify, object list entries, names), `search`, `Options`
-  (timeout and attempts, with defaults), `Device`, `ObjectId`, `Value`, `Station`, and the encoder and decoder
-  (`who_is`, `read_property`, `parse`, `Answer`, `Incoming`) that need no socket.
-- Typed errors: `Error` (no answer, error with class and code, reject, abort, segmented, bad
-  message) instead of ready-made texts. A broken socket is a `std.sys.IoError`.
-- The network is the service `Wire`; `Wire.Udp` is the real one. A test can provide a layer of its own.
-- `Wire.Udp` needs no `ffi` and no `SO_REUSEADDR`. The socket that hears broadcasts is bound to
-  the broadcast addresses (255.255.255.255 and the subnet's, named by the caller) and exists only for a
-  search. A second program on the same address and port fails with a plain message, a search no longer
-  lists devices of other networks, and reading no longer needs the broadcast listener.
-- Capabilities: `.Net` and `.Clock` only.
-- `scan --broadcast ADDRESS` names the subnet's broadcast address to hear (and is the default
-  target); `--target` never changes what is heard, so a directed broadcast into another subnet works.
-  `scan --bind` without `--broadcast` says that answers to the subnet's broadcast address are not heard.
-- `search` and `who_is` take a `Delivery` (`.Broadcast` or `.Direct`) instead of a boolean.
-- `Client.new()` needs the `Wire` and starts the invoke IDs from its clock; the README passes `mut client` on.
-- `ObjectId` keeps its bits private: build one with `ObjectId.new(kind, instance)`, which refuses
-  numbers that do not fit, with an `ObjectIdError` of its own; read them with `kind()` and `instance()`.
-- Two searches of one host collide on 255.255.255.255 even from different addresses; the example says so.
-
-### Reading well (milestone 3)
+Reading many values.
 
 - Values: `Value` gains `OctetString`, `BitString`, `Date`, `Time`, `Tagged` and `Constructed` (a tree,
   at most `MAX_VALUE_DEPTH` = 16 deep); text in UCS-2 and UCS-4 is read as well as UTF-8 and ISO 8859-1.
@@ -53,13 +29,45 @@ First version of the library.
   `Device` gains `max_apdu` (from the I-Am, 480 when unknown) and requests are split to fit it.
 - `Client.list_objects` falls back to index by index on any failure but a silent device;
   `EntryCursor` and `Client.read_next_entries` give entries batch by batch; ReadPropertyMultiple is
-  given up only for reject/abort/error "unrecognized service"; only an answer that is too large halves the
+  given up (for this `Client`) only after a reject "unrecognized service" or the error "service request denied" of the
+  class services; after any other refusal the properties are read one by one this time and it is asked again the next time; only an answer that is too large halves the
   request, any other refusal makes `read_many` read the properties one by one;
   `ReadSpec` with ALL/REQUIRED/OPTIONAL is supported, but is never read with ReadProperty (the standard
   forbids it): when the device cannot answer it as ReadPropertyMultiple, or the request does not fit an APDU
   or a frame, the property fails in its `Outcome` (`Error.TooLarge` when it is too large); the object list's length is limited (`MAX_LISTED_OBJECTS`).
+- `Error.TooLarge` is also returned for an object list of more than `MAX_LISTED_OBJECTS` (16,384) objects, and for a device
+  whose station address is longer than 255 octets (nothing is sent).
+- `read_property_multiple` fails with `RequestTooLarge { octets }` for a request that no frame holds: more than
+  `MAX_REQUEST_OCTETS` (65,000) octets of service parameters, or a station address of more than 255 octets.
+  `Client.read_many` never builds one.
 - Example: `read` shows lines as batches come, and has `--max-apdu N`.
 - Example: `read` needs a few requests instead of three per object (see the README for the numbers);
   `--batch N` and `--one-by-one`.
 - `tests/simulators.sh` also runs the server of bacnet-stack 1.8.0 (device 3001), compares `read` in all
   its modes, counts the requests, and runs the three devices side by side.
+
+## 0.1.0 - not published
+
+First version of the library.
+
+- The repository is the library package `bacnet` (project `blood-bacnet`). The command line reader
+  is the example `examples/reader`, a workspace member that uses only the public interface.
+- Public interface: `Client` (read, identify, object list entries, names), `search`, `Options`
+  (timeout and attempts, with defaults), `Device`, `ObjectId`, `Value`, `Station`, and the encoder and decoder
+  (`who_is`, `read_property`, `parse`, `Answer`, `Incoming`) that need no socket.
+- Typed errors: `Error` (no answer, error with class and code, reject, abort, segmented, bad
+  message) instead of ready-made texts. A broken socket is a `std.sys.IoError`.
+- The network is the service `Wire`; `Wire.Udp` is the real one. A test can provide a layer of its own.
+- `Wire.Udp` needs no `ffi` and no `SO_REUSEADDR`. The socket that hears broadcasts is bound to
+  the broadcast addresses (255.255.255.255 and the subnet's, named by the caller) and exists only for a
+  search. A second program on the same address and port fails with a plain message, a search no longer
+  lists devices of other networks, and reading no longer needs the broadcast listener.
+- Capabilities: `.Net` and `.Clock` only.
+- `scan --broadcast ADDRESS` names the subnet's broadcast address to hear (and is the default
+  target); `--target` never changes what is heard, so a directed broadcast into another subnet works.
+  `scan --bind` without `--broadcast` says that answers to the subnet's broadcast address are not heard.
+- `search` and `who_is` take a `Delivery` (`.Broadcast` or `.Direct`) instead of a boolean.
+- `Client.new()` needs the `Wire` and starts the invoke IDs from its clock; the README passes `mut client` on.
+- `ObjectId` keeps its bits private: build one with `ObjectId.new(kind, instance)`, which refuses
+  numbers that do not fit, with an `ObjectIdError` of its own; read them with `kind()` and `instance()`.
+- Two searches of one host collide on 255.255.255.255 even from different addresses; the example says so.

@@ -211,6 +211,8 @@ priv enum Attempt {
 
 /// Sends the request and waits for its answer, as often as `options` say.
 priv fn Client.exchange(mut client: Client, device: Device, request: Request) -> Reply needs { Wire } fails { std.sys.IoError } {
+    // a station address is in a field of one octet: a longer one cannot be sent
+    if device.station is .Some(station) && station.address.len() > MAX_STATION_ADDRESS { return .Failed(Error.TooLarge) }
     let invoke = client.take_invoke()
     let attempts = if client.options.attempts == 0 { 1 } else { client.options.attempts }
     for _ in 0..attempts {
