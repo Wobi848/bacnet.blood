@@ -6,6 +6,10 @@ namespace bacnet
 /// aborted, and the request fails with `Error.TooLarge`.
 pub const MAX_ANSWER_OCTETS: u64 = 65_536
 
+/// The most segments of one answer this library takes, as the request says (64). More abort the
+/// request with `Error.TooLarge`.
+pub const MAX_ANSWER_SEGMENTS: u64 = 64
+
 /// What to send back for a segment: a SegmentACK for `sequence`, the last segment that came in order,
 /// with the window the device proposed; `negative` when a segment was missed and the device is to
 /// go on after `sequence`.
@@ -42,31 +46,43 @@ priv fn start_assembly() -> Assembly {
     Assembly { service: 0, data, count: 0, next: 0, acknowledged: 255 }
 }
 
-/// Takes the next segment of the answer. A segment out of order is not taken: one that repeats a
-/// segment of the current window is ignored, any other asks the device (with a negative
+/// Takes the next segment of the answer. The first segment is acknowledged at once, whatever window
+/// the device proposed: the device sends nothing else until then (clause 5.4.4). After it a
+/// SegmentACK is due when a window is full, and at the last segment. A segment out of order is not
+/// taken: one that repeats a segment of the current window is ignored, the last one acknowledged is
+/// acknowledged again (its SegmentACK was lost), any other asks the device (with a negative
 /// acknowledgement) to go on after the last one that came in order. A segment that changes the
-/// service fails with `Error.Segmented`; more than `MAX_ANSWER_OCTETS` octets fail with `Error.TooLarge`.
+/// service fails with `Error.Segmented`; more than `MAX_ANSWER_OCTETS` octets or `MAX_ANSWER_SEGMENTS`
+/// segments fail with `Error.TooLarge`, so that segments without octets cannot go on for ever.
 priv fn accept_segment(mut assembly: Assembly, sequence: u8, window: u8, more: bool, service: u8, data: [u8]) -> Reaction fails { Error } {
     let proposed = if window == 0 { 1 } else { window }
-    if sequence != assembly.next {
-        // nothing came yet, so there is no segment to name; the device sends again by itself
-        if assembly.count == 0 || is_repeat_in_window(assembly, sequence) { return Reaction { acknowledgement: .None, complete: false } }
-        return Reaction { acknowledgement: .Some(Acknowledgement { sequence: assembly.next.wrapping_sub(1), window: proposed, negative: true }), complete: false }
-    }
+    if sequence != assembly.next { return assembly.react_to_out_of_order(sequence, proposed) }
     if assembly.count > 0 && service != assembly.service { fail Error.Segmented }
+    if assembly.count >= MAX_ANSWER_SEGMENTS { fail Error.TooLarge }
     if assembly.data.len() + data.len() > MAX_ANSWER_OCTETS { fail Error.TooLarge }
+    let is_first = assembly.count == 0
     assembly.service = service
     assembly.data.push_bytes(data)
     assembly.count += 1
     assembly.next = sequence.wrapping_add(1)
     let received_in_window = sequence.wrapping_sub(assembly.acknowledged).to_u64()
-    if more && received_in_window < proposed.to_u64() { return Reaction { acknowledgement: .None, complete: false } }
+    if more && !is_first && received_in_window < proposed.to_u64() { return Reaction { acknowledgement: .None, complete: false } }
     assembly.acknowledged = sequence
     Reaction { acknowledgement: .Some(Acknowledgement { sequence, window: proposed, negative: false }), complete: !more }
 }
 
-/// True when `sequence` is one of the segments received in the current window (clause 5.4.2.2).
-priv fn is_repeat_in_window(assembly: Assembly, sequence: u8) -> bool {
+priv fn Assembly.react_to_out_of_order(mut assembly: Assembly, sequence: u8, window: u8) -> Reaction {
+    let silent = Reaction { acknowledgement: .None, complete: false }
+    // nothing came yet, so there is no segment to name; the device sends again by itself
+    if assembly.count == 0 { return silent }
     let received = assembly.next.wrapping_sub(1).wrapping_sub(assembly.acknowledged)
-    received != 0 && sequence.wrapping_sub(assembly.acknowledged) <= received
+    // a segment of the window that is coming in
+    if received != 0 && sequence.wrapping_sub(assembly.acknowledged) <= received { return silent }
+    if sequence == assembly.acknowledged {
+        return Reaction { acknowledgement: .Some(Acknowledgement { sequence, window, negative: false }), complete: false }
+    }
+    // the next window starts after the last segment in order
+    let last = assembly.next.wrapping_sub(1)
+    assembly.acknowledged = last
+    Reaction { acknowledgement: .Some(Acknowledgement { sequence: last, window, negative: true }), complete: false }
 }
