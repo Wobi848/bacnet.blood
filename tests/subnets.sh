@@ -196,10 +196,10 @@ check_frames_on_the_wire() {
     echo "ok: the question for routers to one network and the question for an object by name arrive as the standard encodes them"
 }
 
-# The reader deletes its entry at the BBMD right after the search, so that neither the naming of the
-# devices nor the output can let it run out: also when the output cannot be written (stdout is /dev/full, so the
+# The reader deletes its entry at the BBMD also when the output cannot be written (stdout is /dev/full, so the
 # first line fails to be written), and when the search fails (a BBMD that registers the host and refuses
-# to distribute the search, as one that forgot the host does).
+# to distribute the search, as one that forgot the host does). That the deletion comes before the output
+# is not tested here.
 check_entry_deleted_early() {
     local own=10.30.1.7 code=0 table
     timeout 30 "$reader" scan --bbmd "$bbmd_ip" --bind "$own" --wait 2 >/dev/full 2>"$work/cut.err" || code=$?

@@ -12,9 +12,8 @@ tests/structure.sh
 `blood check`, `blood lint` and `blood test` need Blood 0.0.25 and nothing more: no network, no other
 program. About 300 tests run in a couple of seconds. They work on byte sequences written out from
 ASHRAE 135, on frames that are cut, hostile or changed (`mutation_tests.blood`), and on a network
-in memory. `tests/structure.sh` needs only a shell: it checks the rules in [CLAUDE.md](../CLAUDE.md) that the
-compiler does not (no file over 400 lines, no use of `Wire` or `Client` in the files of values and messages,
-`pub` or `priv` on every item). CI runs these four commands.
+in memory. `tests/structure.sh` needs only a shell and `blood map`: it checks the rules in [layout.md](layout.md) that the
+compiler does not (no file over 400 lines, no file that uses a name of a higher layer, `pub` or `priv` on every item and field). CI runs these four commands.
 
 The unit tests cover tags, values, frames (byte sequences written out from ASHRAE 135), cut-off frames,
 hostile lengths and random frames, valid frames that are cut, repeated, flipped or set to telling octets
@@ -83,9 +82,9 @@ not a broken search), that `scan --bbmd` finds both, with and without a range, t
 that `bbmd` shows an entry registered by hand with its time to live (the BBMD counts 30 seconds of grace more) and the
 Broadcast Distribution Table, that a silent BBMD is reported, that out-of-range input is refused, and that the frame of
 a search of one remote network, with hops and a range, the question for routers to one network and the Who-Has for a name arrive as the
-standard encodes them, and that the reader deletes its entry at the BBMD right after the search, also when its output cannot be
+standard encodes them, and that the reader deletes its entry at the BBMD also when its output cannot be
 written (`/dev/full`) and when the search fails (a BBMD of `socat` and a shell script that registers the host and refuses to
-distribute). The router program of bacnet-stack is not built here (only its server), so there is no independent BACnet router: `routers` is checked against a
+distribute; there the BBMD sees registration, search and deletion in that order). That the deletion comes before the first line of output is not tested; the code does it in that order. The router program of bacnet-stack is not built here (only its server), so there is no independent BACnet router: `routers` is checked against a
 router made of `socat` and a shell script, which proves what the reader sends, hears and shows, not that the standard is read right;
 that is for the unit tests with the bytes of the standard. Who-Has is checked against the independent implementations: the controller of
 bacnetio and the server of bacnet-stack answer `find` by name and by identifier. Answers from behind a router are covered by the unit tests only. Both servers answered the search

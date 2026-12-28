@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Checks the rules of the structure that the compiler does not check (see CLAUDE.md):
+# Checks the rules of the structure that the compiler does not check (see docs/layout.md):
 #   1. no .blood or .sh file has more than 400 lines;
-#   2. the files of the layers `values` and `messages` do not use `Wire` or `Client`
-#      (dependencies go one way: values -> messages -> network -> client -> services);
+#   2. every library file (a .blood file that is no test, in any folder but examples/) is in a layer below, and a file
+#      of a layer does not use a name that a file of a higher layer defines (values -> messages -> network -> client
+#      -> services, one way); the names come from `blood map`;
 #   3. every page of docs/ is named in readme_tests.blood, which checks the Blood blocks of the pages;
 #   4. every top-level item and every field of a struct in a library file says `pub` or `priv`
-#      (a bare item is public in Blood today), and every library file is in a layer below.
-# It needs no network and no compiler. Usage: tests/structure.sh
+#      (a bare item is public in Blood today).
+# It needs Blood on the PATH and no network. Usage: tests/structure.sh
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,11 +15,14 @@ cd "$root"
 
 max_lines=400
 
-values="tag.blood object_id.blood value.blood error.blood"
-messages="device.blood message.blood network_message.blood query.blood bvlc.blood multiple.blood segment.blood"
-network="wire.blood"
-client="client.blood request.blood"
-services="search.blood read_many.blood names.blood several.blood foreign.blood router.blood who_has.blood entries.blood"
+# The layers, lowest first; each is a list of files.
+layers=(
+    "tag.blood object_id.blood value.blood error.blood"
+    "device.blood message.blood network_message.blood query.blood bvlc.blood multiple.blood segment.blood"
+    "wire.blood"
+    "client.blood request.blood"
+    "search.blood read_many.blood names.blood several.blood foreign.blood router.blood who_has.blood entries.blood"
+)
 
 problems=0
 complain() {
@@ -26,35 +30,86 @@ complain() {
     problems=$((problems + 1))
 }
 
+# What a comment says is no use of a name.
+code_of() { grep -v '^[[:space:]]*//' "$1" | sed 's|[[:space:]]//.*$||'; }
+
+# 1
 while IFS= read -r file; do
     lines=$(wc -l <"$file")
     [ "$lines" -le "$max_lines" ] || complain "$file has $lines lines, at most $max_lines are allowed: split it by what it is responsible for"
 done < <(find . \( -name '*.blood' -o -name '*.sh' \) -not -path './.git/*' | sed 's|^\./||' | sort)
 
-for file in $values $messages; do
-    # comments may speak of them; only code may not use them
-    if grep -v '^[[:space:]]*//' "$file" | grep -qwE 'Wire|Client'; then
-        complain "$file is in the layer of values or messages and uses Wire or Client"
-    fi
+# 2
+mapfile -t library < <(find . -name '*.blood' -not -name '*_tests.blood' -not -name package.blood -not -name workspace.blood \
+    -not -path './examples/*' -not -path './.git/*' | sed 's|^\./||' | sort)
+declare -A layer_of
+for number in "${!layers[@]}"; do
+    for file in ${layers[$number]}; do layer_of[$file]=$number; done
+done
+for file in "${library[@]}"; do
+    [ -n "${layer_of[$file]:-}" ] || complain "$file is in no layer: add it to the lists of layers in tests/structure.sh (and say what it is for in docs/layout.md)"
+done
+for file in "${!layer_of[@]}"; do
+    [ -f "$file" ] || complain "$file is named in tests/structure.sh but does not exist"
+done
+# The first part of the name of every item that a layer defines ("bacnet.Client.read" is "Client").
+defined=$(blood map --sig --all --json | jq -r '.sigs[] | "\(.file) \(.name | sub("^bacnet\\."; "") | split(".")[0])"' | sort -u)
+for file in "${!layer_of[@]}"; do
+    own=${layer_of[$file]}
+    own_names=$(while read -r where name; do
+        [ "${layer_of[$where]:-$own}" -le "$own" ] && echo "$name"
+    done <<<"$defined" | sort -u)
+    code=$(code_of "$file")
+    while read -r where name; do
+        [ "${layer_of[$where]:-0}" -gt "$own" ] || continue
+        # the variant `Error.Device` is no use of the type `Device`
+        [ "$file:$name" != "error.blood:Device" ] || continue
+        grep -qx "$name" <<<"$own_names" && continue
+        # a dot before the name is a method or a field of something else
+        if grep -qE "(^|[^.A-Za-z0-9_])$name([^A-Za-z0-9_]|\$)" <<<"$code"; then
+            complain "$file is in a lower layer than $where and uses $name from it (dependencies go values -> messages -> network -> client -> services)"
+        fi
+    done <<<"$defined"
 done
 
+# 3
 for page in docs/*.md; do
     grep -q "\"$page\"" readme_tests.blood || complain "$page is not in the list of readme_tests.blood: its Blood blocks would not be checked"
 done
 
-known=" $values $messages $network $client $services "
-for file in *.blood; do
-    case "$file" in *_tests.blood | package.blood | workspace.blood) continue ;; esac
-    case "$known" in *" $file "*) ;; *) complain "$file is in no layer: add it to the lists in tests/structure.sh" ;; esac
+# 4
+item='^(@[A-Za-z_.]+(\([^)]*\))? *)*(const|fn|struct|enum|service|layer|linear|type|trait) '
+for file in "${library[@]}"; do
     while IFS=: read -r number text; do
         complain "$file:$number: an item without pub or priv: $text"
-    done < <(grep -nE '^(const|fn|struct|enum|service|layer|linear|type|trait) ' "$file" || true)
+    done < <(grep -nE "$item" "$file" || true)
+    # the body of every struct, from its brace to the closing one, with the comments and the attributes taken out
     while IFS=: read -r number text; do
-        complain "$file:$number: a field without pub or priv:$text"
+        complain "$file:$number: a field without pub or priv: $text"
     done < <(awk '
-        /^(pub |priv )?(linear )?struct .*\{$/ { inside = 1; next }
-        /^}/ { inside = 0 }
-        inside && /^    [a-z_]+:/ { printf "%d:%s\n", FNR, $0 }
+        function bare_fields(body,    rest, name) {
+            rest = body
+            while (match(rest, /(^|[{,])[ ]*(pub |priv )?[a-z_][a-z0-9_]*[ ]*:/)) {
+                name = substr(rest, RSTART, RLENGTH)
+                rest = substr(rest, RSTART + RLENGTH)
+                if (name !~ /(pub|priv) /) { sub(/^[{,][ ]*/, "", name); print start ":" name; }
+            }
+        }
+        inside == 0 && /^(@[^ ]+ )*(pub |priv )?(linear )?struct [A-Za-z0-9_<>, :]*[ ]*\{/ {
+            inside = 1; depth = 0; body = ""; start = FNR
+            line = $0; sub(/^[^{]*/, "", line)
+            $0 = line
+        }
+        inside {
+            line = $0
+            if (line ~ /^[ ]*\/\//) next
+            sub(/[ ]\/\/.*$/, "", line)
+            gsub(/@[A-Za-z_.]+\([^)]*\)/, "", line)
+            opened = gsub(/\{/, "{", line); closed = gsub(/\}/, "}", line)
+            depth += opened - closed
+            body = body line ","
+            if (depth <= 0) { bare_fields(body); inside = 0 }
+        }
     ' "$file")
 done
 

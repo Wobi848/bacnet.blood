@@ -16,7 +16,10 @@ is silent when asked for its name took three attempts of a second each, twenty t
 - **Each answer goes to the request it belongs to**, matched by the address, the station and the invoke ID (and, as
   before, by what was asked); a stray, late or foreign datagram is dropped. Segmented answers are put together as before.
 - A device that refuses, is silent or cannot be sent to fails only its own reading (`Outcome.Failed`, `Problem`,
-  `DeviceEntries.interrupted`); only a broken socket fails the call.
+  `DeviceEntries.interrupted`). Cannot be sent to is a station address of more than 255 octets (`Error.TooLarge`) or an
+  address that the socket refuses (no route, port 0; `Error.Unreachable`); `std.sys.IoError` does not name the address, so
+  they are told by the kind of the error (invalid, denied, not permitted, network or host unreachable, address not
+  available). Any other error of the socket still fails the call.
 
 ```blood
 fn name_many_devices(mut client: bacnet.Client, devices: Vec<bacnet.Device>) -> Vec<bacnet.Named> needs { bacnet.Wire } fails { std.sys.IoError } {
@@ -36,10 +39,12 @@ fn read_entries_of_many_devices(mut client: bacnet.Client, mut jobs: Vec<bacnet.
 
 `read_at_once(reads)` gives the `Outcome` of each `DeviceRead` in order. `read_next_entries_at_once(mut jobs, per_request)` is one step: it
 asks every unfinished `DeviceEntries` for its next `per_request` objects with one ReadPropertyMultiple, and adds the
-entries to the job, so the caller can show them as they come and stop between steps. A device that stays silent is
-`interrupted` with `Error.NoAnswer`; one that refuses, is known to take no ReadPropertyMultiple, or whose request does not
-fit its APDU is read by `read_entry_batch` after the others have been asked. That fallback is one device after the other, and the
-one-device functions are also the ones that find out whether a silent device merely drops ReadPropertyMultiple.
+entries to the job, so the caller can show them as they come and stop between steps. A device that does not answer is asked
+for one property by ReadProperty (one attempt), together with the other silent ones: when it answers it drops
+ReadPropertyMultiple and is read one by one, as `read_entries` does it; when it is silent again it is `interrupted` with
+`Error.NoAnswer`, and so is one that answered ReadPropertyMultiple before. A silent device thus costs its attempts and
+one more wait, beside the others. One that refuses, is known to take no ReadPropertyMultiple, or whose request does not
+fit its APDU is read by `read_entry_batch` after the others have been asked, one device after the other.
 
 **Why this design.** There is no thread and no task: one loop in the caller's call holds the open requests (at most the
 limit), waits for the next datagram or for the nearest end of an attempt, and hands the datagram to the request that waits for

@@ -57,10 +57,15 @@ priv fn run_reads(members: Vec<Member>, reads: Vec<DeviceRead>) -> CrowdRun {
 
 /// The entries of the plant's objects from every member, `per_request` at a time, until every job is finished or `ROUNDS` rounds are over.
 priv fn run_entries(members: Vec<Member>, per_request: u64) -> CrowdRun {
+    run_entries_of(members.clone(), devices_of(members), per_request)
+}
+
+/// Like `run_entries`, for the given devices of the members (to change what a client knows of them).
+priv fn run_entries_of(members: Vec<Member>, devices: Vec<Device>, per_request: u64) -> CrowdRun {
     let state = new_crowd()
     let counted = provide { Wire.Crowd(members.clone(), state) } {
         let client = Client.new()
-        let jobs: Vec<DeviceEntries> = [DeviceEntries.new(device_of(member.clone()), plant_objects()) for member in members]
+        let jobs: Vec<DeviceEntries> = [DeviceEntries.new(device.clone(), plant_objects()) for device in devices]
         let rounds: u64 = 0
         let completed = try {
             while !all_finished(jobs) && rounds < 20 {
@@ -70,7 +75,7 @@ priv fn run_entries(members: Vec<Member>, per_request: u64) -> CrowdRun {
             true
         } catch {
             std.sys.IoError { .. } => false
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => false
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => false
         }
         // a run that failed has no jobs, so that the test that looks at them fails
         if !completed { jobs = [] }
@@ -218,8 +223,8 @@ test "the entries of several devices are read at once, a silent one is interrupt
         assert run.jobs[index].entries[1].name == .Some("Supply air temp")
     }
     assert run.jobs[1].entries.is_empty() && run.jobs[1].interrupted == .Some(Error.NoAnswer)
-    // the silent device's three seconds run beside the others
-    assert run.nanoseconds <= 4 * SECOND_NS
+    // the silent device's three seconds and the probe's one run beside the others
+    assert run.nanoseconds <= 5 * SECOND_NS
     assert run.facts.doubled == 0
 }
 
@@ -231,7 +236,7 @@ test "the entries one device gives at once are those it gives alone" {
         let client = Client.new()
         let entries: Vec<Entry> = try { client.read_entries(device_of(members[0].clone()), plant_objects(), 2)? } catch {
             std.sys.IoError { .. } => []
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => []
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => []
         }
         entries
     }
@@ -247,5 +252,106 @@ test "the entries one device gives at once are those it gives alone" {
 test "a new client asks as many devices at once as the default says" {
     provide { Wire.Heard([]) } {
         assert Client.new().devices_at_once == DEFAULT_DEVICES_AT_ONCE
+    }
+}
+
+test "silent devices count against the limit: twenty of them are asked eight at a time" {
+    let run = run_names(crowd_of(lasts_up_to(20).view_of(), .Silent), 8)
+    assert run.named.len() == 20
+    // eight, eight and four, each wave waiting out every attempt: with no count it would be one wave
+    assert run.nanoseconds == 3 * Options.default().timeout_ns * Options.default().attempts
+    assert run.facts.most_open == 8 && run.facts.doubled == 0
+}
+
+test "a silent device is never asked a second thing while its first is open" {
+    let members: Vec<Member> = [member(1, .Silent), member(2, .Prompt)]
+    let silent = device_of(members[0].clone())
+    let prompt = device_of(members[1].clone())
+    let reads: Vec<DeviceRead> = [
+        DeviceRead { device: silent.clone(), object: silent.id, property: PROPERTY_OBJECT_NAME, index: .None }
+        DeviceRead { device: silent.clone(), object: silent.id, property: PROPERTY_OBJECT_NAME, index: .None }
+        DeviceRead { device: silent.clone(), object: silent.id, property: PROPERTY_OBJECT_NAME, index: .None }
+        DeviceRead { device: prompt.clone(), object: prompt.id, property: PROPERTY_OBJECT_NAME, index: .None }
+    ]
+    let run = run_reads(members, reads)
+    for index in 0..3 { assert run.outcomes[index] is .Failed(Error.NoAnswer) }
+    assert run.outcomes[3] is .Values(_)
+    // one after the other: every attempt of the first is over before the second is sent
+    assert run.nanoseconds == 3 * Options.default().timeout_ns * Options.default().attempts
+    assert run.facts.requests == 3 * Options.default().attempts + 1
+    assert run.facts.doubled == 0 && run.facts.most_open == 2
+}
+
+test "a device that drops ReadPropertyMultiple is read one by one, as read_entries reads it, and holds up no one" {
+    let members: Vec<Member> = [member(1, .Prompt), member(2, .DropsMultiple), member(3, .Prompt)]
+    let run = run_entries(members.clone(), 2)
+    assert run.jobs.len() == 3 && all_finished(run.jobs)
+    for index in 0..3 {
+        assert run.jobs[index].entries.len() == 5 && run.jobs[index].interrupted.is_none()
+    }
+    assert run.jobs[0].entries[1].name == .Some("Supply air temp") && run.jobs[2].entries[1].name == .Some("Supply air temp")
+    // one wait for the dropped request and one for the probe, beside the others, then single reads
+    assert run.nanoseconds < 5 * SECOND_NS
+    let state = new_crowd()
+    let alone = provide { Wire.Crowd(members.clone(), state) } {
+        let client = Client.new()
+        let entries: Vec<Entry> = try { client.read_entries(device_of(members[1].clone()), plant_objects(), 2)? } catch {
+            std.sys.IoError { .. } => []
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => []
+        }
+        entries
+    }
+    let _ = crowd_facts(move state)
+    assert alone.len() == 5
+    for index in 0..5 { assert run.jobs[1].entries[index].name == alone[index].name }
+}
+
+/// What `read_entries` gives for the device, as it is read on its own.
+priv fn entries_alone(members: Vec<Member>, device: Device, per_request: u64) -> Vec<Entry> {
+    let state = new_crowd()
+    let entries = provide { Wire.Crowd(members.clone(), state) } {
+        let client = Client.new()
+        let read: Vec<Entry> = try { client.read_entries(device, plant_objects(), per_request)? } catch {
+            std.sys.IoError { .. } => []
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable => []
+        }
+        read
+    }
+    let _ = crowd_facts(move state)
+    entries
+}
+
+/// The second of three members answers as `mood` says; its entries are those it gives alone, the others are read at once.
+priv fn assert_read_one_by_one(mood: Mood) {
+    let members: Vec<Member> = [member(1, .Prompt), member(2, mood), member(3, .Prompt)]
+    let run = run_entries(members.clone(), 2)
+    assert run.jobs.len() == 3 && all_finished(run.jobs)
+    let alone = entries_alone(members, device_of(members[1].clone()), 2)
+    assert alone.len() == 5
+    for index in 0..3 { assert run.jobs[index].entries.len() == 5 && run.jobs[index].interrupted.is_none() }
+    for index in 0..5 { assert run.jobs[1].entries[index].name == alone[index].name && alone[index].name.is_some() }
+    assert run.nanoseconds < SECOND_NS
+}
+
+test "a device that refuses ReadPropertyMultiple is read one by one, at once and without a wait" {
+    assert_read_one_by_one(.RefusesMultiple)
+}
+
+test "a device that rejects ReadPropertyMultiple is read one by one, at once and without a wait" {
+    assert_read_one_by_one(.RejectsMultiple)
+}
+
+test "a device whose request does not fit its APDU is read one by one and the others are read at once" {
+    let members: Vec<Member> = [member(1, .Prompt), member(2, .Prompt)]
+    let small = Device { max_apdu: .Some(0), ..device_of(members[1].clone()) }
+    let run = run_entries_of(members.clone(), [device_of(members[0].clone()), small.clone()], 2)
+    assert run.jobs.len() == 2 && all_finished(run.jobs)
+    assert run.jobs[0].entries.len() == 5 && run.jobs[0].interrupted.is_none()
+    assert run.jobs[1].entries.len() == 5
+    let alone = entries_alone(members.clone(), small.clone(), 2)
+    assert alone.len() == 5
+    for index in 0..5 {
+        assert run.jobs[1].entries[index].name == alone[index].name
+        assert run.jobs[1].entries[index].problems.len() == alone[index].problems.len()
     }
 }

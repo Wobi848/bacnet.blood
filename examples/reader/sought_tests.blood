@@ -1,0 +1,21 @@
+namespace bacnet_reader
+
+priv fn is_object_of_type(sought: bacnet.Sought, kind: u32, instance: u32) -> bool {
+    sought is .Object(object) && object == bacnet.ObjectId.from_bits(kind << 22 | instance)
+}
+
+priv fn is_name(sought: bacnet.Sought, text: str) -> bool {
+    sought is .Named(name) && name == text
+}
+
+test "only TYPE,INSTANCE is an object, anything else is a name, also one that reads like an object" {
+    assert is_object_of_type(sought_of("analog-input,1", false), 0, 1)
+    assert is_object_of_type(sought_of("0,1", false), 0, 1)
+    assert is_name(sought_of("loop 1", false), "loop 1")
+    assert is_name(sought_of("AHU,1", false), "AHU,1")
+    assert is_name(sought_of("Supply air", false), "Supply air")
+}
+
+test "an option makes a name of what reads as an object" {
+    assert is_name(sought_of("analog-input,1", true), "analog-input,1")
+}

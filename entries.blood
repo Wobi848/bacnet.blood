@@ -13,13 +13,13 @@ pub const MAX_LISTED_OBJECTS: u64 = 16_384
 
 /// The values of a property that an object may lack. A refusal of the device is noted in
 /// `problems` and gives `.None`, and so does a missing property, which is nothing to note;
-/// only a missing answer or a broken socket fails.
+/// only a missing answer, an address that cannot be sent to, or a broken socket fails.
 priv fn Client.read_optional(mut client: Client, device: Device, object: ObjectId, property: u32, mut problems: Vec<Problem>) -> Option<Vec<Value>> needs { Wire } fails { std.sys.IoError, Error } {
     match move ask_property(mut client, device, object, property, .None)? {
         .Values(values) => .Some(values)
         .Many(_) => .None
         .Failed(error) => {
-            if error is .NoAnswer { fail Error.NoAnswer }
+            if error is .NoAnswer || error is .Unreachable { fail error }
             if !error.is_unknown_property() { problems.push(Problem { object, property, index: .None, error }) }
             .None
         }
@@ -55,7 +55,7 @@ pub fn Client.read_entry(mut client: Client, device: Device, index: u32) -> Entr
         .Values(values) => values
         .Many(_) => []
         .Failed(error) => {
-            if error is .NoAnswer { fail Error.NoAnswer }
+            if error is .NoAnswer || error is .Unreachable { fail error }
             return unlisted_entry(device, index, error)
         }
     }
@@ -229,7 +229,7 @@ pub fn EntryCursor.is_finished(cursor: EntryCursor) -> bool {
 pub struct EntryBatch {
     /// The entries of the objects that were read, in the order of the cursor.
     pub entries: Vec<Entry>
-    /// `.Some(Error.NoAnswer)` when the device stopped answering before the batch was read: `entries`
+    /// `.Some(Error.NoAnswer)` when the device stopped answering (or `.Some(Error.Unreachable)` when it cannot be sent to) before the batch was read: `entries`
     /// then holds the objects before that, and the cursor stands behind them.
     pub interrupted: Option<Error>
 }
@@ -252,6 +252,7 @@ pub fn Client.read_entry_batch(mut client: Client, device: Device, mut cursor: E
         .None
     } catch {
         Error.NoAnswer => .Some(Error.NoAnswer)
+        Error.Unreachable => .Some(Error.Unreachable)
         _ => ?
     }
     let entries = [entry_of(result) for result in merge_pieces(specs.view_of(), pieces)]

@@ -82,8 +82,9 @@ pub enum Answer {
     /// A Reject-Message-To-Network (clause 6.4.4): a router could not pass a message on to `network`;
     /// `reason` is the number of the standard's list (see `Rejection.show`).
     RouterRejected { reason: u64, network: u16 }
-    /// An I-Have (clause 16.8): `device` has the object `object`, which it calls `name`.
-    IHave { device: ObjectId, object: ObjectId, name: str }
+    /// An I-Have: `device` has the object `object`, which it calls `name`; `.None` when the name is in a character set
+    /// that is not read (see `Value.Unsupported`).
+    IHave { device: ObjectId, object: ObjectId, name: Option<str> }
     /// Anything this library did not ask for or does not understand.
     Other
 }
@@ -315,7 +316,11 @@ priv fn take_i_am(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
 priv fn take_i_have(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
     let device = take_device(frame, mut at, "I-Have")?
     let .Object(object) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without its object" } }
-    let .Text(name) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without the object's name" } }
+    let name: Option<str> = match take_value(frame, mut at)? {
+        .Text(text) => .Some(text)
+        .Unsupported(_) => .None
+        _ => fail BadMessage { why: "an I-Have without the object's name" }
+    }
     .IHave { device, object, name }
 }
 

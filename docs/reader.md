@@ -16,7 +16,7 @@ bacnet_reader scan [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--por
 bacnet_reader routers [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S] [--network N]
 
 # find the devices that have an object (Who-Has), one line per device: instance, address, network, object, name
-bacnet_reader find NAME|TYPE,INSTANCE [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S]
+bacnet_reader find NAME|TYPE,INSTANCE [--name] [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S]
                    [--from N] [--to N] [--network N [--hops N]]
 
 # show a BBMD's tables, one line per entry: "bdt" address mask, "fdt" address time-to-live seconds-left
@@ -45,8 +45,9 @@ bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--
   the registration is not renewed. `bbmd` prints a BBMD's tables; a table the BBMD does not give is said on stderr
   and makes the exit code 1.
 - `routers` and `find` take the options of `scan` that say where the question goes and what is heard (`--target`, `--unicast`,
-  `--bind`, `--broadcast`, `--port`, `--wait`). `find` reads its argument as an object when it is `TYPE,INSTANCE` with a
-  type name (`analog-input,1`) or a number (`0,1`), else as a name. `routers --network N` asks for one network. A router
+  `--bind`, `--broadcast`, `--port`, `--wait`). `find` reads its argument as an object only when it is `TYPE,INSTANCE` with a
+  type name (`analog-input,1`) or a number (`0,1`); everything else is a name (`loop 1` too), and `--name` makes a name of
+  an argument that reads as `TYPE,INSTANCE`. `routers --network N` asks for one network. A router
   that refuses is said on stderr in words. `scan` names the devices of its search many at a time.
 - A device that answers the search but not the read of its name is listed with an empty name and a
   warning on stderr; the others follow. Control characters in names from devices are shown as spaces.

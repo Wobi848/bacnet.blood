@@ -4,10 +4,6 @@
 /// the request it belongs to. The requests of today's functions, one after the other, are unchanged.
 namespace bacnet
 
-/// How many devices have a request open at once, unless `Client.devices_at_once` says otherwise. A
-/// controller of a plant is weak and a network of it is not to be flooded: eight is a few, not all.
-pub const DEFAULT_DEVICES_AT_ONCE: u64 = 8
-
 /// One property to read from one device (or one element of it, with `index`).
 pub struct DeviceRead {
     pub device: Device
@@ -20,6 +16,8 @@ pub struct DeviceRead {
 priv struct Ask {
     priv device: Device
     priv request: Request
+    /// How often the request is sent before it counts as unanswered; `.None` as the client's options say.
+    priv attempts: Option<u64>
 }
 
 /// A request that is open: it is waiting for an answer, or has come to its end.
@@ -41,7 +39,7 @@ priv struct Slot {
 pub fn Client.read_at_once(mut client: Client, reads: Vec<DeviceRead>) -> Vec<Outcome> needs { Wire } fails { std.sys.IoError } {
     let asks: Vec<Ask> = []
     for reading in reads {
-        asks.push(Ask { device: reading.device.clone(), request: Request.One(Question { object: reading.object, property: reading.property, index: reading.index }) })
+        asks.push(Ask { device: reading.device.clone(), request: Request.One(Question { object: reading.object, property: reading.property, index: reading.index }), attempts: .None })
     }
     let replies = client.exchange_all(asks)?
     [outcome_of(reply.clone()) for reply in replies]
@@ -84,8 +82,13 @@ priv fn Client.start_more(mut client: Client, asks: Vec<Ask>, mut started: Vec<b
         if has_open_request(slots, asks[index].device) { continue }
         started[index] = true
         let pending = begin_pending(asks[index].device.clone(), asks[index].request.clone(), take_invoke(mut client))
-        let slot = Slot { index, pending, attempts_left: attempts_of(client), result: .None }
+        let slot = Slot { index, pending, attempts_left: asks[index].attempts ?? attempts_of(client), result: .None }
         client.send_attempt(mut slot)?
+        if slot.result is .Some(refused) {
+            replies[index] = .Some(refused.clone())
+            finished += 1
+            continue
+        }
         slots.push(slot)
     }
 }
@@ -101,7 +104,9 @@ priv fn has_open_request(slots: Vec<Slot>, device: Device) -> bool {
 /// Sends the request of the slot, as a new attempt.
 priv fn Client.send_attempt(mut client: Client, mut slot: Slot) needs { Wire } fails { std.sys.IoError } {
     restart_pending(mut slot.pending, Wire.now(), client.options.timeout_ns)
-    Wire.send(slot.pending.device.address, request_frame_of(client, slot.pending).view_of())?
+    if send_to_device(slot.pending.device, request_frame_of(client, slot.pending).view_of())? is .Some(refused) {
+        slot.result = .Some(Reply.Failed(refused))
+    }
 }
 
 /// Waits for the next datagram or the next end of an attempt, whichever comes first, and does what it
@@ -186,11 +191,13 @@ pub fn DeviceEntries.is_finished(job: DeviceEntries) -> bool {
 /// The next `per_request` objects (at least one) of every device that is not finished, many devices at
 /// the same time (see `Client.read_at_once`): one ReadPropertyMultiple for each, and the entries added
 /// to the device's `entries`. Call it until every job `is_finished`, and show the entries as they come.
-/// A device that does not answer is interrupted (`Error.NoAnswer`) and the others go on; one that
-/// answers with a refusal, that is known to take no ReadPropertyMultiple or whose request does not fit its APDU is read
-/// as `read_entry_batch` does it, after the others have been asked; the one-device functions are also the
-/// ones that find out whether a silent device merely drops ReadPropertyMultiple. It fails only
-/// when the socket breaks.
+/// A device that does not answer is asked for one property by ReadProperty at a single attempt, together
+/// with the others like it: when that is answered it drops ReadPropertyMultiple and is read one by one from
+/// then on, as `read_entries` does it; when it is silent again (or has answered the service before) it is
+/// interrupted (`Error.NoAnswer`) and the others go on. One that answers with a refusal, that is known to take no
+/// ReadPropertyMultiple or whose request does not fit its APDU is read as `read_entry_batch` does it, after the
+/// others have been asked. A device that the socket refuses to send to is interrupted with `Error.Unreachable`. It fails only
+/// when the socket itself breaks.
 pub fn Client.read_next_entries_at_once(mut client: Client, mut jobs: Vec<DeviceEntries>, per_request: u64) needs { Wire } fails { std.sys.IoError, Error } {
     let step = at_least_one(per_request)
     let asks: Vec<Ask> = []
@@ -204,10 +211,11 @@ pub fn Client.read_next_entries_at_once(mut client: Client, mut jobs: Vec<Device
             alone.push(index)
             continue
         }
-        asks.push(Ask { device: jobs[index].device.clone(), request: Request.Many(group.clone()) })
+        asks.push(Ask { device: jobs[index].device.clone(), request: Request.Many(group.clone()), attempts: .None })
         asked.push((index, group.len()))
     }
-    let replies = client.exchange_all(asks)?
+    let replies = client.exchange_all(asks.clone())?
+    let silent: Vec<u64> = []
     for position in 0..asked.len() {
         let index = asked[position].0
         match move replies[position].clone() {
@@ -216,15 +224,52 @@ pub fn Client.read_next_entries_at_once(mut client: Client, mut jobs: Vec<Device
                 for result in results { jobs[index].entries.push(entry_of(result)) }
                 jobs[index].cursor.done += asked[position].1
             }
-            .Failed(Error.NoAnswer) => jobs[index].interrupted = .Some(Error.NoAnswer)
-            _ => alone.push(index)
+            .Failed(Error.NoAnswer) => silent.push(position)
+            .Failed(Error.Unreachable) => jobs[index].interrupted = .Some(Error.Unreachable)
+            _ => alone.push(asked[position].0)
         }
     }
+    client.settle_silent(mut jobs, asks, asked, silent, mut alone)?
     for index in alone {
         let device = jobs[index].device.clone()
         let batch = client.read_entry_batch(device, mut jobs[index].cursor, step)?
         jobs[index].entries.append_cloned(batch.entries)
         jobs[index].interrupted = batch.interrupted
+    }
+}
+
+/// What to do with the devices that did not answer a ReadPropertyMultiple (`silent` holds their positions in
+/// `asks`), as `Client.read_many` does it for one device: one that answered the service before is
+/// interrupted; any other is asked together with the others for one property by ReadProperty at a single
+/// attempt. A device that answers is taken as one that drops the service and is read one by one (`alone`);
+/// one that is silent again is interrupted, and holds up no one.
+priv fn Client.settle_silent(mut client: Client, mut jobs: Vec<DeviceEntries>, asks: Vec<Ask>, asked: Vec<(u64, u64)>, silent: Vec<u64>, mut alone: Vec<u64>) needs { Wire } fails { std.sys.IoError } {
+    let probes: Vec<Ask> = []
+    let probed: Vec<u64> = []
+    for position in silent {
+        let index = asked[position].0
+        let device = jobs[index].device.clone()
+        let .Many(specs) = asks[position].request else { continue }
+        let .Some(probe) = probe_of(specs.view_of()) else {
+            jobs[index].interrupted = .Some(Error.NoAnswer)
+            continue
+        }
+        if is_known(client.with_multiple, device) {
+            jobs[index].interrupted = .Some(Error.NoAnswer)
+            continue
+        }
+        probes.push(Ask { device, request: Request.One(Question { object: probe.0, property: probe.1.property, index: probe.1.index }), attempts: .Some(1) })
+        probed.push(index)
+    }
+    let replies = client.exchange_all(probes)?
+    for position in 0..probed.len() {
+        let index = probed[position]
+        if replies[position] is .Failed(Error.NoAnswer) {
+            jobs[index].interrupted = .Some(Error.NoAnswer)
+            continue
+        }
+        client.without_multiple.push(jobs[index].device.clone())
+        alone.push(index)
     }
 }
 

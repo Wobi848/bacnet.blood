@@ -30,6 +30,10 @@ pub fn Options.default() -> Options {
     Options {}
 }
 
+/// How many devices have a request open at once, unless `Client.devices_at_once` says otherwise. A
+/// controller of a plant is weak and a network of it is not to be flooded: eight is a few, not all.
+pub const DEFAULT_DEVICES_AT_ONCE: u64 = 8
+
 /// The requests of one network connection (one `Wire`). It numbers the requests, which tells an
 /// answer from a stray or a late one. Use one `Client` for all requests over one `Wire` and pass it
 /// on as `mut client`: a new `Client` per request would start numbering again, and a late answer
