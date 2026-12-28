@@ -57,7 +57,7 @@ ip link add veth_host type veth peer name veth_router1
 ip link set veth_router1 netns "$router"
 ip addr add "$host_ip/24" dev veth_host
 # more own addresses, so that checks that run at the same time do not share a port
-for last in 3 4 5 6; do ip addr add "10.30.1.$last/24" dev veth_host; done
+for last in 3 4 5 6 7 8; do ip addr add "10.30.1.$last/24" dev veth_host; done
 ip link set veth_host up
 ip route add 10.30.2.0/24 via 10.30.1.1
 nsenter -t "$router" -n sh -c "
@@ -178,6 +178,44 @@ check_frames_on_the_wire() {
     echo "ok: a search of one remote network, with hops and a range, arrives as the standard encodes it"
 }
 
+# The reader deletes its entry at the BBMD right after the search, so that neither the naming of the
+# devices nor the output can let it run out: also when the output cannot be written (stdout is /dev/full, so the
+# first line fails to be written), and when the search fails (a BBMD that registers the host and refuses
+# to distribute the search, as one that forgot the host does).
+check_entry_deleted_early() {
+    local own=10.30.1.7 code=0 table
+    timeout 30 "$reader" scan --bbmd "$bbmd_ip" --bind "$own" --wait 2 >/dev/full 2>"$work/cut.err" || code=$?
+    [ "$code" = 1 ] || fail "a search whose output cannot be written ended with exit code $code, not 1: $(cat "$work/cut.err")"
+    timeout 30 "$reader" bbmd "$bbmd_ip:47808" --bind 10.30.1.8 --port 47812 >"$work/cut.out" 2>"$work/cut.err" || fail "bbmd failed: $(cat "$work/cut.err")"
+    grep -q "^fdt	$own:47808	" "$work/cut.out" && fail "the entry is still in the foreign device table after a search whose output could not be written: $(cat "$work/cut.out")"
+    echo "ok: the entry at the BBMD is deleted although the output of the search could not be written"
+}
+
+# A BBMD of our own in the far subnet, made of socat and a shell script: it logs the function of each
+# frame it gets, accepts a registration and a deletion, and refuses to distribute.
+check_entry_deleted_after_failed_search() {
+    local own=10.30.1.8 code=0 functions
+    cat >"$work/refusing_bbmd.sh" <<'SCRIPT'
+#!/bin/sh
+frame=$(dd bs=64 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
+function=$(printf '%s' "$frame" | cut -c3-4)
+echo "$function" >>"$LOG"
+case "$function" in
+    05|08) printf '\201\000\000\006\000\000' ;;
+    09) printf '\201\000\000\006\000\140' ;;
+esac
+SCRIPT
+    chmod +x "$work/refusing_bbmd.sh"
+    nsenter -t "$far_device" -n env LOG="$work/refusing.log" timeout 20 socat -T5 "UDP-RECVFROM:47808,bind=10.30.2.9,fork" "SYSTEM:$work/refusing_bbmd.sh" 2>"$work/socat.err" &
+    sleep 0.5
+    : >"$work/refusing.log"
+    timeout 30 "$reader" scan --bbmd 10.30.2.9:47808 --bind "$own" --port 47813 --wait 2 >"$work/refused-search.out" 2>"$work/refused-search.err" || code=$?
+    [ "$code" = 1 ] || fail "a search that the BBMD refuses ended with exit code $code, not 1: $(cat "$work/refused-search.err")"
+    functions=$(tr '\n' ' ' <"$work/refusing.log")
+    [ "$functions" = "05 09 08 " ] || fail "the BBMD got the functions '$functions', not registration, search, deletion (05 09 08): $(cat "$work/refused-search.err")"
+    echo "ok: the entry at the BBMD is deleted when the search fails (the BBMD saw the registration, the search and the deletion in that order)"
+}
+
 # Out of range values are refused before anything is sent.
 check_refused_input() {
     local arguments code
@@ -213,10 +251,16 @@ other_checks() {
     check_refused_input
 }
 
+entry_checks() {
+    check_entry_deleted_early
+    check_entry_deleted_after_failed_search
+}
+
 group_pids=()
 group_names=()
 group search search_checks
 group other other_checks
+group entry entry_checks
 failed=""
 for index in "${!group_pids[@]}"; do
     wait "${group_pids[$index]}" || failed="$failed ${group_names[$index]}"
