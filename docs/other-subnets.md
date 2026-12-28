@@ -14,7 +14,7 @@ router, across at most `hops` routers (`DEFAULT_HOPS`, 255, is the usual). Out-o
 A router adds the network of a device to its answer, so `Device.station` says where it sits; the search goes to the
 address you give, which is a router's (with `.Direct`) or a broadcast address that a router hears.
 
-```blood
+```rust
 fn find_devices_of_one_network(router: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     let query = bacnet.Query.everyone().in_network(bacnet.RemoteNetwork.new(42, bacnet.DEFAULT_HOPS)?)
     bacnet.search_for(router, .Direct, query, 3_000_000_000)?
@@ -26,7 +26,7 @@ BBMD (annex J) can: a host that is **registered with a BBMD as a foreign device*
 (Distribute-Broadcast-To-Network), which broadcasts it in its own network and to the other BBMDs; the answers come back
 as Forwarded-NPDUs, or direct, and `search_through` lists them as `search_for` does.
 
-```blood
+```rust
 fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAddr, bbmd: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     let registration = client.register_foreign_device(own, bbmd, 60)?
     let query = bacnet.Query.everyone().in_range(bacnet.InstanceRange.new(1000, 2000)?)
@@ -69,7 +69,7 @@ answers within `wait_ns`: each router once, in the order of its first answer, wi
 message on says so with Reject-Message-To-Network; that is a result, `Routers.rejections` (`Rejection.show()` says it in
 words), not an error.
 
-```blood
+```rust
 fn list_routers(wait_ns: u64) -> bacnet.Routers needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     bacnet.search_routers(std.sys.SocketAddr.v4(bacnet.LIMITED_BROADCAST, 47808), .Broadcast, .None, wait_ns)?
 }
@@ -83,7 +83,7 @@ read, so the device is listed by an identifier search and never by a name search
 something else than was asked, or from a device outside the range or the network, is not listed. A device often answers
 by broadcast (as with a search), so the `Wire` has to hear broadcasts.
 
-```blood
+```rust
 fn who_has_this_name(target: std.sys.SocketAddr, name: str) -> Vec<bacnet.Holder> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     bacnet.find_object(target, .Broadcast, bacnet.Query.everyone(), bacnet.Sought.Named(name.clone()), 3_000_000_000)?
 }

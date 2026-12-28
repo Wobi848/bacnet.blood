@@ -18,3 +18,33 @@ broadcast, so for a search the layer opens more sockets bound to the broadcast a
   so. Run searches one after the other. Reading (`.Unheard`) does not collide.
 - With `bind` set to 0.0.0.0 the socket hears everything already, from every interface, and
   `broadcasts` has no effect.
+
+## Search
+
+`search` sends a Who-Is and collects the devices that answer within the time you give, ordered by
+instance. It needs the service `Wire`, so it works over any network.
+
+```rust
+fn find_devices(target: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError } {
+    bacnet.search(target, .Broadcast, 3_000_000_000)?
+}
+```
+
+`.Broadcast` says the Who-Is goes out as a broadcast frame; `.Direct` asks one device by its address.
+The caller says which: the address says nothing about the network's mask, so the library never guesses
+from the look of an address. A device may answer a broadcast search by broadcast, so a `.Broadcast`
+search wants a network that hears broadcasts (below); over one that hears none it finds only the devices
+that answer the sender directly, and nothing tells you about the others.
+
+To use the real network, provide the UDP layer. It is given the address to send from, the port, and
+which broadcasts to hear:
+
+```rust
+fn find_devices_on_the_network(own_address: std.sys.Ipv4Addr, subnet_broadcast: std.sys.Ipv4Addr) -> Vec<bacnet.Device> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    provide { bacnet.Wire.Udp(own_address, 47808, .Subnet(subnet_broadcast)) } {
+        find_devices(std.sys.SocketAddr.v4(subnet_broadcast, 47808))?
+    }
+}
+```
+
+Devices in other subnets, behind routers or a BBMD, are in [other-subnets.md](other-subnets.md).

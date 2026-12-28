@@ -73,14 +73,14 @@ larger and needs both.
 - **What to do:** build the example, run `scan` and `read` against a device on a test bench or a network
   you are responsible for, and fill in the device report. Compare with a tool you trust. Remove real
   addresses and names first.
-- **Where:** nothing in the code. See the README, section "The example program".
+- **Where:** nothing in the code. See [docs/reader.md](reader.md).
 - **How to check:** the report says what was asked, what came back and what you expected.
 - **Difficulty:** no code. Needs a device and some BACnet.
 
 ## 7. Read a device behind a router with the example
 
-- **Why:** `read` takes the device's IP address, so it does not reach a device behind a router (the README
-  lists this under the example). The library can do it: a `Device` from a search carries its network and
+- **Why:** `read` takes the device's IP address, so it does not reach a device behind a router ([the example page](reader.md)
+  lists this). The library can do it: a `Device` from a search carries its network and
   address (`Device.station`).
 - **What to do:** let `read` accept the router's address and the network and address of the device (or use
   the `Device` that a search found), so that requests go through the router. Settle the form of the options

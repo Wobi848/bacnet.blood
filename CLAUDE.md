@@ -14,14 +14,14 @@ One line each; the flat layout is deliberate (as Blood's own `redis` and `pg`), 
 - network: `wire.blood` (the `Wire` service, `Wire.Udp`, the receive loop)
 - client: `client.blood` (`Client`, `Options`, identify, read), `request.blood` (one open request)
 - services: `search.blood`, `read_many.blood`, `names.blood`, `several.blood`, `entries.blood`, `foreign.blood`, `router.blood`, `who_has.blood`
-- tests: `*_tests.blood` beside each file; `memory/` the in-memory networks, `simulated/` the devices on them, `client/` the client's faults and multiple reads, `long_device_tests.blood` the long list, `mutation_tests.blood` changed valid frames, `readme_tests.blood` the code of README and docs (every ```` ```blood ```` block, word for word)
+- tests: `*_tests.blood` beside each file; `memory/` the in-memory networks, `simulated/` the devices on them, `client/` the client's faults and multiple reads, `long_device_tests.blood` the long list, `mutation_tests.blood` changed valid frames, `readme_tests.blood` the code of README and docs (every ```` ```rust ```` block, word for word)
 - `tests/`: `structure.sh` (the rules below), `simulators.sh` (builds the example, runs `devices.sh` and `subnets.sh` against bacnetio's simulators and bacnet-stack, each in a network namespace; `docs/testing.md`)
 - `README.md` for users, short; details in `docs/`; `CHANGELOG.md` has *Unreleased* on top
 
 ## Rules
 - The rules of the structure (file length, layers, a file and a test file for every service, `pub`/`priv`) are in `docs/layout.md`; `tests/structure.sh` checks them and is part of the check.
 - A new test has been seen failing before it passes (break the code, or write it first).
-- Docs short: README at most about 250 lines, details in `docs/`; every statement true of the code; every Blood block of a page is in `readme_tests.blood`.
+- Docs short: README at most about 250 lines, details in `docs/`; every statement true of the code; every Blood block (marked `rust`) of a page is in `readme_tests.blood`.
 - Errors are values (`bacnet.Error`), never ready-made texts. Do not rename or remove public names without a deprecation (see the global rules for published packages).
 - Read only: never add a service that writes to a device (WriteProperty and the like).
 - Never send to a real network, not even a search. Try things only against the simulators, on
