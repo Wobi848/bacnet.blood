@@ -24,26 +24,75 @@ pub enum Value {
     Text(str)
     Enumerated(u64)
     Object(ObjectId)
-    /// A type this program does not interpret yet: its application tag and the raw octets.
-    Raw { tag: u8, octets: Vec<u8> }
+    /// A value this program does not interpret; the text says why, ready to be shown.
+    Unsupported(str)
 }
 
-/// The application value at `at`.
+/// The application value at `at`. A constructed value (one inside opening and closing tags) and
+/// the application types this program does not read are skipped and come back as `Unsupported`.
 pub fn take_value(bytes: [u8], mut at: u64) -> Value fails { BadMessage } {
     let tag = take_tag(bytes, mut at)?
-    if tag.context { fail BadMessage { why: "a constructed value, not supported yet" } }
-    let .Content(length) = tag.body else { fail BadMessage { why: "a value without content" } }
+    match tag.body {
+        .Opening => {
+            skip_constructed(bytes, mut at)?
+            return .Unsupported("constructed value")
+        }
+        .Closing => fail BadMessage { why: "a closing tag without its opening tag" }
+        .Content(length) => take_primitive(bytes, mut at, tag, length)?
+    }
+}
+
+priv fn take_primitive(bytes: [u8], mut at: u64, tag: Tag, length: u64) -> Value fails { BadMessage } {
+    if tag.context {
+        let _ = take(bytes, mut at, length)?
+        return .Unsupported("context-tagged value")
+    }
     match tag.number {
         0 => .Null
         1 => .Boolean(length == 1)
         2 => .Unsigned(take_number(bytes, mut at, length)?)
         3 => .Signed(take_signed(bytes, mut at, length)?)
-        4 if length == 4 => .Real(std.f32.from_bits(take_number(bytes, mut at, 4)?.to_u32()))
-        5 if length == 8 => .Double(std.f64.from_bits(take_number(bytes, mut at, 8)?))
-        7 => .Text(text_of(take(bytes, mut at, length)?)?)
+        4 => .Real(std.f32.from_bits(take_fixed(bytes, mut at, length, 4)?.to_u32()))
+        5 => .Double(std.f64.from_bits(take_fixed(bytes, mut at, length, 8)?))
+        7 => take_text(bytes, mut at, length)?
         9 => .Enumerated(take_number(bytes, mut at, length)?)
-        12 if length == 4 => .Object(ObjectId.from_bits(take_number(bytes, mut at, 4)?.to_u32()))
-        number => .Raw { tag: number, octets: take(bytes, mut at, length)?.to_vec() }
+        12 => .Object(ObjectId.from_bits(take_fixed(bytes, mut at, length, 4)?.to_u32()))
+        number => {
+            let _ = take(bytes, mut at, length)?
+            .Unsupported(application_type_name(number))
+        }
+    }
+}
+
+/// A number that must be exactly `size` octets long.
+priv fn take_fixed(bytes: [u8], mut at: u64, length: u64, size: u64) -> u64 fails { BadMessage } {
+    if length != size { fail BadMessage { why: "a number of the wrong length" } }
+    take_number(bytes, mut at, length)?
+}
+
+/// Moves `at` behind the closing tag that matches an opening tag just read.
+priv fn skip_constructed(bytes: [u8], mut at: u64) fails { BadMessage } {
+    let depth: u64 = 1
+    while depth > 0 {
+        let tag = take_tag(bytes, mut at)?
+        match tag.body {
+            .Opening => depth += 1
+            .Closing => depth -= 1
+            .Content(length) => {
+                // an application Boolean carries its value in the length and has no content octets
+                if tag.context || tag.number != 1 { let _ = take(bytes, mut at, length)? }
+            }
+        }
+    }
+}
+
+priv fn application_type_name(number: u8) -> str {
+    match number {
+        6 => "octet string"
+        8 => "bit string"
+        10 => "date"
+        11 => "time"
+        other => "application type $other"
     }
 }
 
@@ -58,13 +107,14 @@ priv fn take_signed(bytes: [u8], mut at: u64, length: u64) -> i64 fails { BadMes
 }
 
 /// A character string: the first octet names the character set.
-priv fn text_of(content: [u8]) -> str fails { BadMessage } {
+priv fn take_text(bytes: [u8], mut at: u64, length: u64) -> Value fails { BadMessage } {
+    let content = take(bytes, mut at, length)?
     if content.len() == 0 { fail BadMessage { why: "a text without its character set" } }
     let characters = content[1..content.len()]
     match content[0] {
-        0 => std.text.from_utf8_lossy(characters)
-        5 => latin1(characters)
-        set => fail BadMessage { why: "character set $set is not supported yet" }
+        0 => .Text(std.text.from_utf8_lossy(characters))
+        5 => .Text(latin1(characters))
+        set => .Unsupported("character set $set")
     }
 }
 
@@ -98,7 +148,7 @@ pub fn Value.show(value: Value) -> str {
         .Text(text) => text.clone()
         .Enumerated(n) => "$n"
         .Object(id) => id.show()
-        .Raw { tag, octets } => "(type $tag, ${octets.len()} octets)"
+        .Unsupported(what) => "(not supported: $what)"
     }
 }
 

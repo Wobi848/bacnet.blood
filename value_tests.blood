@@ -1,0 +1,104 @@
+namespace bacnet_blood
+
+test "simple types" {
+    assert shown(b"\x00") == "null"
+    assert shown(b"\x10") == "false"
+    assert shown(b"\x11") == "true"
+    assert shown(b"\x21\x2a") == "42"
+    assert shown(b"\x22\x01\x00") == "256"
+    assert shown(b"\x91\x03") == "3"
+    assert shown(b"\xc4\x00\x80\x00\x02") == "analog-value 2"
+}
+
+test "signed numbers in two's complement" {
+    assert shown(b"\x31\xff") == "-1"
+    assert shown(b"\x31\x80") == "-128"
+    assert shown(b"\x32\x80\x00") == "-32768"
+    assert shown(b"\x32\x01\x00") == "256"
+    assert shown(b"\x35\x08\x80\x00\x00\x00\x00\x00\x00\x00") == "-9223372036854775808"
+}
+
+test "real numbers" {
+    assert shown(b"\x44\x41\xac\x00\x00") == "21.5"
+    assert shown(b"\x44\x42\x0c\x00\x00") == "35.0"
+    assert shown(b"\x44\xc1\xac\x00\x00") == "-21.5"
+    assert shown(b"\x55\x08\x3f\xf8\x00\x00\x00\x00\x00\x00") == "1.5"
+}
+
+test "a real or an object identifier of the wrong length is refused" {
+    assert shown(b"\x43\x00\x00\x00") == "a number of the wrong length"
+    assert shown(b"\xc3\x00\x00\x00") == "a number of the wrong length"
+}
+
+test "texts in UTF-8 and ISO 8859-1" {
+    assert shown(b"\x75\x06\x00AHU-1") == "AHU-1"
+    assert shown(b"\x73\x00\xc3\xbc") == "ü"
+    assert shown(b"\x73\x05K\xfc") == "Kü"
+    assert shown(b"\x71\x00") == ""
+}
+
+test "a text of another character set is shown as not supported" {
+    assert shown(b"\x73\x04\x00A") == "(not supported: character set 4)"
+}
+
+test "a text without its character set is refused" {
+    assert shown(b"\x70") == "a text without its character set"
+}
+
+test "types this program does not read are skipped, not guessed" {
+    let at: u64 = 0
+    let bytes = b"\x62\x01\x02\x21\x07"
+    assert take_value(bytes, mut at)?.show() == "(not supported: octet string)"
+    assert take_value(bytes, mut at)?.show() == "7"
+    assert shown(b"\xa4\x7e\x0c\x1c\x01") == "(not supported: date)"
+    assert shown(b"\xb4\x0a\x00\x00\x00") == "(not supported: time)"
+    assert shown(b"\x82\x04\xa0") == "(not supported: bit string)"
+}
+
+test "a constructed value is skipped as a whole" {
+    let at: u64 = 0
+    let bytes = b"\x2e\x0e\x1e\x91\x00\x1f\x10\x0f\x2f\x21\x09"
+    assert take_value(bytes, mut at)?.show() == "(not supported: constructed value)"
+    assert take_value(bytes, mut at)?.show() == "9"
+}
+
+test "a constructed value that does not end is refused" {
+    assert shown(b"\x2e\x21\x05") == "the message ends too early"
+    assert shown(b"\x2f") == "a closing tag without its opening tag"
+}
+
+test "a context-tagged value is not guessed at" {
+    assert shown(b"\x19\x55") == "(not supported: context-tagged value)"
+}
+
+test "hostile lengths are refused" {
+    assert shown(b"\x75\xff\xff\xff\xff\xff") == "the message ends too early"
+    assert shown(b"\x25\xff\xff\xff\xff\xff") == "a number longer than 8 octets"
+    assert shown(b"\x25\x09\x01") == "a number longer than 8 octets"
+    assert shown(b"\x35\x00") == "a number without octets"
+    assert shown(b"\x65\xfe\xff\xff") == "the message ends too early"
+}
+
+test "an object identifier keeps its type and instance in 32 bits" {
+    let id = ObjectId { kind: 8, instance: 0x3f_ffff }
+    assert id.bits() == 0x023f_ffff
+    assert ObjectId.from_bits(0x023f_ffff) == id
+    assert id.show() == "device 4194303"
+    assert ObjectId { kind: 1000, instance: 1 }.show() == "type-1000 1"
+}
+
+test "random octets never crash the value reader" (seed: u64, mut random: std.Tape) {
+    let bytes: Vec<u8> = []
+    for _ in 0..random.pick(40) { bytes.push(random.pick(256).to_u8()) }
+    let at: u64 = 0
+    while at < bytes.len() {
+        let before = at
+        if (try take_value(bytes.view_of(), mut at)).is_err() { break }
+        assert at > before
+    }
+}
+
+priv fn shown(bytes: [u8]) -> str {
+    let at: u64 = 0
+    try { take_value(bytes, mut at)?.show() } catch { BadMessage { why } => why }
+}

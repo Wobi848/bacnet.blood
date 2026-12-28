@@ -1,7 +1,11 @@
 namespace bacnet_blood
 
-test "Who-Is goes to every network" {
-    assert who_is().view_of().eq(b"\x81\x0b\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
+// The byte sequences below are written out from ASHRAE 135 (BACnet/IP annex J, network layer
+// clause 6, application layer clause 20), not taken from this program's output.
+
+test "Who-Is to every network, as a broadcast and to one device" {
+    assert who_is(true).view_of().eq(b"\x81\x0b\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
+    assert who_is(false).view_of().eq(b"\x81\x0a\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
 }
 
 test "ReadProperty of a present value" {
@@ -15,13 +19,26 @@ test "ReadProperty behind a router, with an index above one octet" {
     assert frame.view_of().eq(b"\x81\x0a\x00\x19\x01\x24\x00\x2a\x01\x09\xff\x00\x05\x01\x0c\x0c\x02\x00\x03\xe9\x19\x4c\x2a\x01\x2c")
 }
 
+test "ReadProperty of the object list's length asks for index 0" {
+    let frame = read_property(.None, 2, ANY_DEVICE, PROPERTY_OBJECT_LIST, .Some(0))
+    assert frame.view_of().eq(b"\x81\x0a\x00\x13\x01\x04\x00\x05\x02\x0c\x0c\x02\x3f\xff\xff\x19\x4c\x29\x00")
+}
+
+test "I-Am from a device on the same network" {
+    let incoming = parse(b"\x81\x0b\x00\x14\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?
+    assert incoming.station is .None
+    assert incoming.answer is .IAm { device, vendor } && device.kind == 8 && device.instance == 1001 && vendor == 15
+}
+
 test "I-Am from a device behind a router" {
-    let incoming = parse(b"\x81\x0b\x00\x1c\x01\x08\x00\x2a\x01\x09\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f\x81\x0b\x00\x00"[0..24]) catch { BadMessage { .. } => Incoming { station: .None, answer: .Other } }
-    // the frame above names the wrong length, so it is refused as a whole
-    assert incoming.answer is .Other
-    let good = parse(b"\x81\x0b\x00\x18\x01\x08\x00\x2a\x01\x09\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?
-    assert good.station is .Some(s) && s.network == 42 && s.address == [9]
-    assert good.answer is .IAm { device, vendor } && device.instance == 1001 && vendor == 15
+    let incoming = parse(b"\x81\x0b\x00\x18\x01\x08\x00\x2a\x01\x09\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?
+    assert incoming.station is .Some(s) && s.network == 42 && s.address == [9]
+    assert incoming.answer is .IAm { device, vendor } && device.instance == 1001 && vendor == 15
+}
+
+test "a frame with a wrong length is refused" {
+    assert (try parse(b"\x81\x0b\x00\x1c\x01\x08\x00\x2a\x01\x09\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")).is_err()
+    assert (try parse(b"\x81\x0b\x00\x10\x01\x08\x00\x2a\x01\x09\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")).is_err()
 }
 
 test "a real present value" {
@@ -30,22 +47,67 @@ test "a real present value" {
     assert invoke == 7 && values.len() == 1 && values[0].show() == "21.5"
 }
 
-test "an error names class and code" {
-    let incoming = parse(b"\x81\x0a\x00\x0d\x01\x00\x50\x07\x0c\x91\x02\x91\x20")?
-    assert incoming.answer is .Refused { invoke, reason } && invoke == 7 && reason == "error class 2, code 32"
+test "an answer for one element of the object list" {
+    let incoming = parse(b"\x81\x0a\x00\x19\x01\x00\x30\x03\x0c\x0c\x02\x00\x03\xe9\x19\x4c\x29\x01\x3e\xc4\x00\x00\x00\x05\x3f")?
+    let .Property { invoke, values } = incoming.answer else { return assert false }
+    assert invoke == 3 && values.len() == 1 && values[0].show() == "analog-input 5"
 }
 
-test "texts, signed numbers and long lengths" {
-    assert shown(b"\x75\x06\x00AHU-1") == "AHU-1"
-    assert shown(b"\x73\x05K\xfc") == "Kü"
-    assert shown(b"\x31\xff") == "-1"
-    assert shown(b"\x32\x01\x00") == "256"
-    assert shown(b"\x11") == "true"
-    assert shown(b"\xc4\x00\x80\x00\x02") == "analog-value 2"
+test "an answer with several values and a constructed one" {
+    let incoming = parse(b"\x81\x0a\x00\x1a\x01\x00\x30\x04\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x21\x01\x4e\x91\x00\x4f\x21\x02\x3f")?
+    let .Property { values, .. } = incoming.answer else { return assert false }
+    assert values.len() == 3
+    assert values[0].show() == "1" && values[1].show() == "(not supported: constructed value)" && values[2].show() == "2"
+}
+
+test "an error answer names class and code" {
+    let incoming = parse(b"\x81\x0a\x00\x0d\x01\x00\x50\x07\x0c\x91\x02\x91\x20")?
+    assert incoming.answer is .Error { invoke, class, code } && invoke == 7 && class == 2 && code == 32
+    assert error_text(2, 32) == "error class property, code unknown-property"
+    assert error_text(9, 99) == "error class 9, code 99"
+}
+
+test "a reject and an abort carry their reason" {
+    let rejected = parse(b"\x81\x0a\x00\x09\x01\x00\x60\x07\x09")?
+    assert rejected.answer is .Refused { invoke, reason } && invoke == 7 && reason == "the device rejected the request, reason 9"
+    let aborted = parse(b"\x81\x0a\x00\x09\x01\x00\x71\x07\x04")?
+    assert aborted.answer is .Refused { invoke, reason } && invoke == 7 && reason == "the device aborted the request, reason 4"
+}
+
+test "an answer in segments is refused in plain words, not guessed" {
+    let incoming = parse(b"\x81\x0a\x00\x0a\x01\x00\x38\x07\x00\x01")?
+    assert incoming.answer is .Refused { invoke, reason } && invoke == 7 && reason == "the answer comes in segments, which is not supported"
+}
+
+test "what this program did not ask for is not an answer" {
+    // a Simple-ACK
+    assert parse(b"\x81\x0a\x00\x09\x01\x00\x20\x07\x0c")?.answer is .Other
+    // a network layer message (Who-Is-Router-To-Network)
+    assert parse(b"\x81\x0a\x00\x07\x01\x80\x00")?.answer is .Other
+    // a Forwarded-NPDU from a BBMD
+    assert parse(b"\x81\x04\x00\x0a\x01\x02\x03\x04\xba\xc0")?.answer is .Other
+    // an unconfirmed request that is not an I-Am (Who-Is)
+    assert parse(b"\x81\x0b\x00\x0a\x01\x00\x10\x08\x09\x01")?.answer is .Other
+}
+
+test "a frame that is not BACnet/IP version 1 is refused" {
+    assert (try parse(b"\x82\x0a\x00\x09\x01\x00\x20\x07\x0c")).is_err()
+    assert (try parse(b"\x81\x0a\x00\x09\x02\x00\x20\x07\x0c")).is_err()
 }
 
 test "every cut-off message is refused, none crashes" {
     let whole = b"\x81\x0a\x00\x17\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x44\x41\xac\x00\x00\x3f"
+    for length in 0..whole.len() {
+        // once with the length of the whole frame, once with the length of the piece
+        assert (try parse(whole[0..length])).is_err()
+        let cut = whole[0..length].to_vec()
+        if length > 3 { cut.items.set(3, length.to_u8()) }
+        assert (try parse(cut.view_of())).is_err()
+    }
+}
+
+test "every cut-off I-Am behind a router is refused" {
+    let whole = b"\x81\x0b\x00\x18\x01\x08\x00\x2a\x01\x09\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f"
     for length in 0..whole.len() {
         let cut = whole[0..length].to_vec()
         if length > 3 { cut.items.set(3, length.to_u8()) }
@@ -53,15 +115,47 @@ test "every cut-off message is refused, none crashes" {
     }
 }
 
-test "random octets never crash the parser" (seed: u64, mut random: std.Tape) {
-    let frame: Vec<u8> = [0x81, 0x0a, 0, 0, 1, 0]
+test "hostile lengths inside a frame are refused, not followed" {
+    // the value tag claims 4294967295 octets
+    assert refused(b"\x81\x0a\x00\x1a\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x75\xff\xff\xff\xff\xff\x3f")
+    // the object identifier's context tag claims 65535 octets
+    assert refused(b"\x81\x0a\x00\x10\x01\x00\x30\x07\x0c\x0d\xfe\xff\xff\x19\x55")
+    // the source address claims 255 octets
+    assert refused(b"\x81\x0b\x00\x0b\x01\x08\x00\x2a\xff\x10\x00")
+    // an unsigned number of 4294967295 octets in an I-Am
+    assert refused(b"\x81\x0b\x00\x0f\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x25\xff\xff\xff\xff\xff")
+}
+
+test "frames of nothing but opening tags end, they do not loop" {
+    let frame = std.bytes.Bytes.new()
+    frame.push_bytes(b"\x81\x0a\x00\x00\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e")
+    for _ in 0..200 { frame.push_byte(0x2e) }
+    let sized = frame.view_of().to_vec()
+    sized.items.set(3, sized.len().to_u8())
+    assert (try parse(sized.view_of())).is_err()
+}
+
+test "random octets after a plausible header never crash the parser" (seed: u64, mut random: std.Tape) {
+    let functions: Vec<u8> = [0x0a, 0x0b, 0x04, 0x00]
+    let controls: Vec<u8> = [0x00, 0x04, 0x08, 0x20, 0x28, 0x80]
+    let frame: Vec<u8> = [0x81, functions[random.pick(4)], 0, 0, 1, controls[random.pick(6)]]
     for _ in 0..random.pick(60) { frame.push(random.pick(256).to_u8()) }
-    frame.items.set(3, frame.len().to_u8())
+    // sometimes the length is right, sometimes it is hostile
+    let length = if random.pick(4) == 0 { random.pick(256) } else { frame.len() }
+    frame.items.set(3, length.to_u8())
     let _ = try parse(frame.view_of())
     assert frame.len() >= 6
 }
 
-priv fn shown(bytes: [u8]) -> str {
-    let at: u64 = 0
-    try { take_value(bytes, mut at)?.show() } catch { BadMessage { why } => why }
+test "random octets in an answer never crash the parser" (seed: u64, mut random: std.Tape) {
+    let types: Vec<u8> = [0x10, 0x30, 0x38, 0x50, 0x60, 0x70, 0x71, 0x20]
+    let frame: Vec<u8> = [0x81, 0x0a, 0, 0, 1, 0, types[random.pick(8)]]
+    for _ in 0..random.pick(60) { frame.push(random.pick(256).to_u8()) }
+    frame.items.set(3, frame.len().to_u8())
+    let _ = try parse(frame.view_of())
+    assert frame.len() >= 7
+}
+
+priv fn refused(frame: [u8]) -> bool {
+    (try parse(frame)).is_err()
 }

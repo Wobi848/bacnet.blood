@@ -3,7 +3,6 @@
 namespace bacnet_blood
 
 const BACNET_IP: u8 = 0x81
-const FORWARDED: u64 = 0x04
 const UNICAST: u8 = 0x0a
 const BROADCAST: u8 = 0x0b
 const READ_PROPERTY: u8 = 12
@@ -26,10 +25,39 @@ pub struct Station {
 pub enum Answer {
     IAm { device: ObjectId, vendor: u64 }
     Property { invoke: u8, values: Vec<Value> }
-    /// The device declined; `reason` is ready to be shown.
+    /// An Error PDU: the device understood the request and says why it cannot do it.
+    Error { invoke: u8, class: u64, code: u64 }
+    /// A Reject or Abort PDU, or an answer in segments; `reason` is ready to be shown.
     Refused { invoke: u8, reason: str }
     /// Anything this program did not ask for.
     Other
+}
+
+pub const ERROR_CLASS_PROPERTY: u64 = 2
+pub const ERROR_CODE_UNKNOWN_PROPERTY: u64 = 32
+
+/// An error class and code as text, with the names that matter when reading.
+pub fn error_text(class: u64, code: u64) -> str {
+    let class_name = match class {
+        0 => "device"
+        1 => "object"
+        2 => "property"
+        3 => "resources"
+        4 => "security"
+        5 => "services"
+        6 => "vt"
+        7 => "communication"
+        other => "$other"
+    }
+    let code_name = match code {
+        27 => "read-access-denied"
+        31 => "unknown-object"
+        32 => "unknown-property"
+        42 => "property-is-not-an-array"
+        50 => "invalid-array-index"
+        other => "$other"
+    }
+    "error class $class_name, code $code_name"
 }
 
 pub struct Incoming {
@@ -37,10 +65,11 @@ pub struct Incoming {
     answer: Answer
 }
 
-/// Who-Is to every device, on this network and behind routers.
-pub fn who_is() -> std.bytes.Bytes {
+/// Who-Is to every device, on this network and behind routers. It goes out as a broadcast frame
+/// when `broadcast` is set, else as a frame to one device.
+pub fn who_is(broadcast: bool) -> std.bytes.Bytes {
     // to network 65535 (all), with 255 hops left
-    framed(BROADCAST, b"\x01\x20\xff\xff\x00\xff\x10\x08")
+    framed(if broadcast { BROADCAST } else { UNICAST }, b"\x01\x20\xff\xff\x00\xff\x10\x08")
 }
 
 pub fn read_property(station: Option<Station>, invoke: u8, object: ObjectId, property: u32, index: Option<u32>) -> std.bytes.Bytes {
@@ -81,17 +110,17 @@ pub fn parse(frame: [u8]) -> Incoming fails { BadMessage } {
     if take_number(frame, mut at, 1)? != BACNET_IP.to_u64() { fail BadMessage { why: "not BACnet/IP" } }
     let function = take_number(frame, mut at, 1)?
     if take_number(frame, mut at, 2)? != frame.len() { fail BadMessage { why: "the length does not match" } }
-    if function == FORWARDED {
-        let _ = take(frame, mut at, 6)?
-    } else if function != UNICAST.to_u64() && function != BROADCAST.to_u64() {
+    // Forwarded-NPDU from a BBMD and the BVLC management functions are not supported
+    if function != UNICAST.to_u64() && function != BROADCAST.to_u64() {
         return Incoming { station: .None, answer: .Other }
     }
     if take_number(frame, mut at, 1)? != 1 { fail BadMessage { why: "an unknown protocol version" } }
     let control = take_number(frame, mut at, 1)?
-    let routed_on = control & 0x20 != 0
-    if routed_on { let _ = take_station(frame, mut at)? }
+    let has_destination = control & 0x20 != 0
+    if has_destination { let _ = take_station(frame, mut at)? }
     let station: Option<Station> = if control & 0x08 != 0 { .Some(take_station(frame, mut at)?) } else { .None }
-    if routed_on { let _ = take(frame, mut at, 1)? }
+    // the hop count follows the destination
+    if has_destination { let _ = take(frame, mut at, 1)? }
     // 0x80: a message between routers
     let answer: Answer = if control & 0x80 != 0 { .Other } else { take_answer(frame, mut at)? }
     Incoming { station, answer }
@@ -109,7 +138,7 @@ priv fn take_answer(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
     let invoke = second.to_u8()
     match first >> 4 {
         1 if second == 0 => take_i_am(frame, mut at)?
-        3 if first & 8 != 0 => .Refused { invoke, reason: "the answer came in segments, not supported yet" }
+        3 if first & 8 != 0 => .Refused { invoke, reason: "the answer comes in segments, which is not supported" }
         3 => {
             if take_number(frame, mut at, 1)? != READ_PROPERTY.to_u64() { return .Other }
             .Property { invoke, values: take_property(frame, mut at)? }
@@ -118,10 +147,10 @@ priv fn take_answer(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
             let _ = take(frame, mut at, 1)?
             let class = take_enumerated(frame, mut at)?
             let code = take_enumerated(frame, mut at)?
-            .Refused { invoke, reason: "error class $class, code $code" }
+            .Error { invoke, class, code }
         }
-        6 => .Refused { invoke, reason: "rejected, reason ${take_number(frame, mut at, 1)?}" }
-        7 => .Refused { invoke, reason: "aborted, reason ${take_number(frame, mut at, 1)?}" }
+        6 => .Refused { invoke, reason: "the device rejected the request, reason ${take_number(frame, mut at, 1)?}" }
+        7 => .Refused { invoke, reason: "the device aborted the request, reason ${take_number(frame, mut at, 1)?}" }
         _ => .Other
     }
 }
