@@ -1,0 +1,185 @@
+/// A network in memory with many devices that answer a ReadProperty of their name and a
+/// ReadPropertyMultiple as the plant of `simulated_device_tests.blood` does, each in its own time or not
+/// at all, and a record of what the client did: how many devices had a request open at once, and whether it sent
+/// a second request to a device that had not answered the first. Time is virtual and moves only when the client
+/// waits for a datagram that is not there yet.
+namespace bacnet
+
+/// How a member of the crowd answers.
+@derive(Copy, Eq)
+pub enum Mood {
+    /// After a millisecond.
+    Prompt
+    /// After `SLOW_ANSWER_NS`.
+    Slow
+    /// Never.
+    Silent
+    /// Every read is refused with "unknown object".
+    Refuses
+    /// Like `Prompt`, but each answer is preceded by garbage, an answer of the right invoke ID from an address
+    /// that is not the member's, one of another invoke ID, and one of the right invoke ID from a station that is not its own.
+    Noisy
+}
+
+pub const PROMPT_ANSWER_NS: u64 = 1_000_000
+pub const SLOW_ANSWER_NS: u64 = 300_000_000
+
+/// One device of the crowd.
+pub struct Member {
+    pub address: std.sys.SocketAddr
+    /// The station of a device behind a router; the router's address is `address`.
+    pub station: Option<Station>
+    pub instance: u32
+    pub name: str
+    pub mood: Mood
+}
+
+/// What a datagram that is waiting to arrive is, and which member it answers for.
+priv struct Waiting {
+    at: u64
+    order: u64
+    datagram: Datagram
+    /// The instance of the member whose request this datagram answers (the real answer); `.None` for noise.
+    closes: Option<u32>
+}
+
+/// What the client did, for a test to look at.
+pub struct CrowdFacts {
+    /// The most members that answer that had a request open at the same time.
+    pub most_open: u64
+    /// Requests of a new invoke ID sent to a member while its request of another invoke ID was open.
+    pub doubled: u64
+    /// All requests sent to a member.
+    pub requests: u64
+    /// The instance of each member and the time its answer arrived, in the order of arrival.
+    pub answered_at: Vec<(u32, u64)>
+}
+
+pub struct CrowdState {
+    now: u64
+    order: u64
+    waiting: Vec<Waiting>
+    /// The members with a request open, and its invoke ID.
+    open: Vec<(u32, u8)>
+    facts: CrowdFacts
+}
+
+pub fn new_crowd() -> std.sync.Shared<std.sync.Mutex<CrowdState>> {
+    std.sync.Shared.new_mutex<CrowdState>(CrowdState { now: 0, order: 0, waiting: [], open: [], facts: CrowdFacts { most_open: 0, doubled: 0, requests: 0, answered_at: [] } })
+}
+
+/// What the client did, once the layer is no longer in use.
+pub fn crowd_facts(move state: std.sync.Shared<std.sync.Mutex<CrowdState>>) -> CrowdFacts {
+    match std.sync.Shared.try_unwrap_mutex<CrowdState>(move state) {
+        .Ok(inner) => inner.facts
+        .Err(handle) => {
+            std.sync.Shared.release_mutex<CrowdState>(move handle)
+            CrowdFacts { most_open: 0, doubled: 0, requests: 0, answered_at: [] }
+        }
+    }
+}
+
+pub fn member(last: u8, mood: Mood) -> Member {
+    Member { address: address(last), station: .None, instance: 100 + last.to_u32(), name: "Device-$last", mood }
+}
+
+/// The device of a member as a search would give it.
+pub fn device_of(member: Member) -> Device {
+    Device { id: object_of(DEVICE_TYPE, member.instance), address: member.address, station: member.station.clone(), max_apdu: .Some(1476) }
+}
+
+/// The station a routed frame is addressed to, if it is.
+priv fn destination_of(frame: [u8]) -> Option<Station> {
+    if frame[5] & 0x20 == 0 { return .None }
+    let length = frame[8].to_u64()
+    .Some(Station { network: number_at(frame, 6, 2).to_u16(), address: frame[9..9 + length].to_vec() })
+}
+
+priv fn member_for(members: Vec<Member>, to: std.sys.SocketAddr, frame: [u8]) -> Option<Member> {
+    let station = destination_of(frame)
+    for candidate in members {
+        if candidate.address == to && candidate.station == station { return .Some(candidate.clone()) }
+    }
+    .None
+}
+
+/// What the member answers to a read or a read of many.
+priv fn answer_of(member: Member, frame: [u8]) -> Vec<u8> {
+    let start = apdu_start(frame)
+    let invoke = invoke_of(frame)
+    if member.mood == .Refuses { return error_ack(invoke, 1, 31) }
+    if is_read_multiple(frame) { return multiple_ack(invoke, wanted_in(frame), member.station.clone()) }
+    let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
+    complex_ack(invoke, resolved(object), frame[start + 10], .None, character_string(member.name).view_of(), member.station.clone())
+}
+
+priv fn CrowdState.queue(mut state: CrowdState, delay: u64, move datagram: Datagram, closes: Option<u32>) {
+    state.order += 1
+    state.waiting.push(Waiting { at: state.now + delay, order: state.order, datagram, closes })
+}
+
+/// The member gets a request: what that does to the record, and what it answers, and when.
+priv fn CrowdState.deliver(mut state: CrowdState, member: Member, frame: [u8]) {
+    let invoke = invoke_of(frame)
+    state.facts.requests += 1
+    // a silent member keeps its request open for ever, so it is not counted among those that are open
+    if member.mood == .Silent { return }
+    let known = false
+    for entry in mut state.open {
+        if entry.0 != member.instance { continue }
+        known = true
+        if entry.1 != invoke { state.facts.doubled += 1 }
+        entry.1 = invoke
+    }
+    if !known { state.open.push((member.instance, invoke)) }
+    if state.open.len() > state.facts.most_open { state.facts.most_open = state.open.len() }
+    let real = Datagram { from: member.address, frame: answer_of(member, frame) }
+    match member.mood {
+        .Slow => state.queue(SLOW_ANSWER_NS, real, .Some(member.instance))
+        .Noisy => {
+            state.queue(0, Datagram { from: member.address, frame: b"not BACnet at all".to_vec() }, .None)
+            state.queue(0, Datagram { from: address(250), frame: complex_ack(invoke, object_of(DEVICE_TYPE, member.instance), PROPERTY_OBJECT_NAME.to_u8(), .None, character_string("STRAY").view_of(), member.station.clone()) }, .None)
+            state.queue(0, Datagram { from: member.address, frame: complex_ack(invoke.wrapping_add(1), object_of(DEVICE_TYPE, member.instance), PROPERTY_OBJECT_NAME.to_u8(), .None, character_string("STRAY").view_of(), member.station.clone()) }, .None)
+            state.queue(0, Datagram { from: member.address, frame: complex_ack(invoke, object_of(DEVICE_TYPE, member.instance), PROPERTY_OBJECT_NAME.to_u8(), .None, character_string("STRAY").view_of(), .Some(Station { network: 99, address: [1] })) }, .None)
+            state.queue(PROMPT_ANSWER_NS, real, .Some(member.instance))
+        }
+        _ => state.queue(PROMPT_ANSWER_NS, real, .Some(member.instance))
+    }
+}
+
+/// The datagram that arrives first within `timeout_ns`, or none: then the time has passed.
+priv fn CrowdState.next(mut state: CrowdState, timeout_ns: u64) -> Option<Datagram> {
+    let deadline = state.now + timeout_ns
+    let best: Option<u64> = .None
+    for index in 0..state.waiting.len() {
+        let candidate = state.waiting[index]
+        if candidate.at > deadline { continue }
+        if best is .Some(chosen) && (state.waiting[chosen].at < candidate.at || (state.waiting[chosen].at == candidate.at && state.waiting[chosen].order < candidate.order)) { continue }
+        best = .Some(index)
+    }
+    let .Some(index) = best else {
+        state.now = deadline
+        return .None
+    }
+    let .Some(arrived) = state.waiting.try_remove(index) else { return .None }
+    if arrived.at > state.now { state.now = arrived.at }
+    if arrived.closes is .Some(instance) {
+        state.open.retain { entry => entry.0 != instance }
+        state.facts.answered_at.push((instance, state.now))
+    }
+    .Some(arrived.datagram)
+}
+
+pub layer Wire.Crowd(members: Vec<Member>, state: std.sync.Shared<std.sync.Mutex<CrowdState>>): Wire {
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        if frame.len() < 10 || !(is_read_property(frame) || is_read_multiple(frame)) { return }
+        let .Some(addressed) = member_for(members.clone(), to, frame) else { return }
+        std.sync.Shared.with_mutex<CrowdState, ()>(state) { mut crowd => crowd.deliver(addressed, frame) }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<CrowdState, Option<Datagram>>(state) { mut crowd => crowd.next(timeout_ns) }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<CrowdState, u64>(state) { mut crowd => crowd.now }
+    }
+}

@@ -1,0 +1,251 @@
+namespace bacnet
+
+// Several requests at once: one request per device is open at a time, the devices are asked together
+// (at most `devices_at_once`), and a device that is silent or slow does not hold up the others. The crowd
+// of `memory_crowd_tests.blood` records what the client did.
+
+const SECOND_NS: u64 = 1_000_000_000
+
+priv fn crowd_of(lasts: [u8], mood: Mood) -> Vec<Member> {
+    [member(last, mood) for last in lasts]
+}
+
+priv fn name_of_member(last: u8) -> str { "Device-$last" }
+
+priv fn devices_of(members: Vec<Member>) -> Vec<Device> {
+    [device_of(member.clone()) for member in members]
+}
+
+priv fn lasts_up_to(count: u64) -> Vec<u8> {
+    let lasts: Vec<u8> = []
+    for last in 1..=count { lasts.push(last.to_u8()) }
+    lasts
+}
+
+/// What a run over the crowd gave, and what the crowd saw.
+priv struct CrowdRun {
+    named: Vec<Named>
+    outcomes: Vec<Outcome>
+    jobs: Vec<DeviceEntries>
+    nanoseconds: u64
+    facts: CrowdFacts
+}
+
+
+priv fn run_names(members: Vec<Member>, devices_at_once: u64) -> CrowdRun {
+    let state = new_crowd()
+    let counted = provide { Wire.Crowd(members.clone(), state) } {
+        let client = Client.new()
+        client.devices_at_once = devices_at_once
+        let named: Vec<Named> = try { client.name_devices(devices_of(members.clone()))? } catch { std.sys.IoError { .. } => [] }
+        (named, Wire.now())
+    }
+    let facts = crowd_facts(move state)
+    CrowdRun { named: counted.0, outcomes: [], jobs: [], nanoseconds: counted.1, facts }
+}
+
+priv fn run_reads(members: Vec<Member>, reads: Vec<DeviceRead>) -> CrowdRun {
+    let state = new_crowd()
+    let counted = provide { Wire.Crowd(members.clone(), state) } {
+        let client = Client.new()
+        let outcomes: Vec<Outcome> = try { client.read_at_once(reads.clone())? } catch { std.sys.IoError { .. } => [] }
+        (outcomes, Wire.now())
+    }
+    let facts = crowd_facts(move state)
+    CrowdRun { named: [], outcomes: counted.0, jobs: [], nanoseconds: counted.1, facts }
+}
+
+/// The entries of the plant's objects from every member, `per_request` at a time, until every job is finished or `ROUNDS` rounds are over.
+priv fn run_entries(members: Vec<Member>, per_request: u64) -> CrowdRun {
+    let state = new_crowd()
+    let counted = provide { Wire.Crowd(members.clone(), state) } {
+        let client = Client.new()
+        let jobs: Vec<DeviceEntries> = [DeviceEntries.new(device_of(member.clone()), plant_objects()) for member in members]
+        let rounds: u64 = 0
+        let completed = try {
+            while !all_finished(jobs) && rounds < 20 {
+                client.read_next_entries_at_once(mut jobs, per_request)?
+                rounds += 1
+            }
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => false
+        }
+        // a run that failed has no jobs, so that the test that looks at them fails
+        if !completed { jobs = [] }
+        (jobs, Wire.now())
+    }
+    let facts = crowd_facts(move state)
+    CrowdRun { named: [], outcomes: [], jobs: counted.0, nanoseconds: counted.1, facts }
+}
+
+priv fn all_finished(jobs: Vec<DeviceEntries>) -> bool {
+    for job in jobs { if !job.is_finished() { return false } }
+    true
+}
+
+test "names of devices that answer are read at once, each its own, in the order of the list" {
+    let run = run_names(crowd_of([1, 2, 3, 4, 5], .Prompt), 8)
+    assert run.named.len() == 5
+    for index in 0..5 {
+        assert run.named[index].name == .Some(name_of_member((index + 1).to_u8()))
+        assert run.named[index].problems.is_empty()
+    }
+    // all five were asked together: 1 ms for all of them, not 1 ms for each
+    assert run.nanoseconds == PROMPT_ANSWER_NS
+    assert run.facts.most_open == 5 && run.facts.doubled == 0 && run.facts.requests == 5
+}
+
+test "a silent device is told apart and does not hold up the others" {
+    // the silent ones are among the first eight, which are asked together
+    let members: Vec<Member> = [member(1, .Silent), member(2, .Prompt), member(3, .Silent), member(4, .Prompt), member(5, .Prompt)]
+    let run = run_names(members, 8)
+    assert run.named[0].name.is_none() && run.named[0].problems.len() == 1 && run.named[0].problems[0].error == Error.NoAnswer
+    assert run.named[1].name == .Some("Device-2") && run.named[3].name == .Some("Device-4") && run.named[4].name == .Some("Device-5")
+    assert run.named[2].name.is_none()
+    // the attempts of the silent ones run out together: three seconds, not three for each
+    assert run.nanoseconds == Options.default().timeout_ns * Options.default().attempts
+    // the others were answered at once, while the silent ones were still waited for
+    assert run.facts.answered_at.len() == 3
+    for answered in run.facts.answered_at { assert answered.1 <= PROMPT_ANSWER_NS }
+}
+
+test "twenty silent devices cost a few waits, not a minute" {
+    let members: Vec<Member> = [member(last, if last % 6 == 0 { .Prompt } else { .Silent }) for last in lasts_up_to(24)]
+    let run = run_names(members, 8)
+    assert run.named.len() == 24
+    let with_name: u64 = 0
+    for entry in run.named { if entry.name.is_some() { with_name += 1 } }
+    assert with_name == 4
+    // 24 devices, eight at a time, three seconds for a silent one: three waves at the most; one by one it is
+    // twenty times three seconds
+    assert run.nanoseconds <= 9 * SECOND_NS
+    assert run.facts.most_open <= 8
+}
+
+test "no more devices than the limit are asked at the same time, and the limit can be set" {
+    let members = crowd_of(lasts_up_to(20).view_of(), .Slow)
+    assert DEFAULT_DEVICES_AT_ONCE == 8
+    let by_default = run_names(members.clone(), DEFAULT_DEVICES_AT_ONCE)
+    assert by_default.named.len() == 20 && by_default.named[19].name == .Some("Device-20")
+    // eight, eight and four, 300 ms each
+    assert by_default.nanoseconds == 3 * SLOW_ANSWER_NS
+    assert by_default.facts.most_open == 8
+    let by_three = run_names(members.clone(), 3)
+    // three at a time: seven waves
+    assert by_three.nanoseconds == 7 * SLOW_ANSWER_NS
+    assert by_three.facts.most_open == 3
+}
+
+test "a limit of nothing is one device at a time" {
+    let run = run_names(crowd_of([1, 2, 3], .Slow), 0)
+    assert run.named[2].name == .Some("Device-3")
+    assert run.nanoseconds == 3 * SLOW_ANSWER_NS
+    assert run.facts.most_open == 1
+}
+
+test "a device is never asked a second thing while it has not answered the first" {
+    let members = crowd_of([1, 2], .Slow)
+    let device_one = device_of(members[0].clone())
+    let device_two = device_of(members[1].clone())
+    let reads: Vec<DeviceRead> = [
+        DeviceRead { device: device_one.clone(), object: device_one.id, property: PROPERTY_OBJECT_NAME, index: .None }
+        DeviceRead { device: device_one.clone(), object: device_one.id, property: PROPERTY_OBJECT_NAME, index: .None }
+        DeviceRead { device: device_two.clone(), object: device_two.id, property: PROPERTY_OBJECT_NAME, index: .None }
+        DeviceRead { device: device_one.clone(), object: device_one.id, property: PROPERTY_OBJECT_NAME, index: .None }
+    ]
+    let run = run_reads(members, reads)
+    assert run.outcomes.len() == 4
+    for outcome in run.outcomes { assert outcome is .Values(values) && values.len() == 1 }
+    // device one three times one after the other, device two beside it
+    assert run.nanoseconds == 3 * SLOW_ANSWER_NS
+    assert run.facts.doubled == 0 && run.facts.requests == 4 && run.facts.most_open == 2
+}
+
+test "answers are matched by address, station and invoke ID: strays do not count" {
+    let run = run_names(crowd_of([1, 2, 3], .Noisy), 8)
+    for index in 0..3 {
+        assert run.named[index].name == .Some(name_of_member((index + 1).to_u8()))
+        assert run.named[index].problems.is_empty()
+    }
+}
+
+test "devices behind one router share its address and are told apart by their station" {
+    let first = Member { address: address(2), station: .Some(Station { network: 42, address: [1] }), instance: 501, name: "Behind-1", mood: .Slow }
+    let second = Member { address: address(2), station: .Some(Station { network: 42, address: [2] }), instance: 502, name: "Behind-2", mood: .Prompt }
+    let run = run_names([first, second], 8)
+    assert run.named[0].name == .Some("Behind-1") && run.named[1].name == .Some("Behind-2")
+    assert run.facts.most_open == 2
+    // the prompt one answered first although it came second
+    assert run.facts.answered_at[0].0 == 502
+}
+
+test "a device that refuses is a problem of its own, the others are read" {
+    let run = run_names([member(1, .Prompt), member(2, .Refuses), member(3, .Prompt)], 8)
+    assert run.named[0].name == .Some("Device-1") && run.named[2].name == .Some("Device-3")
+    assert run.named[1].name.is_none() && run.named[1].problems.len() == 1 && run.named[1].problems[0].error is .Device { .. }
+}
+
+test "a device that cannot be sent to fails alone, and nothing is sent to it" {
+    let members = crowd_of([1, 2], .Prompt)
+    let unreachable = Device { id: object_of(DEVICE_TYPE, 900), address: address(9), station: .Some(Station { network: 5, address: [0 for _ in 0..(MAX_STATION_ADDRESS + 1)] }), max_apdu: .None }
+    let reads: Vec<DeviceRead> = [
+        DeviceRead { device: device_of(members[0].clone()), object: object_of(DEVICE_TYPE, 101), property: PROPERTY_OBJECT_NAME, index: .None }
+        DeviceRead { device: unreachable.clone(), object: unreachable.id, property: PROPERTY_OBJECT_NAME, index: .None }
+        DeviceRead { device: device_of(members[1].clone()), object: object_of(DEVICE_TYPE, 102), property: PROPERTY_OBJECT_NAME, index: .None }
+    ]
+    let run = run_reads(members, reads)
+    assert run.outcomes[0] is .Values(_) && run.outcomes[2] is .Values(_)
+    assert run.outcomes[1] is .Failed(Error.TooLarge)
+    assert run.facts.requests == 2
+}
+
+test "no devices is no waiting" {
+    let run = run_names([], 8)
+    assert run.named.is_empty() && run.nanoseconds == 0
+    let reads = run_reads([], [])
+    assert reads.outcomes.is_empty() && reads.nanoseconds == 0
+}
+
+test "the entries of several devices are read at once, a silent one is interrupted alone" {
+    let members: Vec<Member> = [member(1, .Prompt), member(2, .Silent), member(3, .Prompt), member(4, .Slow)]
+    let run = run_entries(members, 2)
+    assert run.jobs.len() == 4 && all_finished(run.jobs)
+    for index in [0u64, 2, 3] {
+        assert run.jobs[index].entries.len() == 5 && run.jobs[index].interrupted.is_none()
+        assert run.jobs[index].entries[0].object == .Some(object_of(8, 1001))
+        assert run.jobs[index].entries[1].name == .Some("Supply air temp")
+    }
+    assert run.jobs[1].entries.is_empty() && run.jobs[1].interrupted == .Some(Error.NoAnswer)
+    // the silent device's three seconds run beside the others
+    assert run.nanoseconds <= 4 * SECOND_NS
+    assert run.facts.doubled == 0
+}
+
+test "the entries one device gives at once are those it gives alone" {
+    let members: Vec<Member> = [member(1, .Prompt)]
+    let run = run_entries(members.clone(), 2)
+    let state = new_crowd()
+    let alone = provide { Wire.Crowd(members.clone(), state) } {
+        let client = Client.new()
+        let entries: Vec<Entry> = try { client.read_entries(device_of(members[0].clone()), plant_objects(), 2)? } catch {
+            std.sys.IoError { .. } => []
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired => []
+        }
+        entries
+    }
+    let _ = crowd_facts(move state)
+    assert alone.len() == 5 && run.jobs[0].entries.len() == alone.len()
+    for index in 0..alone.len() {
+        assert run.jobs[0].entries[index].object == alone[index].object
+        assert run.jobs[0].entries[index].name == alone[index].name
+        assert Value.show_list(run.jobs[0].entries[index].present_value) == Value.show_list(alone[index].present_value)
+    }
+}
+
+test "a new client asks as many devices at once as the default says" {
+    provide { Wire.Heard([]) } {
+        assert Client.new().devices_at_once == DEFAULT_DEVICES_AT_ONCE
+    }
+}

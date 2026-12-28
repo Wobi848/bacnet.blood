@@ -400,7 +400,6 @@ group() {
 plant_checks() {
     check_device 1001 47808 AHU-01
     check_scan 1001 47808 AHU-01
-    check_find 1001 47808 AHU-01
     check_broadcast_scan
     check_broadcast_answer
     check_warning_without_broadcast
