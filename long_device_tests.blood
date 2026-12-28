@@ -13,6 +13,8 @@ pub struct LongDevice {
     pub whole_list: bool
     /// Whether it takes ReadPropertyMultiple (else it rejects it).
     pub multiple: bool
+    /// It says nothing to a ReadPropertyMultiple that names more properties than this (0: to any), as a device does that drops what it cannot handle.
+    pub multiple_limit: Option<u64>
     /// The indexes of the object list that it refuses.
     pub refused: Vec<u64>
     /// It says nothing to the requests from the one at this position (from 0, as the client sent them) up to, not including, the one at `silent_until`.
@@ -22,7 +24,7 @@ pub struct LongDevice {
 
 /// A device that has `count` objects and says so, takes ReadPropertyMultiple, does not take the whole list, refuses nothing and never falls silent.
 pub fn long_device(count: u64) -> LongDevice {
-    LongDevice { told: count, real: count, whole_list: false, multiple: true, refused: [], silent_from: 0, silent_until: 0 }
+    LongDevice { told: count, real: count, whole_list: false, multiple: true, multiple_limit: .None, refused: [], silent_from: 0, silent_until: 0 }
 }
 
 /// The error class and code for an index the list has no object at: "property", "invalid array index".
@@ -70,7 +72,9 @@ priv fn long_answers(device: LongDevice, frame: [u8]) -> Vec<Datagram> {
     let invoke = invoke_of(frame)
     if is_read_multiple(frame) {
         if !device.multiple { return [Datagram { from: plant_address(), frame: reject(invoke) }] }
-        return [Datagram { from: plant_address(), frame: ack(invoke, 14, long_multiple_octets(device, wanted_wide(frame)).view_of(), .None) }]
+        let wanted = wanted_wide(frame)
+        if device.multiple_limit is .Some(limit) && property_total(wanted) > limit { return [] }
+        return [Datagram { from: plant_address(), frame: ack(invoke, 14, long_multiple_octets(device, wanted).view_of(), .None) }]
     }
     if !is_read_property(frame) { return [] }
     let start = apdu_start(frame)
@@ -85,6 +89,12 @@ priv fn long_answers(device: LongDevice, frame: [u8]) -> Vec<Datagram> {
         .Octets(octets) => [Datagram { from: plant_address(), frame: long_property_ack(invoke, object, property, index, octets.view_of()) }]
         .Refused { class, code } => [Datagram { from: plant_address(), frame: error_ack(invoke, class, code) }]
     }
+}
+
+priv fn property_total(wanted: Vec<Wanted>) -> u64 {
+    let total: u64 = 0
+    for entry in wanted { total += entry.properties.len() }
+    total
 }
 
 /// The number under the context tag at `at`, whatever its length (up to 8 octets); `at` moves behind it.

@@ -71,13 +71,15 @@ priv fn doubled_lines() -> Vec<str> {
     lines
 }
 
-test "a device with a small APDU is sent requests that fit it, and one that is believed to take more is not answered" {
+test "a device with a small APDU is sent requests that fit it, and one that is believed to take more and drops them is read one by one" {
     let small = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(50) }
     let run = run_many(.SmallApdu, Options.default(), small, doubled_specs())
     assert run.lines == doubled_lines()
     assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 2
     let unknown = run_many(.SmallApdu, Options.default(), plant_device_of_tests(), doubled_specs())
-    assert unknown.lines == ["no answer"]
+    assert unknown.lines == doubled_lines()
+    // the dropped request, asked for as often as the options say, is the only ReadPropertyMultiple; the rest are single reads
+    assert count_service(unknown.frames, SERVICE_READ_MULTIPLE) == Options.default().attempts
 }
 
 /// How the plant's object list was read: the objects, the problems, and the frames.

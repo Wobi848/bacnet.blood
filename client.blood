@@ -87,6 +87,8 @@ pub struct Client {
     priv next_invoke: u8
     /// Devices that rejected ReadPropertyMultiple, which are not asked for it again.
     priv without_multiple: Vec<Device>
+    /// Devices that answered ReadPropertyMultiple, which one lost answer does not count against.
+    priv with_multiple: Vec<Device>
 }
 
 /// A client with the default `Options`. The first invoke ID is taken from the clock of the `Wire`
@@ -95,7 +97,8 @@ pub struct Client {
 /// a second `Client` over the same `Wire` shares nothing with the first and may collide with it.
 pub fn Client.new() -> Client needs { Wire } {
     let without_multiple: Vec<Device> = []
-    Client { options: Options.default(), next_invoke: (Wire.now() & 0xff).to_u8(), without_multiple }
+    let with_multiple: Vec<Device> = []
+    Client { options: Options.default(), next_invoke: (Wire.now() & 0xff).to_u8(), without_multiple, with_multiple }
 }
 
 /// Sends Who-Is to `target`, as `delivery` says, and collects the devices that answer within
@@ -329,8 +332,12 @@ priv fn is_answer_to(specs: Vec<ReadSpec>, results: Vec<ObjectResult>) -> bool {
 /// halved again and again. A property that cannot be read fails alone, in its `Outcome`; so do
 /// `PROPERTY_ALL`, `PROPERTY_REQUIRED` and `PROPERTY_OPTIONAL` when the device cannot answer them as
 /// ReadPropertyMultiple (they are never read by ReadProperty, which the standard forbids for them),
-/// with `Error.TooLarge` when the request or the answer is too large. It fails
-/// with `Error.NoAnswer` when the device stops answering, and with nothing else.
+/// with `Error.TooLarge` when the request or the answer is too large. A device that has not answered
+/// ReadPropertyMultiple before and does not answer this one is asked for one property with ReadProperty:
+/// when that is answered, the device is taken as one that drops the service (or this large request) and
+/// is read one by one from then on; a device that answered the service before is not judged by one lost
+/// answer. It fails with `Error.NoAnswer` when the device stops answering (after that one probe), and
+/// with nothing else.
 pub fn Client.read_many(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
     if specs.is_empty() { return [] }
     let pieces: Vec<ObjectResult> = []
@@ -356,10 +363,17 @@ priv fn read_pieces(mut client: Client, device: Device, specs: [ReadSpec], mut p
 priv fn Client.read_group(mut client: Client, device: Device, specs: Vec<ReadSpec>, mut pieces: Vec<ObjectResult>) needs { Wire } fails { std.sys.IoError, Error } {
     if rejects_multiple(client, device) { return client.read_each(device, specs, Error.Rejected { reason: REJECT_REASON_UNRECOGNIZED_SERVICE }, mut pieces)? }
     match move client.exchange(device, Request.Many(specs.clone()))? {
-        .Many(results) => pieces.append_cloned(results)
+        .Many(results) => {
+            client.note_answered_multiple(device)
+            pieces.append_cloned(results)
+        }
         .Values(_) => client.read_each(device, specs, Error.BadMessage { why: "the answer does not say what was asked" }, mut pieces)?
         .Failed(error) => {
-            if error is .NoAnswer { fail Error.NoAnswer }
+            if error is .NoAnswer {
+                if !client.drops_multiple(device, specs.view_of())? { fail Error.NoAnswer }
+                return client.read_each(device, specs, Error.Rejected { reason: REJECT_REASON_UNRECOGNIZED_SERVICE }, mut pieces)?
+            }
+            client.note_answered_multiple(device)
             if error.is_too_large() {
                 if property_count(specs) > 1 { return client.read_in_halves(device, specs, mut pieces)? }
                 return client.read_each(device, specs, Error.TooLarge, mut pieces)?
@@ -371,10 +385,48 @@ priv fn Client.read_group(mut client: Client, device: Device, specs: Vec<ReadSpe
 }
 
 priv fn rejects_multiple(client: Client, device: Device) -> bool {
-    for known in client.without_multiple {
+    is_known(client.without_multiple, device)
+}
+
+priv fn is_known(devices: Vec<Device>, device: Device) -> bool {
+    for known in devices {
         if known.id == device.id && known.address == device.address { return true }
     }
     false
+}
+
+priv fn Client.note_answered_multiple(mut client: Client, device: Device) {
+    if !is_known(client.with_multiple, device) { client.with_multiple.push(device.clone()) }
+}
+
+/// True when the device, which has not answered ReadPropertyMultiple before, did not answer this one
+/// but answers a read of one of its properties: it then drops the service (or the large request),
+/// and is remembered as one that does not take it, as one that rejects it. One probe at a single
+/// attempt is all a silent device costs, and none when one lost answer comes from a device that
+/// answered the service before, or when the request names no property that ReadProperty can read.
+priv fn Client.drops_multiple(mut client: Client, device: Device, specs: [ReadSpec]) -> bool needs { Wire } fails { std.sys.IoError } {
+    if is_known(client.with_multiple, device) { return false }
+    let .Some(probe) = probe_of(specs) else { return false }
+    let options = client.options
+    client.options.attempts = 1
+    let reply = try ask_property(mut client, device, probe.0, probe.1.property, probe.1.index)
+    client.options = options
+    let answered = match move reply? {
+        .Failed(error) => !(error is .NoAnswer)
+        _ => true
+    }
+    if answered { client.without_multiple.push(device.clone()) }
+    answered
+}
+
+/// The first property of `specs` that a ReadProperty can ask for, with its object.
+priv fn probe_of(specs: [ReadSpec]) -> Option<(ObjectId, PropertyRef)> {
+    for spec in specs {
+        for reference in spec.properties {
+            if !is_many_property(reference.property) { return .Some((spec.object, reference)) }
+        }
+    }
+    .None
 }
 
 priv fn property_count(specs: Vec<ReadSpec>) -> u64 {

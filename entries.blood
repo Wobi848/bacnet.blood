@@ -134,9 +134,11 @@ pub fn ListCursor.is_finished(cursor: ListCursor) -> bool {
 /// when the device cannot give that, the length (one request) and then 32 indexes at a time with
 /// ReadPropertyMultiple, or one index when the device does not take that service. Call it until
 /// `is_finished` and show `cursor.objects` as it grows; stopping is not calling again. A failure
-/// leaves the cursor as it was, so a further call goes on from there. Each call is one request, but
-/// for a silent device that gets one more (see `list_objects`) and for a device that turns out not to
-/// take ReadPropertyMultiple, whose first 32 indexes are then read one by one. It fails with
+/// leaves the cursor as it was, so a further call goes on from there. A call is
+/// mostly one request, but a small maximum APDU of the device splits the 32 indexes into several, an answer that is too
+/// large is halved, the first call for a device that turns out not to take ReadPropertyMultiple reads up to 32 indexes
+/// one by one, a silent device gets one more request (see `list_objects` and `read_many`), and a device that refuses
+/// ReadPropertyMultiple with an error not taken as "unsupported service" costs 1 + 32 requests in every call. It fails with
 /// `Error.TooLarge` when the length is more than `MAX_LISTED_OBJECTS`.
 pub fn Client.read_next_objects(mut client: Client, device: Device, mut cursor: ListCursor) needs { Wire } fails { std.sys.IoError, Error } {
     match cursor.phase {

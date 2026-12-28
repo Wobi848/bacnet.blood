@@ -141,8 +141,11 @@ time, and the next request asks for ReadPropertyMultiple again; when the answer
 does not fit in one APDU and the device cannot segment it (an Abort for a buffer overflow or for
 segmentation not supported), or is more than `MAX_ANSWER_OCTETS`, the request is halved again and again. `PROPERTY_ALL`, `PROPERTY_REQUIRED` and
 `PROPERTY_OPTIONAL` are never read one by one (the standard allows only ReadPropertyMultiple for them): when
-that is not possible, they fail in their `Outcome`, with `TooLarge` when the answer is too large. It fails only
-with `NoAnswer` (or an `IoError`).
+that is not possible, they fail in their `Outcome`, with `TooLarge` when the answer is too large. When a device does not answer a ReadPropertyMultiple, has not answered one before, and does answer a read
+of one of the properties, it is taken as one that drops the service (or the large request) and is read one by one,
+and not asked for the service again, as after a reject; a silent device costs that one read more. One lost
+answer of a device that has answered ReadPropertyMultiple before does not count against it. `read_many` fails
+only with `NoAnswer` (or an `IoError`).
 
 For a device whose I-Am you do not receive, `client.identify(address)` asks it which device it is. To list a
 device, `client.list_objects(device)` reads the object list (whole, or index by index when the device
@@ -165,9 +168,12 @@ entries, `client.read_entry_batch(device, mut cursor, per_request)` gives an `En
 when the device stopped answering in the middle of the batch, `interrupted` (the entries before it are in
 `entries`, the cursor stands behind them, and the next call goes on without a gap or a repeat). A device without
 ReadPropertyMultiple is read one object at a time after the first batch, so a program can stop after each object.
-A step is one request, apart from the first one for a device that turns out not to take ReadPropertyMultiple (up
-to 32 single reads of indexes, or `per_request` objects with two reads each, once) and the second try of the
-length for a silent device. The example `read` shows the progress of the list on stderr.
+A step is mostly one request, but not always: a device whose maximum APDU is small gets the 32 indexes split
+into several requests, an answer that is too large for the device is halved again and again, the first step of a
+device that turns out not to take ReadPropertyMultiple reads up to 32 indexes (or `per_request` objects, two
+reads each) one by one, and a silent device gets the second try of the length. A device that refuses
+ReadPropertyMultiple with an error that is not taken as "unsupported service" (see `read_many`) costs 1 + 32
+requests in every step, because it is asked for the service again each time. The example `read` shows the progress of the list on stderr.
 `client.name_devices(devices)` names the result of a search.
 
 ## Errors

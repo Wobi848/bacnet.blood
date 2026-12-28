@@ -136,10 +136,10 @@ test "an answer that never ends is refused as too large" {
     }
 }
 
-test "an answer that stops after its first window is no answer" {
+test "an answer that stops after its first window is no answer, and a device that gives single reads is read by them" {
     provide { Wire.Memory(.SegmentsThenSilence) } {
         let client = Client.new()
-        assert read_many_lines(mut client, plant_specs()) == ["no answer"]
+        assert read_many_lines(mut client, plant_specs()) == expected_lines()
     }
 }
 

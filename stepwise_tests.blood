@@ -32,6 +32,11 @@ priv fn position_of<T: Eq>(items: Vec<T>, wanted: T) -> u64 {
     items.len()
 }
 
+/// How many frames the recording layer has noted so far.
+priv fn sent_count(log: std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>>) -> u64 {
+    std.sync.Shared.with_mutex<Vec<Vec<u8>>, u64>(log) { frames => frames.len() }
+}
+
 /// One step of the object list: "ok", or what stopped it.
 priv fn list_step(mut client: Client, mut cursor: ListCursor) -> str needs { Wire } {
     try {
@@ -299,8 +304,9 @@ test "a device without ReadPropertyMultiple is read one object at a time after t
 
 test "a batch in which the device dies at once gives no rows" {
     let device = long_device(50)
+    // the request and the probe that follows it
     device.silent_from = 0
-    device.silent_until = 1
+    device.silent_until = 2
     let run = run_batches(device, 6, 6, 1)
     assert run.sizes == [0] && run.interrupted == [true] && run.done == 0
 }
@@ -356,4 +362,64 @@ test "read_next_entries leaves the cursor where it was when the socket breaks in
         }
         assert failed == 997 && cursor.done == 1
     }
+}
+
+test "a device that drops every ReadPropertyMultiple is read one index at a time, after one probe" {
+    let device = long_device(40)
+    device.multiple_limit = .Some(0)
+    let run = run_list_steps(device, 1000)
+    assert run.is_finished && run.instances == counted_to(40) && run.problem_indexes.is_empty()
+    // the whole list, the length, the lost request and its probe, 32 single reads, then one for each of the other 8
+    assert run.frames.len() == 1 + 1 + 1 + 1 + 32 + 8
+    assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 1
+}
+
+test "a device that drops only the big ReadPropertyMultiple is read one index at a time as well" {
+    let device = long_device(40)
+    device.multiple_limit = .Some(16)
+    let run = run_list_steps(device, 1000)
+    assert run.is_finished && run.instances == counted_to(40)
+    assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 1
+    assert run.frames.len() == 1 + 1 + 1 + 1 + 32 + 8
+}
+
+test "a dead device costs the lost request and one probe, whatever the attempts are" {
+    let device = long_device(100)
+    // the whole list and the length are answered, then nothing
+    device.silent_from = 2
+    device.silent_until = 1000
+    let log = sent_nothing()
+    let ending = provide { Wire.LongList(device), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.attempts = 3
+        let cursor = ListCursor.new()
+        let endings = [list_step(mut client, mut cursor), list_step(mut client, mut cursor), list_step(mut client, mut cursor)]
+        endings
+    }
+    assert ending == ["ok", "ok", "no answer"]
+    // the whole list, the length, three attempts of the ReadPropertyMultiple and one probe
+    assert frames_sent(move log).len() == 1 + 1 + 3 + 1
+}
+
+test "one lost answer does not make a device that answered ReadPropertyMultiple before a device without it" {
+    let device = long_device(100)
+    // the whole list 0, the length 1, the first group 2 are answered, the second group 3 is lost
+    device.silent_from = 3
+    device.silent_until = 4
+    let log = sent_nothing()
+    let seen: (Vec<str>, u64, u64, bool) = provide { Wire.LongList(device), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let cursor = ListCursor.new()
+        let endings: Vec<str> = []
+        for _ in 0..4 { endings.push(list_step(mut client, mut cursor)) }
+        let known = cursor.objects.len()
+        let sent = sent_count(log)
+        while !cursor.is_finished() { endings.push(list_step(mut client, mut cursor)) }
+        (endings, known, sent, cursor.objects.len() == 100)
+    }
+    assert seen.0.len() == 7 && seen.0[3] == "no answer" && seen.1 == 32 && seen.3
+    // no probe: the lost request is the last frame, and the rest is asked for with ReadPropertyMultiple
+    assert seen.2 == 4
+    assert count_service(frames_sent(move log), SERVICE_READ_MULTIPLE) == 5
 }
