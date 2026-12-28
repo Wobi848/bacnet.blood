@@ -38,7 +38,7 @@ pub struct ObjectResult {
 
 /// The request could not be built: its service octets or the station's address do not fit the
 /// length fields of a frame. A request for a device is far smaller, see `Client.read_many`.
-@derive(Eq)
+@derive(Copy, Eq)
 priv struct RequestTooLarge {
     /// The octets of the service parameters.
     pub octets: u64
@@ -207,8 +207,7 @@ priv fn split_requests(specs: [ReadSpec], max_apdu: u64) -> Vec<Vec<ReadSpec>> {
             continue
         }
         if used + size > budget && !current.is_empty() {
-            groups.push(current.clone())
-            current = []
+            groups.push(std.mem.take(mut current))
             used = 0
         }
         current.push(spec.clone())
@@ -226,8 +225,7 @@ priv fn pieces_of(spec: ReadSpec, budget: u64) -> Vec<ReadSpec> {
     for reference in spec.properties {
         let size = reference_octets(reference)
         if used + size > budget && !properties.is_empty() {
-            pieces.push(ReadSpec { object: spec.object, properties: properties.clone() })
-            properties = []
+            pieces.push(ReadSpec { object: spec.object, properties: std.mem.take(mut properties) })
             used = SPEC_HEADER_OCTETS
         }
         properties.push(reference)

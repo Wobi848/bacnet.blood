@@ -69,6 +69,7 @@ pub struct CrowdFacts {
 
 /// A request that a member has not answered: it stays open until it answers, or, for a member that never does,
 /// for as long as a client with the default options keeps asking.
+@derive(Copy)
 priv struct Open {
     instance: u32
     invoke: u8
@@ -136,9 +137,9 @@ priv fn answer_of(member: Member, frame: [u8]) -> Vec<u8> {
     if member.mood == .Refuses { return error_ack(invoke, 1, 31) }
     if member.mood == .RefusesMultiple && is_read_multiple(frame) { return error_ack(invoke, 5, 9) }
     if member.mood == .RejectsMultiple && is_read_multiple(frame) { return reject(invoke) }
-    if is_read_multiple(frame) { return multiple_ack(invoke, wanted_in(frame), member.station.clone()) }
+    if is_read_multiple(frame) { return multiple_ack(invoke, wanted_in(frame), member.station) }
     let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
-    complex_ack(invoke, resolved(object), frame[start + 10], .None, character_string(member.name).view_of(), member.station.clone())
+    complex_ack(invoke, resolved(object), frame[start + 10], .None, character_string(member.name).view_of(), member.station)
 }
 
 priv fn CrowdState.queue(mut state: CrowdState, delay: u64, move datagram: Datagram, closes: Option<u32>) {
@@ -171,8 +172,8 @@ priv fn CrowdState.deliver(mut state: CrowdState, member: Member, frame: [u8]) {
         .Slow => state.queue(SLOW_ANSWER_NS, real, .Some(member.instance))
         .Noisy => {
             state.queue(0, Datagram { from: member.address, frame: b"not BACnet at all".to_vec() }, .None)
-            state.queue(0, Datagram { from: address(250), frame: complex_ack(invoke, object_of(DEVICE_TYPE, member.instance), PROPERTY_OBJECT_NAME.to_u8(), .None, character_string("STRAY").view_of(), member.station.clone()) }, .None)
-            state.queue(0, Datagram { from: member.address, frame: complex_ack(invoke.wrapping_add(1), object_of(DEVICE_TYPE, member.instance), PROPERTY_OBJECT_NAME.to_u8(), .None, character_string("STRAY").view_of(), member.station.clone()) }, .None)
+            state.queue(0, Datagram { from: address(250), frame: complex_ack(invoke, object_of(DEVICE_TYPE, member.instance), PROPERTY_OBJECT_NAME.to_u8(), .None, character_string("STRAY").view_of(), member.station) }, .None)
+            state.queue(0, Datagram { from: member.address, frame: complex_ack(invoke.wrapping_add(1), object_of(DEVICE_TYPE, member.instance), PROPERTY_OBJECT_NAME.to_u8(), .None, character_string("STRAY").view_of(), member.station) }, .None)
             state.queue(0, Datagram { from: member.address, frame: complex_ack(invoke, object_of(DEVICE_TYPE, member.instance), PROPERTY_OBJECT_NAME.to_u8(), .None, character_string("STRAY").view_of(), .Some(Station { network: 99, address: [1] })) }, .None)
             state.queue(PROMPT_ANSWER_NS, real, .Some(member.instance))
         }
@@ -206,7 +207,7 @@ priv fn CrowdState.next(mut state: CrowdState, timeout_ns: u64) -> Option<Datagr
 pub layer Wire.Crowd(members: Vec<Member>, state: std.sync.Shared<std.sync.Mutex<CrowdState>>): Wire {
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
         if frame.len() < 10 || !(is_read_property(frame) || is_read_multiple(frame)) { return }
-        let .Some(addressed) = member_for(members.clone(), to, frame) else { return }
+        let .Some(addressed) = member_for(members, to, frame) else { return }
         match addressed.mood {
             .NoRoute => fail std.sys.IoError { kind: .Other { code: std.os.ENETUNREACH }, path: "" }
             .BadPort => fail std.sys.IoError { kind: .Invalid, path: "" }
