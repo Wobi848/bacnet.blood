@@ -7,9 +7,9 @@ priv const SEGMENT_TIMEOUTS_WAITED: u64 = 4
 /// What a request asks for, to check that an answer is about that and not about something else.
 @derive(Copy)
 priv struct Question {
-    object: ObjectId
-    property: u32
-    index: Option<u32>
+    priv object: ObjectId
+    priv property: u32
+    priv index: Option<u32>
 }
 
 /// A device asked as "any device" answers with its real instance.
@@ -110,16 +110,16 @@ priv fn request_frame_of(client: Client, pending: Pending) -> std.bytes.Bytes {
 /// A request that is sent and waits for its answer: one attempt of it. It is the one thing that
 /// `exchange` (a request after the other) and `Client.exchange_all` (several at once) share.
 priv struct Pending {
-    device: Device
-    request: Request
-    invoke: u8
+    priv device: Device
+    priv request: Request
+    priv invoke: u8
     /// The segments of the answer that came so far.
-    assembly: Assembly
+    priv assembly: Assembly
     /// When the attempt gives up: the timeout for the answer to begin, and, once segments come in, four
     /// Tseg for each next segment that comes in order, within `last_end`.
-    end: u64
+    priv end: u64
     /// When the whole of a segmented answer is too late: `MAX_ANSWER_SEGMENTS` Tseg after its first segment.
-    last_end: u64
+    priv last_end: u64
 }
 
 priv fn begin_pending(move device: Device, move request: Request, invoke: u8) -> Pending {

@@ -21,9 +21,9 @@ pub fn search_for(target: std.sys.SocketAddr, delivery: Delivery, query: Query, 
 
 /// The devices that answered a search, and whether the BBMD refused to distribute it.
 priv struct Found {
-    devices: Vec<Device>
+    priv devices: Vec<Device>
     /// The code of a BVLC-Result of the BBMD that refused the search; always `.None` without a BBMD.
-    refused: Option<u16>
+    priv refused: Option<u16>
 }
 
 /// The answers to a Who-Is for `wait_ns`, in order of instance, each device once. With a `bbmd`, its

@@ -18,18 +18,18 @@ pub struct DeviceRead {
 
 /// A request for a device that is to be made.
 priv struct Ask {
-    device: Device
-    request: Request
+    priv device: Device
+    priv request: Request
 }
 
 /// A request that is open: it is waiting for an answer, or has come to its end.
 priv struct Slot {
     /// The position of the ask in the list that was given.
-    index: u64
-    pending: Pending
-    attempts_left: u64
+    priv index: u64
+    priv pending: Pending
+    priv attempts_left: u64
     /// What the request came to, once it has come to an end.
-    result: Option<Reply>
+    priv result: Option<Reply>
 }
 
 /// The properties of `reads`, each of its device, many devices at the same time (at most
