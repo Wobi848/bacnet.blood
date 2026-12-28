@@ -1,0 +1,153 @@
+namespace bacnet
+
+// The rules are those of ASHRAE 135, clause 5.4 (segmentation) and 9.22 (the receiver's window).
+
+/// What `accept_segment` leads to for a segment, as text: "ack N" or "nak N" for the SegmentACK
+/// that goes out, "-" for none, and " done" when the answer is complete.
+priv fn segment_reaction(mut assembly: Assembly, sequence: u8, window: u8, more: bool) -> str {
+    segment_reaction_of(mut assembly, sequence, window, more, 12, b"\xaa\xbb")
+}
+
+priv fn segment_reaction_of(mut assembly: Assembly, sequence: u8, window: u8, more: bool, service: u8, data: [u8]) -> str {
+    let reaction = match try accept_segment(mut assembly, sequence, window, more, service, data) {
+        .Ok(reaction) => reaction
+        .Err(error) => return error.show()
+    }
+    let sent = match reaction.acknowledgement {
+        .Some(acknowledgement) => "${if acknowledgement.negative { "nak" } else { "ack" }} ${acknowledgement.sequence}"
+        .None => "-"
+    }
+    if reaction.complete { "$sent done" } else { sent }
+}
+
+test "with a window of 1 every segment is acknowledged, the last one ends the answer" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 0, 1, true) == "ack 0"
+    assert segment_reaction(mut assembly, 1, 1, true) == "ack 1"
+    assert segment_reaction(mut assembly, 2, 1, false) == "ack 2 done"
+    assert assembly.data.len() == 6 && assembly.service == 12
+}
+
+test "the first segment is acknowledged at once, whatever window the device proposed" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 0, 4, true) == "ack 0"
+    assert assembly.acknowledged == 0
+}
+
+test "after the first segment the SegmentACK comes when a window is full, or at the last segment" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 0, 3, true) == "ack 0"
+    assert segment_reaction(mut assembly, 1, 3, true) == "-"
+    assert segment_reaction(mut assembly, 2, 3, true) == "-"
+    assert segment_reaction(mut assembly, 3, 3, true) == "ack 3"
+    assert segment_reaction(mut assembly, 4, 3, false) == "ack 4 done"
+}
+
+test "a window of 0 is taken as a window of 1" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 0, 0, true) == "ack 0"
+    assert segment_reaction(mut assembly, 1, 0, true) == "ack 1"
+}
+
+test "a single segment is an answer" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 0, 4, false) == "ack 0 done"
+}
+
+test "a segment that skips one is not taken; the device is asked to go on after the last in order" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 0, 3, true) == "ack 0"
+    assert segment_reaction(mut assembly, 2, 3, true) == "nak 0"
+    assert assembly.count == 1
+    assert segment_reaction(mut assembly, 1, 3, true) == "-"
+    assert segment_reaction(mut assembly, 2, 3, false) == "ack 2 done"
+    assert assembly.data.len() == 6
+}
+
+test "after a negative acknowledgement the window starts at the last segment in order" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 0, 3, true) == "ack 0"
+    assert segment_reaction(mut assembly, 1, 3, true) == "-"
+    assert segment_reaction(mut assembly, 3, 3, true) == "nak 1"
+    // the device sends the three segments after 1 again: the window is full at 4, not at 3
+    assert segment_reaction(mut assembly, 2, 3, true) == "-"
+    assert segment_reaction(mut assembly, 3, 3, true) == "-"
+    assert segment_reaction(mut assembly, 4, 3, true) == "ack 4"
+}
+
+test "a segment repeated within the window is ignored and not put in twice" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 0, 3, true) == "ack 0"
+    assert segment_reaction(mut assembly, 1, 3, true) == "-"
+    assert segment_reaction(mut assembly, 1, 3, true) == "-"
+    assert segment_reaction(mut assembly, 0, 3, true) == "-"
+    assert segment_reaction(mut assembly, 2, 3, false) == "ack 2 done"
+    assert assembly.data.len() == 6
+}
+
+test "the first segment repeated after its SegmentACK is acknowledged again" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 0, 3, true) == "ack 0"
+    assert segment_reaction(mut assembly, 0, 3, true) == "ack 0"
+    assert segment_reaction(mut assembly, 0, 3, true) == "ack 0"
+    assert assembly.count == 1
+    assert segment_reaction(mut assembly, 1, 3, false) == "ack 1 done"
+}
+
+test "a segment of an earlier window that arrives again is answered with a negative acknowledgement" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 0, 2, true) == "ack 0"
+    assert segment_reaction(mut assembly, 1, 2, true) == "-"
+    assert segment_reaction(mut assembly, 2, 2, true) == "ack 2"
+    assert segment_reaction(mut assembly, 0, 2, true) == "nak 2"
+    assert assembly.count == 3
+}
+
+test "an answer that does not start with its first segment waits for the device to send it again" {
+    let assembly = start_assembly()
+    assert segment_reaction(mut assembly, 3, 2, true) == "-"
+    assert assembly.count == 0
+    assert segment_reaction(mut assembly, 0, 2, true) == "ack 0"
+}
+
+test "the sequence numbers wrap after 255" {
+    let assembly = start_assembly()
+    assembly.count = 1
+    assembly.next = 254
+    assembly.acknowledged = 253
+    assembly.service = 12
+    assert segment_reaction(mut assembly, 254, 1, true) == "ack 254"
+    assert segment_reaction(mut assembly, 255, 1, true) == "ack 255"
+    assert segment_reaction(mut assembly, 0, 1, true) == "ack 0"
+    assert segment_reaction(mut assembly, 1, 3, false) == "ack 1 done"
+}
+
+test "a segment of another service is refused" {
+    let assembly = start_assembly()
+    assert segment_reaction_of(mut assembly, 0, 1, true, 12, b"\x01") == "ack 0"
+    assert segment_reaction_of(mut assembly, 1, 1, true, 14, b"\x01") == Error.Segmented.show()
+}
+
+test "more octets than the limit are refused, whatever the segments say" {
+    let assembly = start_assembly()
+    let big = std.bytes.Bytes.new()
+    for _ in 0..1476 { big.push_byte(0) }
+    let sequence: u64 = 0
+    let outcome = "ack"
+    while outcome != Error.TooLarge.show() && sequence < 100 {
+        outcome = segment_reaction_of(mut assembly, (sequence & 0xff).to_u8(), 1, true, 12, big.view_of())
+        sequence += 1
+    }
+    assert outcome == Error.TooLarge.show()
+    // 45 segments of 1476 octets are the first to pass 65536
+    assert sequence == 45
+    assert assembly.data.len() <= MAX_ANSWER_OCTETS
+}
+
+test "segments without octets cannot go on for ever: more than the segments offered are refused" {
+    let assembly = start_assembly()
+    for sequence in 0..MAX_ANSWER_SEGMENTS {
+        assert segment_reaction_of(mut assembly, sequence.to_u8(), 1, true, 12, b"") == "ack $sequence"
+    }
+    assert segment_reaction_of(mut assembly, MAX_ANSWER_SEGMENTS.to_u8(), 1, true, 12, b"") == Error.TooLarge.show()
+}

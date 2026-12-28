@@ -25,6 +25,8 @@ test "a search of one address finds the device that answers" {
     provide { Wire.Memory(.Healthy) } {
         let devices = search(plant_address(), .Direct, WAIT_NS)?
         assert devices.len() == 1 && devices[0].id.instance() == PLANT_INSTANCE
+        // the I-Am says 1476
+        assert devices[0].max_apdu == .Some(1476)
     }
 }
 
@@ -34,6 +36,8 @@ test "a device is asked for its identifier when it sends no I-Am" {
         let device = client.identify(plant_address())?
         assert device.id.kind() == 8 && device.id.instance() == PLANT_INSTANCE
         assert device.address == plant_address() && device.station is .None
+        // the device object says 480
+        assert device.max_apdu == .Some(480)
     }
 }
 
@@ -66,7 +70,7 @@ test "a late answer to an earlier request is not taken for the answer to the nex
         let device = client.identify(plant_address())?
         // the object list's length, asked after identify, is not answered by identify's second answer
         assert client.count_objects(device)? == 5
-        assert client.next_invoke == 2
+        assert client.next_invoke == 3
     }
 }
 
@@ -167,7 +171,7 @@ test "no answer is retried three times, then reported" {
 test "the caller chooses the timeout and the attempts" {
     provide { Wire.Memory(.Silent) } {
         let client = Client.new()
-        client.options = Options { timeout_ns: 250_000_000, attempts: 5 }
+        client.options = Options { timeout_ns: 250_000_000, attempts: 5, ..Options.default() }
         assert client.read_failure(plant_id(), PROPERTY_OBJECT_NAME) == .NoAnswer
         assert Wire.now() == 5 * 250_000_000
     }
@@ -176,14 +180,15 @@ test "the caller chooses the timeout and the attempts" {
 test "a request is sent at least once, and a huge timeout does not overflow" {
     provide { Wire.Memory(.Healthy) } {
         let client = Client.new()
-        client.options = Options { timeout_ns: std.u64.MAX, attempts: 0 }
+        client.options = Options { timeout_ns: std.u64.MAX, attempts: 0, ..Options.default() }
         assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
     }
 }
 
 test "each read has an invoke ID of its own, and the numbers wrap" {
     provide { Wire.Memory(.Healthy) } {
-        let client = Client { options: Options.default(), next_invoke: 255 }
+        let client = Client.new()
+        client.next_invoke = 255
         assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
         assert client.next_invoke == 0
         assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
@@ -242,7 +247,7 @@ test "an entry read ends the run when the device stops answering" {
         let client = Client.new()
         let outcome = try { client.read_entry(plant_device(), 1)?.name ?? "" } catch {
             Error.NoAnswer => "no answer"
-            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } => "refused"
+            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => "refused"
             std.sys.IoError { .. } => "the network failed"
         }
         assert outcome == "no answer"
@@ -257,7 +262,7 @@ test "an answer without a value is noted, not trusted" {
         assert entry.problems.len() == 1 && entry.problems[0].error == .BadMessage { why: "the entry is empty" }
         let counted = try { "${client.count_objects(plant_device())?}" } catch {
             Error.BadMessage { why } => why.clone()
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented => "other"
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge => "other"
             std.sys.IoError { .. } => "the network failed"
         }
         assert counted == "the object list has no length"
@@ -269,7 +274,7 @@ priv fn plant_id() -> ObjectId {
 }
 
 priv fn plant_device() -> Device {
-    Device { id: plant_id(), address: plant_address(), station: .None }
+    Device { id: plant_id(), address: plant_address(), station: .None, max_apdu: .None }
 }
 
 /// The values of one read as text, or the failure in words.
@@ -281,7 +286,7 @@ priv fn read_outcome(mut client: Client, object: ObjectId, property: u32) -> str
         Error.Device { class, code } => Error.Device { class, code }.show()
         Error.Rejected { reason } => Error.Rejected { reason }.show()
         Error.Aborted { reason } => Error.Aborted { reason }.show()
-        Error.Segmented => Error.Segmented.show()
+        Error.Segmented | Error.TooLarge => Error.Segmented.show()
         Error.BadMessage { why } => Error.BadMessage { why: why.clone() }.show()
         std.sys.IoError { .. } => "the network failed"
     }
@@ -297,7 +302,7 @@ priv fn Client.read_failure(mut client: Client, object: ObjectId, property: u32)
         Error.Device { class, code } => Error.Device { class, code }
         Error.Rejected { reason } => Error.Rejected { reason }
         Error.Aborted { reason } => Error.Aborted { reason }
-        Error.Segmented => Error.Segmented
+        Error.Segmented | Error.TooLarge => Error.Segmented
         Error.BadMessage { why } => Error.BadMessage { why: why.clone() }
         std.sys.IoError { .. } => Error.BadMessage { why: "the network failed" }
     }
@@ -309,7 +314,7 @@ priv fn read_name_outcome(mut client: Client, device: Device) -> str needs { Wir
         client.read_name(device, plant_id())?
     } catch {
         Error.NoAnswer => "no answer"
-        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } => "refused"
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => "refused"
         std.sys.IoError { .. } => "the network failed"
     }
 }
@@ -323,7 +328,7 @@ priv fn entry_line(mut client: Client, index: u32) -> str needs { Wire } {
         "$object|$name|${Value.show_list(entry.present_value)}|${entry.problems.len()}"
     } catch {
         Error.NoAnswer => "no answer"
-        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } => "refused"
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => "refused"
         std.sys.IoError { .. } => "the network failed"
     }
 }

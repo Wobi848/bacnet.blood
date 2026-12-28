@@ -10,18 +10,18 @@ test "Who-Is to every network, as a broadcast and to one device" {
 
 test "ReadProperty of a present value" {
     let frame = read_property(.None, 7, object_of(0, 5), PROPERTY_PRESENT_VALUE, .None)
-    assert frame.view_of().eq(b"\x81\x0a\x00\x11\x01\x04\x00\x05\x07\x0c\x0c\x00\x00\x00\x05\x19\x55")
+    assert frame.view_of().eq(b"\x81\x0a\x00\x11\x01\x04\x02\x65\x07\x0c\x0c\x00\x00\x00\x05\x19\x55")
 }
 
 test "ReadProperty behind a router, with an index above one octet" {
     let station = Station { network: 42, address: [9] }
     let frame = read_property(.Some(station), 1, object_of(8, 1001), PROPERTY_OBJECT_LIST, .Some(300))
-    assert frame.view_of().eq(b"\x81\x0a\x00\x19\x01\x24\x00\x2a\x01\x09\xff\x00\x05\x01\x0c\x0c\x02\x00\x03\xe9\x19\x4c\x2a\x01\x2c")
+    assert frame.view_of().eq(b"\x81\x0a\x00\x19\x01\x24\x00\x2a\x01\x09\xff\x02\x65\x01\x0c\x0c\x02\x00\x03\xe9\x19\x4c\x2a\x01\x2c")
 }
 
 test "ReadProperty of the object list's length asks for index 0" {
     let frame = read_property(.None, 2, ANY_DEVICE, PROPERTY_OBJECT_LIST, .Some(0))
-    assert frame.view_of().eq(b"\x81\x0a\x00\x13\x01\x04\x00\x05\x02\x0c\x0c\x02\x3f\xff\xff\x19\x4c\x29\x00")
+    assert frame.view_of().eq(b"\x81\x0a\x00\x13\x01\x04\x02\x65\x02\x0c\x0c\x02\x3f\xff\xff\x19\x4c\x29\x00")
 }
 
 test "I-Am from a device on the same network" {
@@ -57,7 +57,7 @@ test "an answer with several values and a constructed one" {
     let incoming = parse(b"\x81\x0a\x00\x1a\x01\x00\x30\x04\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x21\x01\x4e\x91\x00\x4f\x21\x02\x3f")?
     let .Property { values, .. } = incoming.answer else { return assert false }
     assert values.len() == 3
-    assert values[0].show() == "1" && values[1].show() == "(not supported: constructed value)" && values[2].show() == "2"
+    assert values[0].show() == "1" && values[1].show() == "[4]{0}" && values[2].show() == "2"
 }
 
 test "an error answer names class and code" {
@@ -74,9 +74,17 @@ test "a reject and an abort carry their reason" {
     assert aborted.answer is .Abort { invoke, reason } && invoke == 7 && reason == 4
 }
 
-test "an answer in segments is refused in plain words, not guessed" {
-    let incoming = parse(b"\x81\x0a\x00\x0a\x01\x00\x38\x07\x00\x01")?
-    assert incoming.answer is .Segmented { invoke } && invoke == 7
+test "a segment of an answer carries its place in the answer and its octets" {
+    // ComplexACK, segmented, more follows; invoke 7, sequence 2, window 4, ReadProperty, three octets
+    let incoming = parse(b"\x81\x0a\x00\x0e\x01\x00\x3c\x07\x02\x04\x0c\xaa\xbb\xcc")?
+    assert incoming.answer is .Segment { invoke, sequence, window, more, service, data } && invoke == 7 && sequence == 2 && window == 4 && more && service == 12 && data == [0xaa, 0xbb, 0xcc]
+    // the last segment has no more-follows flag
+    let last = parse(b"\x81\x0a\x00\x0b\x01\x00\x38\x07\x03\x04\x0c")?
+    assert last.answer is .Segment { sequence, more, data, .. } && sequence == 3 && !more && data.is_empty()
+}
+
+test "a segment that is cut off is a garbled answer to its request, or refused" {
+    assert refusal_of(b"\x81\x0a\x00\x09\x01\x00\x38\x07\x00") == "the message ends too early"
 }
 
 test "what this program did not ask for is not an answer" {
@@ -164,7 +172,13 @@ test "frames of nothing but opening tags end, they do not loop" {
     for _ in 0..200 { frame.push_byte(0x2e) }
     let sized = frame.view_of().to_vec()
     sized.items.set(3, sized.len().to_u8())
-    assert refusal_of(sized.view_of()) == "the message ends too early"
+    assert refusal_of(sized.view_of()) == "values nested more than 16 deep"
+    // and cut off before the limit, they end at the end of the frame
+    let short = std.bytes.Bytes.new()
+    short.push_bytes(b"\x81\x0a\x00\x00\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x2e\x2e\x2e")
+    let cut = short.view_of().to_vec()
+    cut.items.set(3, cut.len().to_u8())
+    assert refusal_of(cut.view_of()) == "the message ends too early"
 }
 
 test "random octets after a plausible header never crash the parser" (seed: u64, mut random: std.Tape) {

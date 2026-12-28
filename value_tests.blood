@@ -37,38 +37,143 @@ test "texts in UTF-8 and ISO 8859-1" {
     assert shown(b"\x71\x00") == ""
 }
 
-test "a text of another character set is shown as not supported" {
-    assert shown(b"\x73\x04\x00A") == "(not supported: character set 4)"
+test "texts in UCS-2 and UCS-4, big-endian" {
+    assert shown(b"\x75\x05\x04\x00A\x00B") == "AB"
+    assert shown(b"\x75\x05\x04\x00\xfc\x20\xac") == "ü€"
+    assert shown(b"\x75\x09\x03\x00\x00\x00A\x00\x01\xf6\x00") == "A\u{1f600}"
+    assert shown(b"\x71\x04") == ""
+}
+
+test "a character that does not exist is shown as the replacement character" {
+    assert shown(b"\x73\x04\xd8\x00") == "\u{fffd}"
+    assert shown(b"\x75\x05\x03\x00\x11\x00\x00") == "\u{fffd}"
+}
+
+test "a text with half a character is refused" {
+    assert shown(b"\x74\x04\x00A\x00") == "a text of 2-octet characters with a part of a character"
+    assert shown(b"\x73\x03\x00\x00") == "a text of 4-octet characters with a part of a character"
+}
+
+test "a text of a character set this library does not read is shown as not supported" {
+    assert shown(b"\x73\x01\x00A") == "(not supported: character set 1)"
+    assert shown(b"\x73\x02\x00A") == "(not supported: character set 2)"
+    assert shown(b"\x72\x09A") == "(not supported: character set 9)"
 }
 
 test "a text without its character set is refused" {
     assert shown(b"\x70") == "a text without its character set"
 }
 
-test "types this program does not read are skipped, not guessed" {
+test "an octet string" {
+    assert shown(b"\x63\x01\xab\xff") == "0x01abff"
+    assert shown(b"\x60") == "0x"
     let at: u64 = 0
-    let bytes = b"\x62\x01\x02\x21\x07"
-    assert take_value(bytes, mut at)?.show() == "(not supported: octet string)"
-    assert take_value(bytes, mut at)?.show() == "7"
-    assert shown(b"\xa4\x7e\x0c\x1c\x01") == "(not supported: date)"
-    assert shown(b"\xb4\x0a\x00\x00\x00") == "(not supported: time)"
-    assert shown(b"\x82\x04\xa0") == "(not supported: bit string)"
+    assert take_value(b"\x62\x01\x02", mut at)? is .OctetString(octets) && octets == [1, 2]
 }
 
-test "a constructed value is skipped as a whole" {
+test "a bit string keeps its bits and tells the unused ones" {
+    assert shown(b"\x82\x04\xa0") == "bits 1010"
+    assert shown(b"\x83\x00\xff\x01") == "bits 1111111100000001"
+    assert shown(b"\x82\x07\x80") == "bits 1"
+    assert shown(b"\x81\x00") == "bits "
+    let at: u64 = 0
+    assert take_value(b"\x82\x04\xa0", mut at)? is .BitString { unused, octets } && unused == 4 && octets == [0xa0]
+}
+
+test "a bit string with a wrong count of unused bits is refused" {
+    assert shown(b"\x80") == "a bit string without its count of unused bits"
+    assert shown(b"\x82\x08\x00") == "a bit string with 8 unused bits"
+    assert shown(b"\x81\x01") == "a bit string with 1 unused bits"
+}
+
+test "a date, with its weekday and with unspecified parts" {
+    // Monday 28 December 2026 is year 126
+    assert shown(b"\xa4\x7e\x0c\x1c\x01") == "2026-12-28 (Mon)"
+    assert shown(b"\xa4\xff\xff\xff\xff") == "*-*-*"
+    assert shown(b"\xa4\x7e\x0d\x20\x07") == "2026-odd-last (Sun)"
+    assert shown(b"\xa4\x7e\x0e\x22\xff") == "2026-even-even"
+    assert shown(b"\xa4\x00\x01\x05\x03") == "1900-01-05 (Wed)"
+    let at: u64 = 0
+    assert take_value(b"\xa4\x7e\x0c\x1c\x01", mut at)? is .Date { year, month, day, weekday } && year == 126 && month == 12 && day == 28 && weekday == 1
+}
+
+test "a time, with unspecified parts" {
+    assert shown(b"\xb4\x0d\x05\x09\x2a") == "13:05:09.42"
+    assert shown(b"\xb4\x00\x00\x00\x00") == "00:00:00.00"
+    assert shown(b"\xb4\xff\xff\xff\xff") == "*:*:*.*"
+}
+
+test "a date or a time of the wrong length is refused" {
+    assert shown(b"\xa3\x7e\x0c\x1c") == "a number of the wrong length"
+    assert shown(b"\xb5\x05\x01\x02\x03\x04\x05") == "a number of the wrong length"
+}
+
+test "an application type that is reserved is skipped, not guessed" {
+    let at: u64 = 0
+    let bytes = b"\xd2\x01\x02\x21\x07"
+    assert take_value(bytes, mut at)?.show() == "(not supported: application type 13)"
+    assert take_value(bytes, mut at)?.show() == "7"
+}
+
+test "a constructed value is a tree, and the next value follows it" {
     let at: u64 = 0
     let bytes = b"\x2e\x0e\x1e\x91\x00\x1f\x10\x0f\x2f\x21\x09"
-    assert take_value(bytes, mut at)?.show() == "(not supported: constructed value)"
+    let tree = take_value(bytes, mut at)?
+    assert tree.show() == "[2]{[0]{[1]{0}, false}}"
+    assert tree is .Constructed { number, values } && number == 2 && values.len() == 1
     assert take_value(bytes, mut at)?.show() == "9"
+    assert at == bytes.len()
 }
 
-test "a constructed value that does not end is refused" {
+test "a priority array is sixteen values, null where nothing is commanded" {
+    let at: u64 = 0
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0..15 { bytes.push_byte(0) }
+    bytes.push_bytes(b"\x44\x41\xac\x00\x00")
+    let all: Vec<Value> = []
+    while at < bytes.len() { all.push(take_value(bytes.view_of(), mut at)?) }
+    assert all.len() == 16 && all[15].show() == "21.5" && all[0].show() == "null"
+}
+
+test "an empty constructed value, and a priority array inside tags" {
+    assert shown(b"\x3e\x3f") == "[3]{}"
+    assert shown(b"\x0e\x00\x44\x41\xac\x00\x00\x0f") == "[0]{null, 21.5}"
+}
+
+test "a value with a context tag keeps its octets, whatever its type may be" {
+    assert shown(b"\x19\x55") == "[1]0x55"
+    assert shown(b"\x0c\x00\x00\x00\x05") == "[0]0x00000005"
+    assert shown(b"\x18") == "[1]0x"
+    let at: u64 = 0
+    assert take_value(b"\x29\x07", mut at)? is .Tagged { number, octets } && number == 2 && octets == [7]
+}
+
+test "a closing tag must be the one of its opening tag, and must be there" {
     assert shown(b"\x2e\x21\x05") == "the message ends too early"
+    assert shown(b"\x2e\x21\x05\x3f") == "the closing tag 3 does not match the opening tag 2"
     assert shown(b"\x2f") == "a closing tag without its opening tag"
+    assert shown(b"\x2e\x0e\x2f\x0f") == "the closing tag 2 does not match the opening tag 0"
+    assert shown(b"\x2e") == "the message ends too early"
 }
 
-test "a context-tagged value is not guessed at" {
-    assert shown(b"\x19\x55") == "(not supported: context-tagged value)"
+test "nesting is limited" {
+    let at: u64 = 0
+    let deep = std.bytes.Bytes.new()
+    for _ in 0..MAX_VALUE_DEPTH { deep.push_byte(0x2e) }
+    for _ in 0..MAX_VALUE_DEPTH { deep.push_byte(0x2f) }
+    assert take_value(deep.view_of(), mut at)? is .Constructed { .. }
+    let too_deep = std.bytes.Bytes.new()
+    for _ in 0..MAX_VALUE_DEPTH + 1 { too_deep.push_byte(0x2e) }
+    for _ in 0..MAX_VALUE_DEPTH + 1 { too_deep.push_byte(0x2f) }
+    assert shown(too_deep.view_of()) == "values nested more than 16 deep"
+    // a hostile frame of nothing but opening tags ends at the limit and never recurses further
+    let only_opening = std.bytes.Bytes.new()
+    for _ in 0..1000 { only_opening.push_byte(0x2e) }
+    assert shown(only_opening.view_of()) == "values nested more than 16 deep"
+}
+
+test "a boolean that is neither 0 nor 1 is refused" {
+    assert shown(b"\x12\x01\x02") == "a boolean that is not 0 or 1"
 }
 
 test "hostile lengths are refused" {
@@ -88,6 +193,12 @@ test "an object identifier keeps its type and instance in 32 bits" {
     assert object_of(27, 1).show() == "trend-log-multiple 1"
     assert object_of(25, 1).show() == "event-log 1"
     assert object_of(59, 1).show() == "lift 1"
+    assert object_of(60, 1).show() == "staging 1"
+    assert object_of(61, 1).show() == "audit-log 1"
+    assert object_of(62, 1).show() == "audit-reporter 1"
+    assert object_of(63, 1).show() == "color 1"
+    assert object_of(64, 1).show() == "color-temperature 1"
+    assert object_of(65, 1).show() == "type-65 1"
 }
 
 test "random octets never crash the value reader" (seed: u64, mut random: std.Tape) {
@@ -126,7 +237,8 @@ priv fn shown(bytes: [u8]) -> str {
 test "an object id refuses a type or an instance that does not fit in its bits" {
     assert ObjectId.new(8, 1001)? == object_of(8, 1001)
     assert ObjectId.new(MAX_OBJECT_TYPE, MAX_OBJECT_INSTANCE)?.kind() == MAX_OBJECT_TYPE
-    assert (try ObjectId.new(MAX_OBJECT_TYPE + 1, 1)) is .Err(_)
-    assert (try ObjectId.new(8, MAX_OBJECT_INSTANCE + 1)) is .Err(_)
+    assert (try ObjectId.new(MAX_OBJECT_TYPE + 1, 1)) is .Err(ObjectIdError.TypeTooLarge { kind: 0x400 })
+    assert (try ObjectId.new(8, MAX_OBJECT_INSTANCE + 1)) is .Err(ObjectIdError.InstanceTooLarge { instance: 0x40_0000 })
     assert (try ObjectId.new(8, 0x40_0001)) is .Err(_)
+    assert ObjectIdError.TypeTooLarge { kind: 1024 }.show() == "the object type 1024 is above 1023"
 }

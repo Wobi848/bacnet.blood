@@ -1,0 +1,312 @@
+namespace bacnet
+
+// What the client does when the plant misbehaves: the result, and the requests it took to get there.
+
+/// What a run of `read_many` came to, and the frames the client sent for it.
+priv struct Run {
+    lines: Vec<str>
+    frames: Vec<Vec<u8>>
+    /// Devices the client found out cannot do ReadPropertyMultiple.
+    without_multiple: u64
+    /// How long the run took on the memory network's clock.
+    nanoseconds: u64
+}
+
+/// The "service" of what the client sent: the confirmed service, 255 for a SegmentACK, 254 for any other APDU (an Abort).
+priv fn service_of(frame: [u8]) -> u8 {
+    let start = apdu_start(frame)
+    if frame[start] >> 4 == 4 { return SERVICE_SEGMENT_ACK }
+    if frame[start] >> 4 != 0 { return SERVICE_OTHER }
+    frame[start + 3]
+}
+
+const SERVICE_OTHER: u8 = 254
+
+const SERVICE_READ_PROPERTY: u8 = 12
+const SERVICE_READ_MULTIPLE: u8 = 14
+const SERVICE_SEGMENT_ACK: u8 = 255
+
+priv fn count_service(frames: Vec<Vec<u8>>, service: u8) -> u64 {
+    let count: u64 = 0
+    for frame in frames {
+        if service_of(frame.view_of()) == service { count += 1 }
+    }
+    count
+}
+
+/// How many ReadProperty requests asked for `property`.
+priv fn count_reads_of(frames: Vec<Vec<u8>>, property: u32) -> u64 {
+    let count: u64 = 0
+    for frame in frames {
+        if service_of(frame.view_of()) == SERVICE_READ_PROPERTY && frame[apdu_start(frame.view_of()) + 10].to_u32() == property { count += 1 }
+    }
+    count
+}
+
+priv fn run_many(scenario: Scenario, options: Options, device: Device, specs: Vec<ReadSpec>) -> Run {
+    let log = sent_nothing()
+    let counted = provide { Wire.Memory(scenario), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options = options
+        let lines = read_many_lines_of(mut client, device, specs)
+        (lines, client.without_multiple.len(), Wire.now())
+    }
+    Run { lines: counted.0, frames: frames_sent(move log), without_multiple: counted.1, nanoseconds: counted.2 }
+}
+
+priv fn run_plant(scenario: Scenario) -> Run {
+    run_many(scenario, Options.default(), plant_device_of_tests(), plant_specs())
+}
+
+/// The plant's four objects twice: 8 objects, which a device of 50 octets takes in two requests.
+priv fn doubled_specs() -> Vec<ReadSpec> {
+    let specs = plant_specs()
+    specs.append_cloned(plant_specs())
+    specs
+}
+
+priv fn doubled_lines() -> Vec<str> {
+    let lines = expected_lines()
+    lines.append_cloned(expected_lines())
+    lines
+}
+
+test "a device with a small APDU is sent requests that fit it, and one that is believed to take more is not answered" {
+    let small = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(50) }
+    let run = run_many(.SmallApdu, Options.default(), small, doubled_specs())
+    assert run.lines == doubled_lines()
+    assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 2
+    let unknown = run_many(.SmallApdu, Options.default(), plant_device_of_tests(), doubled_specs())
+    assert unknown.lines == ["no answer"]
+}
+
+/// How the plant's object list was read: the objects, the problems, and the frames.
+priv struct ListRun {
+    objects: Vec<str>
+    problems: u64
+    frames: Vec<Vec<u8>>
+    nanoseconds: u64
+}
+
+priv fn run_list(scenario: Scenario) -> ListRun {
+    let log = sent_nothing()
+    let counted = provide { Wire.Memory(scenario), Wire.Recorded(log) } {
+        let client = Client.new()
+        let outcome: (Vec<str>, u64) = try {
+            let list = client.list_objects(plant_device_of_tests())?
+            ([object.show() for object in list.objects], list.problems.len())
+        } catch {
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => (["failed"], 0)
+            std.sys.IoError { .. } => (["the network failed"].to_vec(), 0)
+        }
+        (outcome.0, outcome.1, Wire.now())
+    }
+    ListRun { objects: counted.0, problems: counted.1, frames: frames_sent(move log), nanoseconds: counted.2 }
+}
+
+priv fn plant_object_names() -> Vec<str> {
+    ["device 1001", "analog-input 1", "binary-value 2", "trend-log 3", "analog-value 4"]
+}
+
+test "an object list the device refuses as a whole is read index by index, whatever the refusal" {
+    // the whole list, the length, and five entries
+    for scenario in [Scenario.WholeListAborted, Scenario.WholeListRejected, Scenario.WholeListResources] {
+        let run = run_list(scenario)
+        assert run.objects == plant_object_names()
+        assert run.problems == 0
+        assert count_service(run.frames, SERVICE_READ_PROPERTY) == 7
+    }
+}
+
+test "an object list the device does not answer is read index by index when it answers the length" {
+    let run = run_list(.WholeListDropped)
+    assert run.objects == plant_object_names()
+    // three attempts at the whole list, one try of the length, the length, five entries
+    assert count_service(run.frames, SERVICE_READ_PROPERTY) == 10
+    assert run.nanoseconds == 3 * Options.default().timeout_ns + 0
+}
+
+test "a device that answers nothing at all has no object list" {
+    let run = run_list(.Silent)
+    assert run.objects == ["failed"]
+    // three attempts at the whole list, and one try of the length
+    assert count_service(run.frames, SERVICE_READ_PROPERTY) == 4
+}
+
+test "a device that is asked for less than it cannot answer is asked again, and not told it cannot do the service" {
+    for scenario in [Scenario.SmallBuffer, Scenario.SmallBufferRejects] {
+        let run = run_plant(scenario)
+        assert run.lines == expected_lines()
+        assert run.without_multiple == 0
+        // the whole request, then halves
+        assert count_service(run.frames, SERVICE_READ_MULTIPLE) > 1
+        assert count_service(run.frames, SERVICE_READ_PROPERTY) == 0
+    }
+}
+
+test "a device that refuses ReadPropertyMultiple for another reason than the service is asked again next time" {
+    let log = sent_nothing()
+    let counted = provide { Wire.Memory(.DeniesOther), Wire.Recorded(log) } {
+        let client = Client.new()
+        let first = read_many_lines(mut client, plant_specs())
+        let second = read_many_lines(mut client, plant_specs())
+        (first == expected_lines() && second == expected_lines(), client.without_multiple.len())
+    }
+    let frames = frames_sent(move log)
+    assert counted.0
+    assert counted.1 == 0
+    assert count_service(frames, SERVICE_READ_MULTIPLE) == 2
+}
+
+test "an answer whose window is lost, or whose first acknowledgement is lost, is completed without a new request" {
+    for scenario in [Scenario.SegmentsWindowLost, Scenario.SegmentAckLost] {
+        let run = run_plant(scenario)
+        assert run.lines == expected_lines()
+        assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 1
+    }
+}
+
+test "a device that stalls inside an answer is asked again with a new invoke ID" {
+    let run = run_plant(.SegmentsStall)
+    assert run.lines == expected_lines()
+    assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 2
+}
+
+test "the next segment is waited for from the time the last one arrived" {
+    let options = Options.default()
+    options.timeout_ns = 30_000_000_000
+    let run = run_many(.SegmentsSlowStart, options, plant_device_of_tests(), plant_specs())
+    assert run.lines == expected_lines()
+    assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 1
+    assert run.nanoseconds >= SLOW_START_NS
+}
+
+test "answers made of empty segments, or of segments that come on their own, are refused as too large" {
+    for scenario in [Scenario.SegmentsEmpty, Scenario.SegmentsDrip] {
+        provide { Wire.Memory(scenario) } {
+            let client = Client.new()
+            assert failure_of_list(mut client) == "the answer is too large"
+        }
+    }
+}
+
+/// The three properties that stand for several.
+priv fn many_names() -> Vec<PropertyRef> {
+    [PropertyRef { property: PROPERTY_ALL, index: .None }, PropertyRef { property: PROPERTY_REQUIRED, index: .None }, PropertyRef { property: PROPERTY_OPTIONAL, index: .None }]
+}
+
+test "all, required and optional that are too large are too large, and never a read of one property" {
+    let specs: Vec<ReadSpec> = [ReadSpec { object: object_of(0, 1), properties: many_names() }]
+    let run = run_many(.SegmentsEndless, Options.default(), plant_device_of_tests(), specs)
+    assert run.lines == ["analog-input 1: property 8=!the answer is too large property 105=!the answer is too large property 80=!the answer is too large"]
+    assert count_service(run.frames, SERVICE_READ_PROPERTY) == 0
+}
+
+test "all, required and optional of a device without ReadPropertyMultiple are refused, not read one by one" {
+    let specs: Vec<ReadSpec> = [ReadSpec { object: object_of(0, 1), properties: many_names() }]
+    for scenario in [Scenario.NoMultiple, Scenario.DeniesMultiple] {
+        let run = run_many(scenario, Options.default(), plant_device_of_tests(), specs)
+        assert count_service(run.frames, SERVICE_READ_PROPERTY) == 0
+        assert run.lines.len() == 1 && !run.lines[0].contains("present-value")
+        assert run.lines[0].starts_with("analog-input 1: property 8=!")
+    }
+}
+
+test "all, required and optional are asked for with the other properties" {
+    let specs: Vec<ReadSpec> = [ReadSpec { object: object_of(0, 1), properties: [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_ALL, index: .None }] }]
+    let run = run_many(.Healthy, Options.default(), plant_device_of_tests(), specs)
+    assert run.lines == ["analog-input 1: object-name=Supply air temp property 8=!error class property, code unknown-property"]
+    assert count_service(run.frames, SERVICE_READ_PROPERTY) == 0
+}
+
+/// What reading `count` properties of one object, with `first` among them, came to.
+priv fn many_properties_text(first: Option<PropertyRef>, count: u64, scenario: Scenario) -> str {
+    let log = sent_nothing()
+    let counted = provide { Wire.Memory(scenario), Wire.Recorded(log) } {
+        let client = Client.new()
+        let properties: Vec<PropertyRef> = []
+        if first is .Some(reference) { properties.push(reference) }
+        for _ in 0..count { properties.push(PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }) }
+        try {
+            let results = client.read_many(plant_device_of_tests(), [ReadSpec { object: object_of(0, 1), properties }])?
+            let failed: u64 = 0
+            for result in results[0].results { if result.outcome is .Failed(_) { failed += 1 } }
+            "${results.len()} object, ${results[0].results.len()} properties, $failed failed"
+        } catch {
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => "failed"
+            std.sys.IoError { .. } => "the network failed"
+        }
+    }
+    "$counted, ${count_service(frames_sent(move log), SERVICE_READ_MULTIPLE)} requests"
+}
+
+test "one object with very many properties is read in several requests" {
+    // 3000 properties of 2 octets are far more than the 476 octets of a request
+    assert many_properties_text(.None, 3000, .Healthy).starts_with("1 object, 3000 properties, 0 failed")
+}
+
+test "a request for all properties that no frame can hold is refused, and nothing is sent" {
+    // 40000 properties of 2 octets pass the 65535 octets that a frame's length holds
+    let text = many_properties_text(.Some(PropertyRef { property: PROPERTY_ALL, index: .None }), 40000, .Healthy)
+    assert text == "1 object, 40001 properties, 40001 failed, 0 requests"
+}
+
+priv fn five_objects() -> Vec<ObjectId> {
+    [object_of(8, 1001), object_of(0, 1), object_of(5, 2), object_of(20, 3), object_of(2, 4)]
+}
+
+/// The sizes of the batches `read_next_entries` gave with `per_request`, as text, then how it ended and where the cursor stood.
+priv fn batches_of(per_request: u64) -> str needs { Wire } {
+    let client = Client.new()
+    let cursor = EntryCursor.new(five_objects())
+    let sizes: Vec<str> = []
+    let ending = "finished"
+    while !cursor.is_finished() {
+        let more = try {
+            let entries = client.read_next_entries(plant_device_of_tests(), mut cursor, per_request)?
+            sizes.push("${entries.len()}")
+            true
+        } catch {
+            Error.NoAnswer => {
+                ending = "no answer"
+                false
+            }
+            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => {
+                ending = "refused"
+                false
+            }
+            std.sys.IoError { .. } => {
+                ending = "the network failed"
+                false
+            }
+        }
+        if !more { break }
+    }
+    "${std.text.join(sizes, " ")}, $ending, done ${cursor.done}"
+}
+
+test "the next entries come batch by batch, until the cursor is at the end" {
+    provide { Wire.Memory(.Healthy) } {
+        assert batches_of(2) == "2 2 1, finished, done 5"
+        // no batch of nothing
+        assert batches_of(0) == "1 1 1 1 1, finished, done 5"
+        assert batches_of(100) == "5, finished, done 5"
+    }
+}
+
+test "a device that dies after two requests leaves the batches before it, and the cursor behind them" {
+    provide { Wire.Memory(.DiesAfterTwo) } {
+        assert batches_of(2) == "2 2, no answer, done 4"
+    }
+}
+
+test "a device that refuses the object list and its length, or answers neither, is told apart by one try of the length" {
+    // the length is tried once after the three attempts at the whole list: a refusal is an answer
+    provide { Wire.Memory(.RefusesEverything) } {
+        let client = Client.new()
+        assert failure_of_list(mut client) == Error.Device { class: 1, code: 31 }.show()
+    }
+    let silent = run_list(.Silent)
+    assert silent.objects == ["failed"]
+    assert silent.nanoseconds == 4 * Options.default().timeout_ns
+}

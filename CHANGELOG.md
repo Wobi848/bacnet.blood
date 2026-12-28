@@ -23,5 +23,43 @@ First version of the library.
 - `search` and `who_is` take a `Delivery` (`.Broadcast` or `.Direct`) instead of a boolean.
 - `Client.new()` needs the `Wire` and starts the invoke IDs from its clock; the README passes `mut client` on.
 - `ObjectId` keeps its bits private: build one with `ObjectId.new(kind, instance)`, which refuses
-  numbers that do not fit; read them with `kind()` and `instance()`.
+  numbers that do not fit, with an `ObjectIdError` of its own; read them with `kind()` and `instance()`.
 - Two searches of one host collide on 255.255.255.255 even from different addresses; the example says so.
+
+### Reading well (milestone 3)
+
+- Values: `Value` gains `OctetString`, `BitString`, `Date`, `Time`, `Tagged` and `Constructed` (a tree,
+  at most `MAX_VALUE_DEPTH` = 16 deep); text in UCS-2 and UCS-4 is read as well as UTF-8 and ISO 8859-1.
+  Object types 60 to 64 have names (staging, audit-log, audit-reporter, color, color-temperature).
+- ReadPropertyMultiple: `read_property_multiple` (the request), `Answer.Multiple`, `Client.read_many`
+  with `ReadSpec`, `PropertyRef`, `ObjectResult`, `PropertyResult` and `Outcome` (an error for each
+  property). It falls back to single reads when a device rejects the service, and halves the request when
+  the answer is too large.
+- Segmented answers: requests now say that a segmented answer is accepted (up to 64 segments);
+  `Client` puts the segments together and sends `segment_ack`s; at most `MAX_ANSWER_OCTETS` octets.
+- New: `Client.list_objects` (whole object list, or index by index when the device cannot send it) and
+  `Client.read_entries(device, objects, per_request)` (names and values with ReadPropertyMultiple);
+  `Error.TooLarge` and `Error.is_too_large()`; `OBJECTS_PER_REQUEST`.
+- Changed names (the library has not been released): `Answer.Segmented { invoke }` is now
+  `Answer.Segment { invoke, sequence, window, more, service, data }`; `Error.Segmented` stays, but means that
+  the segments of one answer contradict each other (it used to mean "answer in segments").
+  `Error.Aborted` for a buffer overflow or "segmentation not supported" is told by `is_too_large()`.
+  `Client.count_objects` and `Client.read_entry` stay.
+- ReadProperty requests now accept a segmented answer, where before they said "not segmented".
+- Segments follow clause 5.4: segment 0 is acknowledged at once, a repeated one again, the window restarts after a
+  negative ACK, and the next segment is waited for 4 x Tseg (`Options.segment_timeout_ns`, 2 s); an answer that
+  stopped is asked for again with a new invoke ID; at most 64 segments and a time limit for the whole answer.
+- `Options` gains `segment_timeout_ns` and `max_apdu` (the largest answer in one piece: 50 to 1476, default 1476);
+  `Device` gains `max_apdu` (from the I-Am, 480 when unknown) and requests are split to fit it.
+- `Client.list_objects` falls back to index by index on any failure but a silent device;
+  `EntryCursor` and `Client.read_next_entries` give entries batch by batch; ReadPropertyMultiple is
+  given up only for reject/abort/error "unrecognized service"; only an answer that is too large halves the
+  request, any other refusal makes `read_many` read the properties one by one;
+  `ReadSpec` with ALL/REQUIRED/OPTIONAL is supported, but is never read with ReadProperty (the standard
+  forbids it): when the device cannot answer it as ReadPropertyMultiple, or the request does not fit an APDU
+  or a frame, the property fails in its `Outcome` (`Error.TooLarge` when it is too large); the object list's length is limited (`MAX_LISTED_OBJECTS`).
+- Example: `read` shows lines as batches come, and has `--max-apdu N`.
+- Example: `read` needs a few requests instead of three per object (see the README for the numbers);
+  `--batch N` and `--one-by-one`.
+- `tests/simulators.sh` also runs the server of bacnet-stack 1.8.0 (device 3001), compares `read` in all
+  its modes, counts the requests, and runs the three devices side by side.

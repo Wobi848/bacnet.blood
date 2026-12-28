@@ -1,0 +1,189 @@
+namespace bacnet
+
+// The byte sequences are written out from ASHRAE 135, clause 15.7 (ReadPropertyMultiple) and
+// clause 20.1.6 (SegmentACK), not taken from this program's output.
+
+priv fn spec_of(kind: u32, instance: u32, move properties: Vec<PropertyRef>) -> ReadSpec {
+    ReadSpec { object: object_of(kind, instance), properties }
+}
+
+priv fn property_of(property: u32) -> PropertyRef {
+    PropertyRef { property, index: .None }
+}
+
+test "ReadPropertyMultiple of one property of one object" {
+    let frame = read_property_multiple(.None, 3, [spec_of(0, 5, [property_of(PROPERTY_PRESENT_VALUE)])])?
+    assert frame.view_of().eq(b"\x81\x0a\x00\x13\x01\x04\x02\x65\x03\x0e\x0c\x00\x00\x00\x05\x1e\x09\x55\x1f")
+}
+
+test "ReadPropertyMultiple of several properties of several objects, with an index" {
+    let specs: Vec<ReadSpec> = [
+        spec_of(0, 5, [property_of(PROPERTY_OBJECT_NAME), property_of(PROPERTY_PRESENT_VALUE)])
+        spec_of(8, 1001, [PropertyRef { property: PROPERTY_OBJECT_LIST, index: .Some(0) }])
+    ]
+    let frame = read_property_multiple(.None, 4, specs)?
+    assert frame.view_of().eq(b"\x81\x0a\x00\x20\x01\x04\x02\x65\x04\x0e\x0c\x00\x00\x00\x05\x1e\x09\x4d\x09\x55\x1f\x0c\x02\x00\x03\xe9\x1e\x09\x4c\x19\x00\x1f")
+}
+
+test "ReadPropertyMultiple behind a router goes to the router with the station" {
+    let station = Station { network: 42, address: [9] }
+    let frame = read_property_multiple(.Some(station), 1, [spec_of(0, 5, [property_of(PROPERTY_PRESENT_VALUE)])])?
+    assert frame.view_of().eq(b"\x81\x0a\x00\x18\x01\x24\x00\x2a\x01\x09\xff\x02\x65\x01\x0e\x0c\x00\x00\x00\x05\x1e\x09\x55\x1f")
+}
+
+test "a SegmentACK names the last segment in order and the window; a negative one says a segment was missed" {
+    assert segment_ack(.None, 7, 2, 4, false).view_of().eq(b"\x81\x0a\x00\x0a\x01\x00\x40\x07\x02\x04")
+    assert segment_ack(.None, 7, 2, 4, true).view_of().eq(b"\x81\x0a\x00\x0a\x01\x00\x42\x07\x02\x04")
+}
+
+/// A frame from the octets after the network header (01 00), with the length it must declare.
+priv fn frame_of(apdu: [u8]) -> Vec<u8> {
+    let length = 6 + apdu.len()
+    let frame: Vec<u8> = [0x81, 0x0a, (length >> 8).to_u8(), (length & 0xff).to_u8(), 0x01, 0x00]
+    frame.push_bytes(apdu)
+    frame
+}
+
+/// The ComplexACK of invoke ID 4 for ReadPropertyMultiple, from the octets of the service.
+priv fn multiple_frame(service: [u8]) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x30, 0x04, 0x0e]
+    apdu.push_bytes(service)
+    frame_of(apdu.view_of())
+}
+
+/// analog-input 5, object-name "AB" (a character string, UTF-8), present-value refused as unknown-property
+priv fn values_and_error() -> Vec<u8> {
+    b"\x0c\x00\x00\x00\x05\x1e\x29\x4d\x4e\x75\x03\x00\x41\x42\x4f\x29\x55\x5e\x91\x02\x91\x20\x5f\x1f".to_vec()
+}
+
+test "the answer to a ReadPropertyMultiple has values, and errors for single properties" {
+    let incoming = parse(multiple_frame(values_and_error().view_of()).view_of())?
+    let .Multiple { invoke, results } = incoming.answer else { return assert false }
+    assert invoke == 4 && results.len() == 1
+    assert results[0].object.kind() == 0 && results[0].object.instance() == 5 && results[0].results.len() == 2
+    assert results[0].results[0].property == PROPERTY_OBJECT_NAME
+    assert results[0].results[0].outcome is .Values(values) && values.len() == 1 && values[0].show() == "AB"
+    assert results[0].results[1].property == PROPERTY_PRESENT_VALUE
+    assert results[0].results[1].outcome is .Failed(error) && error == Error.Device { class: 2, code: 32 }
+}
+
+test "the answer to a ReadPropertyMultiple names the array index it read" {
+    let incoming = parse(multiple_frame(b"\x0c\x02\x00\x03\xe9\x1e\x29\x4c\x39\x00\x4e\x21\x05\x4f\x1f").view_of())?
+    let .Multiple { results, .. } = incoming.answer else { return assert false }
+    assert results[0].results[0].index is .Some(0)
+    assert results[0].results[0].outcome is .Values(values) && values[0].show() == "5"
+}
+
+test "the answer of several objects keeps their order" {
+    let incoming = parse(multiple_frame(b"\x0c\x00\x00\x00\x05\x1e\x29\x55\x4e\x21\x01\x4f\x1f\x0c\x00\x40\x00\x02\x1e\x29\x55\x4e\x21\x02\x4f\x1f").view_of())?
+    let .Multiple { results, .. } = incoming.answer else { return assert false }
+    assert results.len() == 2 && results[0].object.kind() == 0 && results[1].object.kind() == 1 && results[1].object.instance() == 2
+}
+
+test "a result that is neither values nor an error is a garbled answer" {
+    assert refusal_of(multiple_frame(b"\x0c\x00\x00\x00\x05\x1e\x29\x55\x2e\x2f\x1f").view_of()) == "a result with neither its values nor its error"
+    assert refusal_of(multiple_frame(b"\x0c\x00\x00\x00\x05\x1e\x29\x55\x1f").view_of()) == "a closing tag without its opening tag"
+    // an error without its class and code
+    assert refusal_of(multiple_frame(b"\x0c\x00\x00\x00\x05\x1e\x29\x55\x5e\x91\x02\x5f\x1f").view_of()) == "an error of a result without its class and code"
+}
+
+test "an answer to a ReadPropertyMultiple with hostile lengths is refused, not followed" {
+    // the object identifier claims 5 octets
+    assert refused_inside(multiple_frame(b"\x0d\x00\x00\x00\x05\x00\x1e").view_of(), "an object identifier that is not 4 octets")
+    // a property identifier of 5 octets
+    assert refused_inside(multiple_frame(b"\x0c\x00\x00\x00\x05\x1e\x2d\x05\x00\x00\x00\x00\x00\x4e\x91\x00\x4f\x1f").view_of(), "a property identifier of an impossible length")
+    // an object without its list of results
+    assert refused_inside(multiple_frame(b"\x0c\x00\x00\x00\x05\x09").view_of(), "an object without its list of results")
+    // a value that claims 4294967295 octets
+    assert refused_inside(multiple_frame(b"\x0c\x00\x00\x00\x05\x1e\x29\x55\x4e\x75\xff\xff\xff\xff\xff\x4f\x1f").view_of(), "the message ends too early")
+}
+
+test "every cut-off ReadPropertyMultiple answer is refused, none crashes" {
+    let whole = multiple_frame(values_and_error().view_of())
+    for length in 0..whole.len() {
+        let cut = whole[0..length].to_vec()
+        assert (try parse(cut.view_of())).is_err() || length < 4
+        if length > 3 { cut.items.set(3, length.to_u8()) }
+        // an answer cut off after its invoke ID is still known as the answer to that request
+        assert !refusal_of(cut.view_of()).is_empty()
+    }
+}
+
+test "opening tags without end inside a ReadPropertyMultiple answer end at the depth limit" {
+    let service = std.bytes.Bytes.new()
+    service.push_bytes(b"\x0c\x00\x00\x00\x05\x1e\x29\x55\x4e")
+    for _ in 0..200 { service.push_byte(0x2e) }
+    assert refusal_of(multiple_frame(service.view_of()).view_of()) == "values nested more than 16 deep"
+}
+
+test "random octets in a ReadPropertyMultiple answer never crash the parser" (seed: u64, mut random: std.Tape) {
+    let frame: Vec<u8> = [0x81, 0x0a, 0, 0, 1, 0, 0x30, 4, 0x0e]
+    let pieces: Vec<u8> = [0x0c, 0x1e, 0x1f, 0x29, 0x39, 0x4e, 0x4f, 0x5e, 0x5f, 0x91, 0x00, 0x05, 0x55]
+    for _ in 0..random.pick(60) { frame.push(if random.pick(2) == 0 { pieces[random.pick(13)] } else { random.pick(256).to_u8() }) }
+    frame.items.set(3, frame.len().to_u8())
+    let _ = try parse(frame.view_of())
+    assert frame.len() >= 9
+}
+
+priv fn spec_of_properties(instance: u32, count: u64) -> ReadSpec {
+    ReadSpec { object: object_of(0, instance), properties: [property_of(PROPERTY_PRESENT_VALUE) for _ in 0..count] }
+}
+
+/// The objects of each group, as "instance:properties" separated by commas, groups by "|".
+priv fn shape_of(groups: Vec<Vec<ReadSpec>>) -> str {
+    let texts: Vec<str> = []
+    for group in groups {
+        texts.push(std.text.join(["${spec.object.instance()}:${spec.properties.len()}" for spec in group], ","))
+    }
+    std.text.join(texts, "|")
+}
+
+test "requests are grouped to fit the APDU, in the order they were asked" {
+    // an object with 4 properties takes 7 + 4 * 2 = 15 octets; 4 octets of header; 50 - 4 holds 3 objects
+    let specs: Vec<ReadSpec> = [spec_of_properties(1, 4), spec_of_properties(2, 4), spec_of_properties(3, 4), spec_of_properties(4, 4)]
+    assert shape_of(split_requests(specs.view_of(), 50)) == "1:4,2:4,3:4|4:4"
+    assert shape_of(split_requests(specs.view_of(), 480)) == "1:4,2:4,3:4,4:4"
+}
+
+test "an object with more properties than a request holds is split, and its parts are put together again" {
+    // 50 - 4 - 7 leaves 39 octets for 2-octet properties: 19 in a part
+    let specs: Vec<ReadSpec> = [spec_of_properties(1, 45), spec_of_properties(2, 1)]
+    let groups = split_requests(specs.view_of(), 50)
+    assert shape_of(groups) == "1:19|1:19|1:7|2:1"
+    let pieces: Vec<ObjectResult> = []
+    for group in groups {
+        for spec in group {
+            pieces.push(ObjectResult { object: spec.object, results: [PropertyResult { property: reference.property, index: .None, outcome: .Failed(Error.NoAnswer) } for reference in spec.properties] })
+        }
+    }
+    let merged = merge_pieces(specs.view_of(), pieces)
+    assert merged.len() == 2
+    assert merged[0].object.instance() == 1 && merged[0].results.len() == 45
+    assert merged[1].object.instance() == 2 && merged[1].results.len() == 1
+}
+
+test "an object that names many properties is never split, and stands alone when it does not fit" {
+    let many: Vec<PropertyRef> = [property_of(PROPERTY_ALL)]
+    for _ in 0..40 { many.push(property_of(PROPERTY_PRESENT_VALUE)) }
+    let specs: Vec<ReadSpec> = [spec_of_properties(1, 1), ReadSpec { object: object_of(0, 2), properties: many }, spec_of_properties(3, 1)]
+    let groups = split_requests(specs.view_of(), 50)
+    assert shape_of(groups) == "1:1|2:41|3:1"
+    assert !fits_request(groups[1].view_of(), 50)
+    assert fits_request(groups[0].view_of(), 50)
+    // its answer is one piece, whatever number of results it has
+    let pieces: Vec<ObjectResult> = [
+        ObjectResult { object: object_of(0, 1), results: [PropertyResult { property: PROPERTY_PRESENT_VALUE, index: .None, outcome: .Failed(Error.NoAnswer) }] }
+        ObjectResult { object: object_of(0, 2), results: [PropertyResult { property: PROPERTY_ALL, index: .None, outcome: .Failed(Error.NoAnswer) }, PropertyResult { property: PROPERTY_OBJECT_NAME, index: .None, outcome: .Failed(Error.NoAnswer) }] }
+        ObjectResult { object: object_of(0, 3), results: [PropertyResult { property: PROPERTY_PRESENT_VALUE, index: .None, outcome: .Failed(Error.NoAnswer) }] }
+    ]
+    let merged = merge_pieces(specs.view_of(), pieces)
+    assert merged.len() == 3 && merged[1].results.len() == 2 && merged[2].object.instance() == 3
+}
+
+test "a request that no frame holds is refused with its size, never encoded" {
+    let properties: Vec<PropertyRef> = [property_of(PROPERTY_PRESENT_VALUE) for _ in 0..40_000]
+    let refused = try { read_property_multiple(.None, 1, [ReadSpec { object: object_of(0, 1), properties }])?.len() } catch {
+        RequestTooLarge { octets } => octets
+    }
+    assert refused == 7 + 2 * 40_000
+}
