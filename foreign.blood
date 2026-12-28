@@ -23,6 +23,9 @@ pub struct Registration {
     pub time_to_live: u16
     /// The `Wire` clock when the request that was answered was first sent.
     priv registered_at: u64
+    /// Whether the BBMD refused to distribute a search for this host, which it does when it has no entry:
+    /// the host was forgotten before its time ran out (a restart).
+    priv forgotten: bool
 }
 
 /// How long the registration lasts yet, in nanoseconds of the `Wire` clock; 0 once it has run out.
@@ -34,10 +37,10 @@ pub fn Registration.remaining_ns(registration: Registration) -> u64 needs { Wire
     lasts_until - now
 }
 
-/// Whether half of the time to live has passed, which is when `Client.keep_registered` renews. A registration
-/// that has run out is due as well.
+/// Whether `Client.keep_registered` renews: half of the time to live has passed, the registration has run out, or
+/// the BBMD refused a search because it forgot the host.
 pub fn Registration.is_due(registration: Registration) -> bool needs { Wire } {
-    registration.remaining_ns() <= registration.time_to_live.to_u64() * NANOS_PER_SECOND / 2
+    registration.forgotten || registration.remaining_ns() <= registration.time_to_live.to_u64() * NANOS_PER_SECOND / 2
 }
 
 /// Registers this host as a foreign device with the BBMD at `bbmd` for `time_to_live` seconds (1 to 65,535),
@@ -51,13 +54,13 @@ pub fn Client.register_foreign_device(mut client: Client, own: std.sys.SocketAdd
     if time_to_live == 0 || !own.is_v4() { fail Error.OutOfRange }
     let registered_at = Wire.now()
     let _ = client.ask_bbmd(bbmd, register_foreign_device(time_to_live).view_of(), .Registered)?
-    Registration { bbmd, own, time_to_live, registered_at }
+    Registration { bbmd, own, time_to_live, registered_at, forgotten: false }
 }
 
 /// The renewal step: registers again when the registration is due (`Registration.is_due`), and says
 /// whether it did. Call it between other work, at least as often as half of the time to live; it never waits
-/// for more than one request. When the registration has run out already it is made again here. A renewal
-/// that fails leaves `registration` as it was.
+/// for more than one request. When the registration has run out already, or `search_through` found that the BBMD
+/// forgot the host, it is made again here at once. A renewal that fails leaves `registration` as it was.
 pub fn Client.keep_registered(mut client: Client, mut registration: Registration) -> bool needs { Wire } fails { std.sys.IoError, Error } {
     if !registration.is_due() { return false }
     registration = client.register_foreign_device(registration.own, registration.bbmd, registration.time_to_live)?
@@ -94,12 +97,17 @@ pub fn Client.read_foreign_table(mut client: Client, bbmd: std.sys.SocketAddr) -
 /// network and to the other BBMDs; the answers come back as Forwarded-NPDUs (or direct), and are
 /// collected for `wait_ns` like those of `search_for`. It fails with `Error.Expired` and sends nothing
 /// when the registration has run out, and with `Error.BbmdRefused` (`RESULT_DISTRIBUTE_REFUSED`) when the
-/// BBMD does not know the host. A result counts only when it comes from the BBMD of `registration`.
-pub fn search_through(registration: Registration, query: Query, wait_ns: u64) -> Vec<Device> needs { Wire } fails { std.sys.IoError, Error } {
+/// BBMD does not know the host; `registration` is then marked as forgotten, so that the next
+/// `Client.keep_registered` registers again at once. A result counts only when it comes from the BBMD of
+/// `registration`.
+pub fn search_through(mut registration: Registration, query: Query, wait_ns: u64) -> Vec<Device> needs { Wire } fails { std.sys.IoError, Error } {
     if registration.remaining_ns() == 0 { fail Error.Expired }
     Wire.send(registration.bbmd, distribute_who_is(query).view_of())?
     let found = collect_devices(query, wait_ns, .Some(registration.bbmd))?
-    if found.refused is .Some(code) { fail Error.BbmdRefused { code } }
+    if found.refused is .Some(code) {
+        registration.forgotten = true
+        fail Error.BbmdRefused { code }
+    }
     found.devices
 }
 
@@ -135,6 +143,14 @@ priv fn Expected.is_answered_by(expected: Expected, answer: Answer) -> bool {
     }
 }
 
+/// Whether `frame` is the beginning of the table that is `expected`, which ends where the datagram was cut off:
+/// a table of more than 149 entries does not fit the 1500 octets that are received.
+priv fn Expected.is_cut_off(expected: Expected, frame: [u8]) -> bool {
+    if frame.len() < BVLC_HEADER_OCTETS || frame[0] != BACNET_IP { return false }
+    let is_ack = (expected is .BroadcastTable && frame[1] == READ_BROADCAST_TABLE_ACK) || (expected is .ForeignTable && frame[1] == READ_FOREIGN_TABLE_ACK)
+    is_ack && (frame[2].to_u64() << 8 | frame[3].to_u64()) > frame.len()
+}
+
 /// Sends `frame` to the BBMD and waits for what is `expected`, from the BBMD only, as often as `options` say.
 /// A refusal is an error.
 priv fn Client.ask_bbmd(client: Client, bbmd: std.sys.SocketAddr, frame: [u8], expected: Expected) -> Answer needs { Wire } fails { std.sys.IoError, Error } {
@@ -147,7 +163,10 @@ priv fn Client.ask_bbmd(client: Client, bbmd: std.sys.SocketAddr, frame: [u8], e
             if now >= end { break }
             let .Some(datagram) = Wire.receive(end - now)? else { continue }
             if datagram.from != bbmd { continue }
-            let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
+            let .Ok(incoming) = try parse(datagram.frame.view_of()) else {
+                if expected.is_cut_off(datagram.frame.view_of()) { fail Error.TooLarge }
+                continue
+            }
             if !expected.is_answered_by(incoming.answer) { continue }
             if incoming.answer is .BvlcResult { code } && code != RESULT_SUCCESS { fail Error.BbmdRefused { code } }
             return incoming.answer

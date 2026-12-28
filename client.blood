@@ -113,7 +113,7 @@ pub fn search(target: std.sys.SocketAddr, delivery: Delivery, wait_ns: u64) -> V
 
 /// `search`, asking for what `query` says: devices in a range of instances, or on one remote network
 /// (the search goes to `target`, a router for a device behind it). A device that answers although its
-/// instance is outside the range is not listed.
+/// instance is outside the range, or that is not on the network asked for, is not listed.
 pub fn search_for(target: std.sys.SocketAddr, delivery: Delivery, query: Query, wait_ns: u64) -> Vec<Device> needs { Wire } fails { std.sys.IoError } {
     Wire.send(target, who_is_for(delivery, query).view_of())?
     collect_devices(query, wait_ns, .None)?.devices
@@ -142,7 +142,7 @@ priv fn collect_devices(query: Query, wait_ns: u64, bbmd: Option<std.sys.SocketA
         }
         let address = source_of(datagram, incoming)
         let .IAm { device, max_apdu, .. } = incoming.answer else { continue }
-        if !query.accepts(device.instance()) { continue }
+        if !query.accepts(device.instance()) || !query.accepts_station(incoming.station) { continue }
         if !is_listed(found, device, address) {
             found.push(Device { id: device, address, station: incoming.station, max_apdu: .Some(max_apdu) })
         }

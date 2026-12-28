@@ -27,9 +27,9 @@ fn register_failure(own: std.sys.SocketAddr, time_to_live: u16) -> Option<Error>
     }
 }
 
-fn search_failure(registration: Registration, query: Query) -> Option<Error> needs { Wire } {
+fn search_failure(mut registration: Registration, query: Query) -> Option<Error> needs { Wire } {
     try {
-        let _ = search_through(registration, query, SEARCH_WAIT_NS)?
+        let _ = search_through(mut registration, query, SEARCH_WAIT_NS)?
         .None
     } catch {
         std.sys.IoError { .. } => .Some(Error.BadMessage { why: "the network failed" })
@@ -84,9 +84,9 @@ fn lapse_of_registration() -> (u64, Option<Error>) needs { Wire } {
     try {
         let registration = register_at_bbmd(mut client)?
         let_pass(59)?
-        let early = search_through(registration, Query.everyone(), SEARCH_WAIT_NS)?.len()
+        let early = search_through(mut registration, Query.everyone(), SEARCH_WAIT_NS)?.len()
         let_pass(2)?
-        (early, search_failure(registration, Query.everyone()))
+        (early, search_failure(mut registration, Query.everyone()))
     } catch {
         std.sys.IoError { .. } => (0, .Some(Error.BadMessage { why: "the network failed" }))
         error => (0, .Some(error))
@@ -98,11 +98,28 @@ fn search_with_range() -> Option<Error> needs { Wire } {
     try {
         let registration = register_at_bbmd(mut client)?
         let query = Query.everyone().in_range(InstanceRange.new(1000, 2000)?)
-        let _ = search_through(registration, query, SEARCH_WAIT_NS)?
+        let _ = search_through(mut registration, query, SEARCH_WAIT_NS)?
         .None
     } catch {
         std.sys.IoError { .. } => .Some(Error.BadMessage { why: "the network failed" })
         error => .Some(error)
+    }
+}
+
+/// A search that the BBMD refuses because it forgot the host (the answer of a restarted BBMD), the renewal step
+/// right after it, and the renewal step of a fresh registration: the refusal, whether that one renewed, whether
+/// the one after the refusal did, and any failure.
+fn renewal_after_restart() -> (Option<Error>, bool, bool, Option<Error>) needs { Wire } {
+    let client = Client.new()
+    try {
+        let registration = register_at_bbmd(mut client)?
+        let early = client.keep_registered(mut registration)?
+        let refusal = search_failure(mut registration, Query.everyone())
+        let renewed = client.keep_registered(mut registration)?
+        (refusal, early, renewed, .None)
+    } catch {
+        std.sys.IoError { .. } => (.None, true, false, .Some(Error.BadMessage { why: "the network failed" }))
+        error => (.None, true, false, .Some(error))
     }
 }
 
@@ -117,7 +134,7 @@ fn renewal_steps() -> (bool, bool, u64, Option<Error>) needs { Wire } {
         let_pass(2)?
         let late = client.keep_registered(mut registration)?
         let_pass(50)?
-        (early, late, search_through(registration, Query.everyone(), SEARCH_WAIT_NS)?.len(), .None)
+        (early, late, search_through(mut registration, Query.everyone(), SEARCH_WAIT_NS)?.len(), .None)
     } catch {
         std.sys.IoError { .. } => (true, false, 0, .Some(Error.BadMessage { why: "the network failed" }))
         error => (true, false, 0, .Some(error))
@@ -129,7 +146,7 @@ fn register_and_unregister() -> (Option<Error>, Option<Error>, Option<Error>) ne
     try {
         let registration = register_at_bbmd(mut client)?
         let unregistered = unregister_failure(mut client, registration)
-        (.None, unregistered, search_failure(registration, Query.everyone()))
+        (.None, unregistered, search_failure(mut registration, Query.everyone()))
     } catch {
         std.sys.IoError { .. } => (.Some(Error.BadMessage { why: "the network failed" }), .None, .None)
         error => (.Some(error), .None, .None)
@@ -198,7 +215,7 @@ test "a search through the BBMD finds the devices behind it, by the source the B
     provide { Wire.MemoryBbmd(.Accepts) } {
         let client = Client.new()
         let registration = register_at_bbmd(mut client)?
-        let devices = search_through(registration, Query.everyone(), SEARCH_WAIT_NS)?
+        let devices = search_through(mut registration, Query.everyone(), SEARCH_WAIT_NS)?
         assert devices.len() == 2
         assert devices[0].id.instance() == PLANT_INSTANCE && devices[0].address == address(5)
         assert devices[1].id.instance() == CHATTY_INSTANCE && devices[1].address == address(6)
@@ -219,9 +236,9 @@ test "a device that answers outside the range is not listed" {
         let client = Client.new()
         let registration = register_at_bbmd(mut client)?
         let query = Query.everyone().in_range(InstanceRange.new(1000, 2000)?)
-        let devices = search_through(registration, query, SEARCH_WAIT_NS)?
+        let devices = search_through(mut registration, query, SEARCH_WAIT_NS)?
         assert devices.len() == 1 && devices[0].id.instance() == PLANT_INSTANCE
-        let none = search_through(registration, Query.everyone().in_range(InstanceRange.new(1, 10)?), SEARCH_WAIT_NS)?
+        let none = search_through(mut registration, Query.everyone().in_range(InstanceRange.new(1, 10)?), SEARCH_WAIT_NS)?
         assert none.len() == 0
     }
 }
@@ -238,7 +255,7 @@ test "a search through a BBMD that no longer knows the host says so" {
     provide { Wire.MemoryBbmd(.Forgets) } {
         let client = Client.new()
         let registration = register_at_bbmd(mut client)?
-        assert search_failure(registration, Query.everyone()) == .Some(Error.BbmdRefused { code: RESULT_DISTRIBUTE_REFUSED })
+        assert search_failure(mut registration, Query.everyone()) == .Some(Error.BbmdRefused { code: RESULT_DISTRIBUTE_REFUSED })
     }
 }
 
@@ -264,16 +281,16 @@ test "a lapsed registration is made again by the renewal step" {
         let registration = register_at_bbmd(mut client)?
         let_pass(100)?
         assert registration.remaining_ns() == 0 && registration.is_due()
-        assert search_failure(registration, Query.everyone()) == .Some(Error.Expired)
+        assert search_failure(mut registration, Query.everyone()) == .Some(Error.Expired)
         assert client.keep_registered(mut registration)?
-        assert search_failure(registration, Query.everyone()).is_none()
+        assert search_failure(mut registration, Query.everyone()).is_none()
     }
 }
 
 test "a renewal that fails leaves the registration as it was" {
     provide { Wire.MemoryBbmd(.Silent) } {
         let client = Client.new()
-        let registration = Registration { bbmd: bbmd_address(), own: own_address(), time_to_live: TTL_SECONDS, registered_at: 0 }
+        let registration = Registration { bbmd: bbmd_address(), own: own_address(), time_to_live: TTL_SECONDS, registered_at: 0, forgotten: false }
         let_pass(40)?
         assert keep_failure(mut client, mut registration) == .Some(Error.NoAnswer)
         assert registration.registered_at == 0
@@ -319,5 +336,33 @@ test "a table from an address that is not the BBMD is not taken" {
     provide { Wire.MemoryBbmd(.Impostor) } {
         let client = Client.new()
         assert foreign_table_failure(mut client) == .Some(Error.NoAnswer)
+    }
+}
+
+test "a registration that the BBMD forgot is made again by the next renewal step, at once" {
+    let log = sent_nothing()
+    let outcome = provide { Wire.MemoryBbmd(.Forgets), Wire.Recorded(log) } { renewal_after_restart() }
+    let frames = frames_sent(move log)
+    assert outcome.0 == .Some(Error.BbmdRefused { code: RESULT_DISTRIBUTE_REFUSED })
+    assert !outcome.1 && outcome.2 && outcome.3.is_none()
+    // registration, the refused search, the registration again
+    assert frames.len() == 3 && frames[2] == frames[0]
+}
+
+test "a search for one remote network lists only the devices of that network" {
+    provide { Wire.Memory(.Crowd) } {
+        let query = Query.everyone().in_network(RemoteNetwork.new(42, DEFAULT_HOPS)?)
+        let devices = search_for(address(255), .Broadcast, query, SEARCH_WAIT_NS)?
+        assert devices.len() == 1 && devices[0].id.instance() == 21
+        let other = Query.everyone().in_network(RemoteNetwork.new(43, DEFAULT_HOPS)?)
+        assert search_for(address(255), .Broadcast, other, SEARCH_WAIT_NS)?.len() == 0
+    }
+}
+
+test "a table that does not fit one frame gives a clear error, not silence" {
+    provide { Wire.MemoryBbmd(.Oversized) } {
+        let client = Client.new()
+        assert broadcast_table_failure(mut client) == .Some(Error.TooLarge)
+        assert foreign_table_failure(mut client) == .Some(Error.TooLarge)
     }
 }

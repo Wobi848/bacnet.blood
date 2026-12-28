@@ -31,7 +31,7 @@ fn find_devices_of_one_network(router: std.sys.SocketAddr) -> Vec<bacnet.Device>
 fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAddr, bbmd: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     let registration = client.register_foreign_device(own, bbmd, 60)?
     let query = bacnet.Query.everyone().in_range(bacnet.InstanceRange.new(1000, 2000)?)
-    let devices = bacnet.search_through(registration, query, 3_000_000_000)?
+    let devices = bacnet.search_through(mut registration, query, 3_000_000_000)?
     client.unregister(registration)?
     devices
 }
@@ -63,7 +63,7 @@ test "the read_many example reads a name and a present value in one request in m
 
 test "the network example finds the devices that answer a search of one network in memory" {
     provide { Wire.Memory(.Crowd) } {
-        assert find_devices_of_one_network(address(2))?.len() == 3
+        assert find_devices_of_one_network(address(2))?.len() == 1
     }
 }
 

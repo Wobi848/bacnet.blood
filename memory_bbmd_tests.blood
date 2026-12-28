@@ -24,6 +24,8 @@ pub enum BbmdBehaviour {
     Impostor
     /// Answers every frame with frames that are cut off or do not follow the encoding.
     Garbles
+    /// Answers a request for a table with a frame of 1500 octets that is cut off: the table does not fit.
+    Oversized
 }
 
 pub fn bbmd_address() -> std.sys.SocketAddr { address(100) }
@@ -78,6 +80,7 @@ priv fn bbmd_reply(behaviour: BbmdBehaviour, now: u64, frame: [u8], mut register
             b"\x81\x0b\x00\x40\x01".to_vec()
         ]
     }
+    if behaviour is .Oversized { return [cut_off_table(frame[1])] }
     let refuses = behaviour is .Refuses
     let is_registered = registered_until > now
     match frame[1] {
@@ -96,6 +99,17 @@ priv fn bbmd_reply(behaviour: BbmdBehaviour, now: u64, frame: [u8], mut register
         0x09 => if is_registered && !refuses { distributed_answers(frame) } else { [result_frame(RESULT_DISTRIBUTE_REFUSED)] }
         _ => []
     }
+}
+
+/// The answer to a request for a table, as it arrives when the table needs more than the 1500 octets that are
+/// received: the header says 1504, 1500 are there.
+priv fn cut_off_table(function: u8) -> Vec<u8> {
+    let frame = std.bytes.Bytes.new()
+    frame.push_bytes(b"\x81")
+    frame.push_byte(function + 1)
+    frame.push_u16_be(1504)
+    for _ in 0..1496 { frame.push_byte(0) }
+    frame.view_of().to_vec()
 }
 
 priv fn result_frame(code: u16) -> Vec<u8> {

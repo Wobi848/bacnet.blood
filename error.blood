@@ -42,7 +42,8 @@ pub enum Error {
     /// also says it of a request that names `PROPERTY_ALL` and the like and more properties than one
     /// APDU of the device holds: it is not sent. It is also said of an object list of more than
     /// `MAX_LISTED_OBJECTS` objects, and of a device whose station address is longer than 255 octets
-    /// (nothing is sent to it).
+    /// (nothing is sent to it). A BBMD's table that is cut off, as one of more than 149 entries is (it does not fit
+    /// the 1500 octets that are received), is said with it as well.
     TooLarge
     /// The device's answer does not follow the encoding, or does not say what the request asked for.
     BadMessage { why: str }

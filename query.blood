@@ -85,6 +85,15 @@ pub fn Query.accepts(query: Query, instance: u32) -> bool {
     instance >= range.low && instance <= range.high
 }
 
+/// Whether a device at `station` (`.None` for one on the own network) is on the network the query asks for. A
+/// query for every network accepts all; one for a network accepts only the devices a router reports on it. `search_for`
+/// lists only such devices.
+pub fn Query.accepts_station(query: Query, station: Option<Station>) -> bool {
+    let .Some(network) = query.network else { return true }
+    let .Some(source) = station else { return false }
+    source.network == network.number
+}
+
 /// Who-Is as `query` says, sent as `delivery` says. See `who_is` for the search of everyone.
 pub fn who_is_for(delivery: Delivery, query: Query) -> std.bytes.Bytes {
     framed(if delivery is .Broadcast { BROADCAST } else { UNICAST }, who_is_npdu(query).view_of())

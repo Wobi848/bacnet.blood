@@ -13,7 +13,11 @@ Towards 0.3.0: reading that shows its progress and can be stopped, and finding d
   the answers (also those that come as Forwarded-NPDU); `Client.keep_registered(mut registration)` is the renewal step the
   caller calls (no thread); `Client.unregister(registration)` deletes the host's entry. A registration that runs out is
   not renewed behind the caller's back: `search_through` fails with `Error.Expired` and sends nothing, and
-  `keep_registered` registers again. A BVLC-Result counts only from the BBMD asked.
+  `keep_registered` registers again. When a search is refused because the BBMD forgot the host (a restart),
+  the registration is marked, and the next `keep_registered` registers at once. `search_through` takes the registration
+  as `mut` for that. A BVLC-Result counts only from the BBMD asked.
+- New: `Query.accepts_station`; a search for one remote network lists only the devices of that network, as a range lists only
+  its instances. A table of a BBMD that was cut off (over 149 entries) fails with `Error.TooLarge`.
 - New: `Client.read_broadcast_table(bbmd)` and `Client.read_foreign_table(bbmd)` (`BroadcastEntry`, `ForeignEntry`),
   for diagnosis. There is no function that writes a table. The encoders `register_foreign_device`, `read_broadcast_table`,
   `read_foreign_table`, `delete_foreign_entry` and `distribute_who_is`, and the constants `RESULT_...`, are public.
@@ -22,7 +26,8 @@ Towards 0.3.0: reading that shows its progress and can be stopped, and finding d
   A `match` or `catch` without a catch-all arm over either type has to name them. `parse` now reads BVLC-Result and the two
   table Acks (it gave `Answer.Other` for every management function before); a frame of those functions with a
   wrong length fails with `BadMessage`.
-- Example: `scan` takes `--from`, `--to`, `--network` (with `--hops`) and `--bbmd` (with `--ttl`); the new command `bbmd` shows a
+- Example: `scan --bbmd` deletes its entry right after the search, also when the search fails; a deletion that is refused is
+  a remark on stderr, not a failure. `scan` takes `--from`, `--to`, `--network` (with `--hops`) and `--bbmd` (with `--ttl`); the new command `bbmd` shows a
   BBMD's two tables.
 - Tests: `tests/simulators.sh` runs `tests/devices.sh` (the earlier checks) and the new `tests/subnets.sh` side by side, each in
   a network namespace of its own. `subnets.sh` has two subnets joined by a router and the server of bacnet-stack as a BBMD:

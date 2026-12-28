@@ -118,7 +118,8 @@ A search can ask for less, and reach further. `bacnet.Query` says what: `Query.e
 `high`), and `.in_network(RemoteNetwork.new(number, hops)?)` directs the Who-Is at one network (1 to 65,534) behind a
 router, across at most `hops` routers (`DEFAULT_HOPS`, 255, is the usual). Out-of-range values fail with
 `Error.OutOfRange` and nothing is sent. `bacnet.search_for(target, delivery, query, wait_ns)` sends it; `search` is
-`search_for` with `Query.everyone()`. A device that answers although its instance is outside the range is not listed.
+`search_for` with `Query.everyone()`. A device that answers although its instance is outside the range, or that is not on the network asked for
+(a search for every network lists all), is not listed.
 A router adds the network of a device to its answer, so `Device.station` says where it sits; the search goes to the
 address you give, which is a router's (with `.Direct`) or a broadcast address that a router hears.
 
@@ -138,7 +139,7 @@ as Forwarded-NPDUs, or direct, and `search_through` lists them as `search_for` d
 fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAddr, bbmd: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     let registration = client.register_foreign_device(own, bbmd, 60)?
     let query = bacnet.Query.everyone().in_range(bacnet.InstanceRange.new(1000, 2000)?)
-    let devices = bacnet.search_through(registration, query, 3_000_000_000)?
+    let devices = bacnet.search_through(mut registration, query, 3_000_000_000)?
     client.unregister(registration)?
     devices
 }
@@ -155,12 +156,14 @@ fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAdd
 - **When the renewal is missed:** the BBMD forgets the host once the time to live and its grace period of 30 seconds
   are over, and then forwards no broadcast to it. `search_through` does not wait for that: once the time to live has
   passed it fails with `Error.Expired` and sends nothing (`registration.remaining_ns()` is 0). If the BBMD has
-  forgotten the host earlier (a restart), the search fails with `Error.BbmdRefused { code: RESULT_DISTRIBUTE_REFUSED }`.
-  Either way, `keep_registered` registers again.
+  forgotten the host earlier (a restart), the search fails with `Error.BbmdRefused { code: RESULT_DISTRIBUTE_REFUSED }`
+  and marks the registration as forgotten (`search_through` takes it as `mut`), so the next `keep_registered` registers
+  again at once, however much of the time to live is left.
 - `client.unregister(registration)` deletes the host's own entry (Delete-Foreign-Device-Table-Entry) when the program
   is done. If the BBMD has no such entry it refuses with `RESULT_DELETE_ENTRY_REFUSED`.
 - `client.read_broadcast_table(bbmd)` and `client.read_foreign_table(bbmd)` give a BBMD's two tables, for diagnosis. A BBMD may
-  keep them to itself (`BbmdRefused`). Nothing writes a table.
+  keep them to itself (`BbmdRefused`). Nothing writes a table. A table of more than 149 entries does not fit the 1500
+  octets that are received; it fails with `Error.TooLarge`.
 - What arrives from the network stays untrusted: the length of every frame and of every table entry is checked, a
   broken frame is ignored, and a BVLC-Result counts only from the BBMD asked and only if it is an answer to the
   request in hand.
@@ -248,7 +251,7 @@ match on it:
 | `Device { class, code }` | the device understood and refused (Error PDU); `is_unknown_property()` tells a missing property |
 | `Rejected { reason }`, `Aborted { reason }` | Reject and Abort PDUs; `is_too_large()` tells the Aborts for a buffer overflow and for no segmentation |
 | `Segmented` | the segments of an answer contradict each other |
-| `TooLarge` | the answer is more than `MAX_ANSWER_OCTETS`, or the device cannot send it; a request that names `PROPERTY_ALL` and the like among more properties than one APDU holds; an object list of more than `MAX_LISTED_OBJECTS` objects; a station address of more than 255 octets (nothing is sent) |
+| `TooLarge` | a table of a BBMD that does not fit one frame (over 149 entries); the answer is more than `MAX_ANSWER_OCTETS`, or the device cannot send it; a request that names `PROPERTY_ALL` and the like among more properties than one APDU holds; an object list of more than `MAX_LISTED_OBJECTS` objects; a station address of more than 255 octets (nothing is sent) |
 | `BadMessage { why }` | the answer cannot be read, or does not say what was asked |
 | `OutOfRange` | a range of instances, a network, a hop count or a time to live that cannot be used, or an address that is not IPv4 where one is needed; nothing is sent |
 | `BbmdRefused { code }` | a BBMD answered with a BVLC-Result that is not a success; `code` is one of the `RESULT_...` constants |
