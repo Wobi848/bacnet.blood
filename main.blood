@@ -2,6 +2,8 @@
 namespace bacnet_blood
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000
+/// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
+const MAX_WAIT_SECONDS: u64 = 3600
 
 /// Finds BACnet/IP devices and reads their objects. It never writes.
 @derive(cli.Command)
@@ -31,7 +33,10 @@ pub enum Command {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         match cli.parse<Command>(std.os.args())? {
-            .Scan { target, bind, port, wait } => scan(target, bind, port, wait)?
+            .Scan { target, bind, port, wait } => {
+                if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
+                scan(target, bind, port, wait)?
+            }
             .Read { address, bind, port } => list_objects(address, bind, port)?
         }
         0
@@ -50,18 +55,15 @@ priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn scan(target: str, bind: str, port: u16, wait: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, ReadError } {
+priv fn scan(target: str, bind: str, port: u16, wait: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(target)?, port)
     let own = std.sys.Ipv4Addr.parse(bind)?
     provide { Wire.Udp(own, port) } {
         let devices = search(address, wait * NANOS_PER_SECOND)?
-        for device in devices {
-            let session = Session.open(device.clone())
-            let problems: Vec<str> = []
-            let name = read_name(mut session, device.id, mut problems)?
-            report_problems(problems)
-            let network = if device.station is .Some(station) { "${station.network}" } else { "" }
-            write_row(["${device.id.instance}", name, device.address.ip().text(), network])?
+        for listed in name_devices(devices)? {
+            report_problems(listed.problems)
+            let network = if listed.device.station is .Some(station) { "${station.network}" } else { "" }
+            write_row(["${listed.device.id.instance}", listed.name.clone(), listed.device.address.ip().text(), network])?
         }
         std.sys.Stdio.eprintln("${devices.len()} device(s)")
     }
@@ -71,7 +73,8 @@ priv fn list_objects(address: str, bind: str, port: u16) needs { std.sys.Stdio, 
     let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
     let own = std.sys.Ipv4Addr.parse(bind)?
     provide { Wire.Udp(own, port) } {
-        let session = Session.open(identify(target)?)
+        let session = Session.open_at(target)
+        identify(mut session)?
         let count = count_objects(mut session)?
         for index in 1..=count {
             let entry = read_entry(mut session, index.to_u32())?
@@ -88,8 +91,8 @@ priv fn report_problems(problems: Vec<str>) needs { std.sys.Stdio } {
     for problem in problems { std.sys.Stdio.eprintln("bacnet_blood: $problem") }
 }
 
-/// One tab-separated line; a tab or line break inside a field would break the columns.
+/// One tab-separated line; a control character inside a field (from a device) is made harmless.
 priv fn write_row(fields: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let clean = [field.replace("\t", " ").replace("\n", " ").replace("\r", " ") for field in fields]
+    let clean = [printable_text(field) for field in fields]
     std.sys.Stdio.write_out("${std.text.join(clean, "\t")}\n")?
 }

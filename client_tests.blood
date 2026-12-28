@@ -30,9 +30,10 @@ test "a search of one address finds the device that answers" {
 
 test "a device is asked for its identifier when it sends no I-Am" {
     provide { Wire.Memory(.Healthy) } {
-        let device = identify(plant_address())?
-        assert device.id.kind == 8 && device.id.instance == PLANT_INSTANCE
-        assert device.address == plant_address()
+        let session = Session.open_at(plant_address())
+        identify(mut session)?
+        assert session.device.id.kind == 8 && session.device.id.instance == PLANT_INSTANCE
+        assert session.device.address == plant_address()
     }
 }
 
@@ -55,6 +56,68 @@ test "a lost answer is asked for again" {
 test "an answer with a foreign invoke ID is ignored" {
     provide { Wire.Memory(.ForeignInvoke) } {
         let session = Session.open(plant_device())
+        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+    }
+}
+
+test "a late answer to an earlier request is not taken for the answer to the next one" {
+    provide { Wire.Memory(.LateDuplicate) } {
+        let session = Session.open_at(plant_address())
+        identify(mut session)?
+        // the object list's length, asked after identify, is not answered by identify's second answer
+        assert count_objects(mut session)? == 5
+        assert session.next_invoke == 2
+    }
+}
+
+test "an answer for another property, object or index is ignored" {
+    for scenario in [Scenario.WrongProperty, Scenario.WrongObject, Scenario.WrongIndex] {
+        provide { Wire.Memory(scenario) } {
+            let session = Session.open(plant_device())
+            assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+            let at_index = Session.open(plant_device())
+            assert count_objects(mut at_index)? == 5
+        }
+    }
+}
+
+test "an answer from a station the device is not at is ignored" {
+    provide { Wire.Memory(.ForeignStation) } {
+        let session = Session.open(plant_device())
+        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
+    }
+}
+
+test "an answer that cannot be read is reported for its property, and the list goes on" {
+    provide { Wire.Memory(.GarbledName) } {
+        let session = Session.open(plant_device())
+        assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == "the answer cannot be read (the message ends too early)"
+        // the name is lost, the present value and the next object are not
+        let entry = read_entry(mut session, 2)?
+        assert entry.object is .Some(object) && object.show() == "analog-input 1"
+        assert entry.value == "21.5" && entry.name == ""
+        assert entry.problems == ["analog-input 1: name: the answer cannot be read (the message ends too early)"]
+        assert entry_line(mut session, 3) == "binary-value 2||1|1"
+    }
+}
+
+test "a device that answers a search but no read is listed with an empty name, and the others go on" {
+    provide { Wire.Memory(.OneDeaf) } {
+        let devices = search(address(255), WAIT_NS)?
+        assert devices.len() == 2
+        let named = name_devices(devices)?
+        assert named.len() == 2
+        assert named[0].device.id.instance == 21 && named[0].name == ""
+        assert named[0].problems == ["device 21: no answer to the request for its name"]
+        assert named[1].device.id.instance == PLANT_INSTANCE && named[1].name == PLANT_NAME && named[1].problems.is_empty()
+    }
+}
+
+test "a device that a BBMD forwards is found at its own address" {
+    provide { Wire.Memory(.Forwarded) } {
+        let devices = search(address(255), WAIT_NS)?
+        assert devices.len() == 1 && devices[0].address == address(5)
+        let session = Session.open(devices[0].clone())
         assert read_outcome(mut session, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
     }
 }

@@ -30,6 +30,8 @@ pub fn ReadError.show(error: ReadError) -> str {
 }
 
 /// A device and the invoke ID its next request carries; the ID tells an answer from a stray one.
+/// One session (or one counter handed on) serves all requests of a socket: a late answer to an
+/// earlier request must not carry the ID of a later one.
 pub struct Session {
     device: Device
     next_invoke: u8
@@ -39,9 +41,14 @@ pub fn Session.open(move device: Device) -> Session {
     Session { device, next_invoke: 0 }
 }
 
+/// A session with a device known only by its address; `identify` finds out which device it is.
+pub fn Session.open_at(address: std.sys.SocketAddr) -> Session {
+    Session.open(Device { id: ANY_DEVICE, address, station: .None })
+}
+
 /// Sends Who-Is to `target` and collects the devices that answer within `wait_ns`, by instance.
 pub fn search(target: std.sys.SocketAddr, wait_ns: u64) -> Vec<Device> needs { Wire } fails { std.sys.IoError } {
-    Wire.send(target, who_is(is_broadcast(target)).view_of())?
+    Wire.send(target, who_is().view_of())?
     let found: Vec<Device> = []
     let end = Wire.now() + wait_ns
     loop {
@@ -49,19 +56,14 @@ pub fn search(target: std.sys.SocketAddr, wait_ns: u64) -> Vec<Device> needs { W
         if now >= end { break }
         let .Some(datagram) = Wire.receive(end - now)? else { continue }
         let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
+        let address = source_of(datagram, incoming)
         let .IAm { device, .. } = incoming.answer else { continue }
-        if !is_listed(found, device, datagram.from) {
-            found.push(Device { id: device, address: datagram.from, station: incoming.station })
+        if !is_listed(found, device, address) {
+            found.push(Device { id: device, address, station: incoming.station })
         }
     }
     found.sort_by { a, b => a.id.instance.cmp(b.id.instance) }
     found
-}
-
-/// Whether the broadcast address of a network: its last octet is all ones.
-priv fn is_broadcast(target: std.sys.SocketAddr) -> bool {
-    let .V4 { ip, .. } = target else { return false }
-    ip.octets()[3] == 255
 }
 
 priv fn is_listed(found: Vec<Device>, id: ObjectId, address: std.sys.SocketAddr) -> bool {
@@ -71,12 +73,35 @@ priv fn is_listed(found: Vec<Device>, id: ObjectId, address: std.sys.SocketAddr)
     false
 }
 
-/// Asks the device at `address` which device it is, for a device whose I-Am does not arrive.
-pub fn identify(address: std.sys.SocketAddr) -> Device needs { Wire } fails { std.sys.IoError, ReadError } {
-    let session = Session.open(Device { id: ANY_DEVICE, address, station: .None })
+/// Where a datagram's sender is: the original source of a forwarded frame, else the datagram's own.
+priv fn source_of(datagram: Datagram, incoming: Incoming) -> std.sys.SocketAddr {
+    if incoming.forwarded_from is .Some(origin) { return origin }
+    datagram.from
+}
+
+/// Asks the device of `session` which device it is, for a device whose I-Am does not arrive, and
+/// puts the answer into the session.
+pub fn identify(mut session: Session) needs { Wire } fails { std.sys.IoError, ReadError } {
     let values = read(mut session, ANY_DEVICE, PROPERTY_OBJECT_IDENTIFIER, .None)?
-    if values.len() == 1 && values[0] is .Object(id) { return Device { id, ..session.device } }
+    if values.len() == 1 && values[0] is .Object(id) && id.kind == DEVICE_TYPE {
+        session.device.id = id
+        return
+    }
     fail ReadError.Declined("the answer does not name a device")
+}
+
+/// What a request asks for, to check that an answer is about that and not about something else.
+@derive(Copy)
+priv struct Question {
+    object: ObjectId
+    property: u32
+    index: Option<u32>
+}
+
+/// A device asked as "any device" answers with its real instance.
+priv fn Question.is_answered_by(question: Question, object: ObjectId, property: u32, index: Option<u32>) -> bool {
+    let is_asked_object = object == question.object || (question.object == ANY_DEVICE && object.kind == DEVICE_TYPE)
+    is_asked_object && property == question.property && index == question.index
 }
 
 /// One property of one object, as the values the device answers with.
@@ -84,6 +109,7 @@ pub fn read(mut session: Session, object: ObjectId, property: u32, index: Option
     let invoke = session.next_invoke
     session.next_invoke = invoke.wrapping_add(1)
     let device = session.device
+    let question = Question { object, property, index }
     let request = read_property(device.station, invoke, object, property, index)
     for _ in 0..ATTEMPTS {
         Wire.send(device.address, request.view_of())?
@@ -92,11 +118,12 @@ pub fn read(mut session: Session, object: ObjectId, property: u32, index: Option
             let now = Wire.now()
             if now >= end { break }
             let .Some(datagram) = Wire.receive(end - now)? else { continue }
-            if datagram.from != device.address { continue }
             let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
+            if source_of(datagram, incoming) != device.address { continue }
             if incoming.station != device.station { continue }
             match move incoming.answer {
-                .Property { invoke: answered, values } if answered == invoke => return values
+                .Property { invoke: answered, object: got, property: got_property, index: got_index, values } if answered == invoke && question.is_answered_by(got, got_property, got_index) => return values
+                .Garbled { invoke: answered, why } if answered == invoke => fail ReadError.Declined("the answer cannot be read ($why)")
                 .Error { invoke: answered, class, code } if answered == invoke => fail refusal(class, code)
                 .Refused { invoke: answered, reason } if answered == invoke => fail ReadError.Declined(reason)
                 _ => {}
@@ -146,6 +173,43 @@ priv fn text_or_note(fetched: Fetched, what: str, mut problems: Vec<str>) -> str
 /// The name of an object, or an empty text with the reason in `problems`.
 pub fn read_name(mut session: Session, object: ObjectId, mut problems: Vec<str>) -> str needs { Wire } fails { std.sys.IoError, ReadError } {
     text_or_note(fetch(mut session, object, PROPERTY_OBJECT_NAME, .None)?, "${object.show()}: name", mut problems)
+}
+
+/// A device of a search with its name, which is empty when the device would not give it.
+pub struct Named {
+    device: Device
+    name: str
+    /// What went wrong with this device, to be shown without ending the search.
+    problems: Vec<str>
+}
+
+/// The names of `devices`, in their order. A device that answers a search but not a read is listed
+/// with an empty name and a problem; only a broken socket fails.
+pub fn name_devices(devices: Vec<Device>) -> Vec<Named> needs { Wire } fails { std.sys.IoError } {
+    let named: Vec<Named> = []
+    let next_invoke: u8 = 0
+    for device in devices {
+        let session = Session { device: device.clone(), next_invoke }
+        let problems: Vec<str> = []
+        let name = try { read_name(mut session, device.id, mut problems)? } catch {
+            ReadError.NoAnswer => {
+                problems.push("${device.id.show()}: no answer to the request for its name")
+                ""
+            }
+            ReadError.NoProperty => {
+                problems.push("${device.id.show()}: the device has no name")
+                ""
+            }
+            ReadError.Declined(reason) => {
+                problems.push(reason.clone())
+                ""
+            }
+            _ => ?
+        }
+        next_invoke = session.next_invoke
+        named.push(Named { device: device.clone(), name, problems })
+    }
+    named
 }
 
 /// One line of an object list.

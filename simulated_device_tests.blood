@@ -25,6 +25,22 @@ pub enum Scenario {
     Crowd
     /// The plant sits behind a router at 10.0.0.2, as network 42, station 9.
     BehindRouter
+    /// Every answer to a read arrives twice, the second one after the next request was sent.
+    LateDuplicate
+    /// Each answer to a read is preceded by one with the right invoke ID that answers another property.
+    WrongProperty
+    /// ... another object.
+    WrongObject
+    /// ... another array index.
+    WrongIndex
+    /// ... the same, but from a station behind a router the plant is not behind.
+    ForeignStation
+    /// The answers to a read of an object name are cut off inside the value.
+    GarbledName
+    /// Two devices answer a search; the one at 10.0.0.5 (device 21) answers no read, the other does.
+    OneDeaf
+    /// A BBMD at 10.0.0.3 forwards the plant's I-Am, which the plant sent from 10.0.0.5.
+    Forwarded
 }
 
 pub const PLANT_INSTANCE: u32 = 1001
@@ -57,9 +73,17 @@ pub fn play(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8]) 
         .ForeignSender => foreign_sender(to, frame)
         .RefusesEverything => refuse(to, frame, error_ack(invoke_of(frame), 1, 31))
         .Rejects => refuse(to, frame, reject(invoke_of(frame)))
-        .NoValues => refuse(to, frame, empty_ack(invoke_of(frame)))
+        .NoValues => no_values(to, frame)
         .Crowd => crowd(frame)
         .BehindRouter => behind_router(to, frame)
+        .LateDuplicate => late_duplicate(to, frame)
+        .WrongProperty => stray_before_answer(to, frame, .WrongProperty)
+        .WrongObject => stray_before_answer(to, frame, .WrongObject)
+        .WrongIndex => stray_before_answer(to, frame, .WrongIndex)
+        .ForeignStation => stray_before_answer(to, frame, .ForeignStation)
+        .GarbledName => garble_names(to, frame)
+        .OneDeaf => one_deaf(to, frame)
+        .Forwarded => forwarded(to, frame)
     }
 }
 
@@ -110,6 +134,73 @@ priv fn foreign_sender(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
     if answers.is_empty() || is_who_is(frame) { return answers }
     let stray = Datagram { from: address(66), frame: error_ack(invoke_of(frame), 1, 31) }
     [stray, answers[0].clone()]
+}
+
+priv fn late_duplicate(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    let answers = plant_answers(to, frame)
+    if answers.is_empty() || is_who_is(frame) { return answers }
+    [answers[0].clone(), answers[0].clone()]
+}
+
+/// An answer that has the right invoke ID and comes from the right address, but is not the answer
+/// to the question: `fault` says in what it differs.
+priv fn stray_before_answer(to: std.sys.SocketAddr, frame: [u8], fault: Scenario) -> Vec<Datagram> {
+    let answers = plant_answers(to, frame)
+    if answers.is_empty() || is_who_is(frame) { return answers }
+    let start = apdu_start(frame)
+    let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
+    let property = frame[start + 10]
+    let invoke = invoke_of(frame)
+    let stray = match fault {
+        .WrongProperty => complex_ack(invoke, object, PROPERTY_PRESENT_VALUE.to_u8(), .None, b"\x21\x63", .None)
+        .WrongObject => complex_ack(invoke, ObjectId { kind: 0, instance: 1 }, property, .None, b"\x21\x63", .None)
+        .WrongIndex => complex_ack(invoke, object, property, .Some(9), b"\x21\x63", .None)
+        _ => complex_ack(invoke, object, property, .None, b"\x21\x63", .Some(Station { network: 99, address: [1] }))
+    }
+    [Datagram { from: plant_address(), frame: stray }, answers[0].clone()]
+}
+
+/// The plant answers, but its answer to a read of a name stops before the end of the name.
+priv fn garble_names(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    let answers = plant_answers(to, frame)
+    if answers.is_empty() || is_who_is(frame) { return answers }
+    if frame[apdu_start(frame) + 10] != PROPERTY_OBJECT_NAME.to_u8() { return answers }
+    let cut = answers[0].frame.len() - 3
+    let shortened = answers[0].frame[0..cut].to_vec()
+    shortened.items.set(3, cut.to_u8())
+    [Datagram { from: plant_address(), frame: shortened }]
+}
+
+priv fn one_deaf(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    if is_who_is(frame) {
+        return [
+            Datagram { from: address(5), frame: i_am(21, .None) }
+            Datagram { from: address(6), frame: i_am(PLANT_INSTANCE, .None) }
+        ]
+    }
+    answer_from(address(6), to, frame, .None)
+}
+
+/// An I-Am as a BBMD forwards it (annex J.2.5): the original source is in the frame.
+priv fn forwarded(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    if !is_who_is(frame) { return plant_answers(to, frame) }
+    let plain = i_am(PLANT_INSTANCE, .None)
+    let wrapped = std.bytes.Bytes.new()
+    wrapped.push_bytes(b"\x81\x04")
+    wrapped.push_u16_be((plain.len() + 6).to_u16())
+    // 10.0.0.5, port 47808
+    wrapped.push_bytes(b"\x0a\x00\x00\x05\xba\xc0")
+    wrapped.push_bytes(plain[4..plain.len()])
+    [Datagram { from: address(3), frame: std.bytes.Bytes.into_vec(move wrapped) }]
+}
+
+/// Every read is answered for what it asks, but with no value in it.
+priv fn no_values(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    if to != plant_address() || !is_read_property(frame) { return [] }
+    let start = apdu_start(frame)
+    let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
+    let index: Option<u64> = if frame.len() > start + 11 { .Some(frame[start + 12].to_u64()) } else { .None }
+    [Datagram { from: plant_address(), frame: complex_ack(invoke_of(frame), object, frame[start + 10], index, b"", .None) }]
 }
 
 /// Every read sent to the plant is answered with `refusal`, whatever it is.
@@ -245,10 +336,6 @@ priv fn complex_ack(invoke: u8, object: ObjectId, property: u8, index: Option<u6
     apdu.push_bytes(values)
     apdu.push_bytes(b"\x3f")
     to_client(source, apdu.view_of())
-}
-
-priv fn empty_ack(invoke: u8) -> Vec<u8> {
-    complex_ack(invoke, ObjectId { kind: 8, instance: 1001 }, PROPERTY_OBJECT_LIST.to_u8(), .None, b"", .None)
 }
 
 priv fn error_ack(invoke: u8, class: u8, code: u8) -> Vec<u8> {
