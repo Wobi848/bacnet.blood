@@ -64,7 +64,7 @@ pub fn search_routers(target: std.sys.SocketAddr, delivery: Delivery, network: O
     Wire.send(target, request.view_of())?
     let routers: Vec<Router> = []
     let rejections: Vec<Rejection> = []
-    for heard in collect_heard(wait_ns)? {
+    for heard in collect_heard(wait_ns, is_router_answer)? {
         match heard.incoming.answer {
             .RouterTo { networks } => note_router(mut routers, heard.address, networks.view_of())
             .RouterRejected { reason, network: rejected } => if network.is_none() || network == .Some(rejected) { note_rejection(mut rejections, move Rejection { address: heard.address, network: rejected, reason }) }
@@ -108,4 +108,8 @@ priv fn note_rejection(mut rejections: Vec<Rejection>, move rejection: Rejection
         if known.address == rejection.address && known.network == rejection.network && known.reason == rejection.reason { return }
     }
     rejections.push(rejection)
+}
+
+priv fn is_router_answer(incoming: Incoming) -> bool {
+    incoming.answer is .RouterTo { .. } || incoming.answer is .RouterRejected { .. }
 }

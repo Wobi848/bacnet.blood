@@ -78,7 +78,7 @@ pub fn find_object(target: std.sys.SocketAddr, delivery: Delivery, query: Query,
     let request = who_has_for(delivery, query, wanted)?
     Wire.send(target, request.view_of())?
     let holders: Vec<Holder> = []
-    for heard in collect_heard(wait_ns)? {
+    for heard in collect_heard(wait_ns, is_i_have)? {
         let .IHave { device, object, name } = heard.incoming.answer.clone() else { continue }
         if !query.accepts(device.instance()) || !query.accepts_station(heard.incoming.station) || !wanted.is_answered_by(object, name) { continue }
         if holders.len() >= MAX_LISTED_HOLDERS || is_held(holders, device, heard.address, object) { continue }
@@ -100,4 +100,8 @@ priv fn is_held(holders: Vec<Holder>, device: ObjectId, address: std.sys.SocketA
         if known.device.id == device && known.device.address == address && known.object == object { return true }
     }
     false
+}
+
+priv fn is_i_have(incoming: Incoming) -> bool {
+    incoming.answer is .IHave { .. }
 }

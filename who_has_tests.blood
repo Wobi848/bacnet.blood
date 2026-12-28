@@ -111,3 +111,13 @@ test "a search for an object with a name that cannot be sent sends nothing" {
     }
     assert frames_sent(move log).is_empty()
 }
+
+test "frames of another kind do not use up the room for the I-Have that comes after them" {
+    let heard: Vec<Datagram> = []
+    for _ in 0..(MAX_HEARD + 10) { heard.push(Datagram { from: address(6), frame: i_am(7, .None) }) }
+    heard.push(Datagram { from: address(5), frame: i_have(object_of(0, 1), "AHU", .None) })
+    provide { Wire.Heard(heard) } {
+        let found = find_object(address(255), .Broadcast, Query.everyone(), .Object(object_of(0, 1)), WAIT_NS)?
+        assert found.len() == 1 && found[0].device.address == address(5)
+    }
+}

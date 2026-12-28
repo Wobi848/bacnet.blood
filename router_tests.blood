@@ -166,3 +166,13 @@ test "random octets in a network message never crash the parser" (seed: u64, mut
     let _ = try parse(frame.view_of())
     assert frame.len() >= 7
 }
+
+test "frames of another kind do not use up the room for the I-Am-Router that comes after them" {
+    let heard: Vec<Datagram> = []
+    for _ in 0..(MAX_HEARD + 10) { heard.push(Datagram { from: address(6), frame: i_am(7, .None) }) }
+    heard.push(Datagram { from: address(5), frame: router_frame([5]) })
+    provide { Wire.Heard(heard) } {
+        let found = search_routers(address(255), .Broadcast, .None, WAIT_NS)?
+        assert found.routers.len() == 1 && found.routers[0].address == address(5)
+    }
+}
