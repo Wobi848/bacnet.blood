@@ -12,6 +12,11 @@ fn describe(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.Obj
     "$name = ${bacnet.Value.show_list(values)}"
 }
 
+fn read_name_and_value(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> Vec<bacnet.ObjectResult> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let properties: Vec<bacnet.PropertyRef> = [bacnet.PropertyRef { property: bacnet.PROPERTY_OBJECT_NAME, index: .None }, bacnet.PropertyRef { property: bacnet.PROPERTY_PRESENT_VALUE, index: .None }]
+    client.read_many(device, [bacnet.ReadSpec { object, properties }])?
+}
+
 fn find_devices_on_the_network(own_address: std.sys.Ipv4Addr, subnet_broadcast: std.sys.Ipv4Addr) -> Vec<bacnet.Device> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     provide { bacnet.Wire.Udp(own_address, 47808, .Subnet(subnet_broadcast)) } {
         find_devices(std.sys.SocketAddr.v4(subnet_broadcast, 47808))?
@@ -30,6 +35,16 @@ test "the read example reads a name and a present value in memory" {
         let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None }
         let client = Client.new()
         assert describe(mut client, device, object_of(0, 1))? == "Supply air temp = 21.5"
+    }
+}
+
+test "the read_many example reads a name and a present value in one request in memory" {
+    provide { Wire.Memory(.Healthy) } {
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None }
+        let client = Client.new()
+        let results = read_name_and_value(mut client, device, object_of(0, 1))?
+        assert results.len() == 1 && results[0].results.len() == 2
+        assert results[0].results[1].outcome is .Values(values) && Value.show_list(values) == "21.5"
     }
 }
 

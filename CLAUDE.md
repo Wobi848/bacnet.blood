@@ -10,13 +10,16 @@ reference for correct answers. The concept and roadmap are in `docs/roadmap.md`.
 - `package.blood`, `workspace.blood`: the root is the library package `bacnet` (no `main`, no output, `caps: [.Net, .Clock]`,
   no `ffi`) and a workspace member next to `examples/reader` (package `bacnet_reader`, uses only public functions)
 - `tag.blood` (private): BACnet's tagged encoding; `value.blood`: `ObjectId`, `Value` and their text
-- `message.blood`: frames, network header, services; `error.blood`: the typed `Error`
+- `message.blood`: frames, network header, services; `multiple.blood`: ReadPropertyMultiple;
+  `segment.blood`: putting segments together; `error.blood`: the typed `Error`
 - `wire.blood`: the `Wire` service (send, receive, clock) and its UDP layer `Wire.Udp(bind, port, broadcasts)`
-- `client.blood`: `Client` (owns the invoke IDs), `Options`, `search`, identify, read, object list entries
+- `client.blood`: `Client` (owns the invoke IDs), `Options`, `search`, identify, read, read_many;
+  `entries.blood`: the object list and the entries
 - `*_tests.blood`: unit tests beside each file; `memory_wire_tests.blood` is the in-memory `Wire`,
-  `simulated_device_tests.blood` the devices on it (`Scenario`), `readme_tests.blood` the README's code
+  `simulated_device_tests.blood` and `simulated_multiple_tests.blood` the devices on it (`Scenario`), `readme_tests.blood` the README's code
   (a test checks that every ```` ```blood ```` block of `README.md` is in it word for word)
-- `tests/simulators.sh`: builds the example, starts the bacnetio simulators in a network namespace,
+- `tests/simulators.sh`: builds the example, starts the bacnetio simulators and the bacnet-stack server
+  (`~/.cache/bacnet-stack/bin/bacserv`, GPL: run it, never read its sources) in a network namespace,
   compares `scan` and `read` with `bacnetio`, sends a real broadcast I-Am with `socat`, and checks that
   the port is not shared, a device of another network is not listed, and `read` needs no broadcast listener
 - `README.md` is for users of the library and keeps the facts about Blood; `CHANGELOG.md` has "Unreleased"

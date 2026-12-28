@@ -11,8 +11,15 @@ namespace). Do not point it at a building you depend on. The version is pinned t
 ## What it can do
 
 - Search for devices (Who-Is, I-Am), on this network, behind routers, and forwarded by a BBMD.
-- Read one property of one object (ReadProperty), the list of a device's objects, and their names and
-  present values; devices behind a router are asked through the router.
+- Read one property of one object (ReadProperty), many properties of many objects in one request
+  (ReadPropertyMultiple, with an error of its own for each property), the list of a device's objects, and
+  their names and present values; devices behind a router are asked through the router.
+- Take the whole answer when a device sends it in segments (SegmentACK, window, repeated and missing
+  segments, at most 65,536 octets), and read an object list index by index from a device that cannot
+  segment it.
+- Read every application type: null, boolean, unsigned, signed, real, double, character strings
+  (UTF-8, ISO 8859-1, UCS-2, UCS-4), enumerated, object identifiers, octet strings, bit strings, dates
+  and times, and values with context tags as a tree (a priority array, a structure), up to 16 levels deep.
 - Retries with a timeout and a count you choose; one invoke ID counter per `Client`, so late or stray
   answers are not taken for the answer to the next request.
 - Encode and decode messages with no socket at all (`who_is`, `read_property`, `parse`), and run the
@@ -24,16 +31,19 @@ namespace). Do not point it at a building you depend on. The version is pinned t
 Shown as such (never guessed), or ignored:
 
 - **Anything that writes.** There is no WriteProperty and no message that changes a device.
-- **Segmented answers**: reported as `Error.Segmented`.
-- **Constructed values** (inside opening and closing tags) are `Value.Unsupported("constructed value")`.
-  The same goes for dates, times, bit strings, octet strings, and texts in a character set other than
-  UTF-8 and ISO 8859-1.
-- **ReadPropertyMultiple, COV, alarms, trend logs, schedules.**
+- **Sending segments.** Requests are never segmented; an answer in segments is put together.
+- **Character sets** other than UTF-8, ISO 8859-1, UCS-2 and UCS-4 (IBM/Microsoft DBCS, JIS X 0208)
+  are `Value.Unsupported`, and so is an application tag number this library does not know.
+- **Naming the properties of a structure**: a value with context tags is a `Tagged` or `Constructed`
+  value that says its tag number, not what the standard calls the field.
+- **COV, alarms, trend logs, schedules.**
 - **Foreign device registration and BBMD management.** A Forwarded-NPDU is understood (the
   device's address is the original source, not the BBMD), but devices on other subnets are found only when a
   BBMD forwards their answers to this host, or when the search is sent to a directed broadcast address.
 - Network layer messages (Who-Is-Router-To-Network and the like), BACnet/SC and MS/TP.
-- An object list is read by index only; a device without array access to it is not handled.
+- A device that can send its object list neither whole nor by index is not handled.
+- ReadPropertyMultiple with the special property identifiers ALL, REQUIRED and OPTIONAL is sent as the
+  number you give, but nothing here is made for the long answers; read the properties you want.
 - IPv6.
 
 ## Add it
@@ -110,10 +120,29 @@ An object is named with `bacnet.ObjectId.new(kind, instance)`, which fails for n
 10 and 22 bits of the wire format (so none can silently become another object); `id.kind()` and
 `id.instance()` read them back.
 
+Many properties of many objects go in one request with `client.read_many`, which gives, for each object and
+property, either the values or the error the device refused with; one refused property does not spoil the others.
+
+```blood
+fn read_name_and_value(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> Vec<bacnet.ObjectResult> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let properties: Vec<bacnet.PropertyRef> = [bacnet.PropertyRef { property: bacnet.PROPERTY_OBJECT_NAME, index: .None }, bacnet.PropertyRef { property: bacnet.PROPERTY_PRESENT_VALUE, index: .None }]
+    client.read_many(device, [bacnet.ReadSpec { object, properties }])?
+}
+```
+
+`read_many` adapts to the device: when it rejects ReadPropertyMultiple (or refuses it as a service) the
+properties are read one by one, and the device is not asked for it again by this `Client`; when the answer
+does not fit in one APDU and the device cannot segment it (an Abort for a buffer overflow or for
+segmentation not supported), or is more than `MAX_ANSWER_OCTETS`, the request is halved again and again. It
+fails only with `NoAnswer` (or an `IoError`).
+
 For a device whose I-Am you do not receive, `client.identify(address)` asks it which device it is. To list a
-device, `client.count_objects(device)` and `client.read_entry(device, index)` (index from 1) give each
-object with its name and present value; a refusal of one object is kept in the entry's `problems` and
-the list goes on. `client.name_devices(devices)` does the same for the result of a search.
+device, `client.list_objects(device)` reads the object list (whole, or index by index when the device
+cannot send it in one piece) and `client.read_entries(device, objects, per_request)` gives each object with
+its name and present value, `per_request` objects in a request (`OBJECTS_PER_REQUEST` is a good start); a
+refusal of one object is kept in the entry's `problems` and the list goes on. `client.count_objects(device)`
+and `client.read_entry(device, index)` (index from 1) do the same one object at a time.
+`client.name_devices(devices)` names the result of a search.
 
 ## Errors
 
@@ -124,8 +153,9 @@ match on it:
 |---|---|
 | `NoAnswer` | every attempt went unanswered |
 | `Device { class, code }` | the device understood and refused (Error PDU); `is_unknown_property()` tells a missing property |
-| `Rejected { reason }`, `Aborted { reason }` | Reject and Abort PDUs |
-| `Segmented` | the answer comes in segments |
+| `Rejected { reason }`, `Aborted { reason }` | Reject and Abort PDUs; `is_too_large()` tells the Aborts for a buffer overflow and for no segmentation |
+| `Segmented` | the segments of an answer contradict each other |
+| `TooLarge` | the answer is more than `MAX_ANSWER_OCTETS` |
 | `BadMessage { why }` | the answer cannot be read, or does not say what was asked |
 
 `error.show()` gives a sentence for a person. `parse` fails with `BadMessage` (a struct) for a frame that
@@ -172,7 +202,7 @@ blood build bacnet_reader.main -o bacnet_reader
 bacnet_reader scan [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S]
 
 # list the objects of one device: type and instance, name, present value
-bacnet_reader read ADDRESS [--bind IP] [--port N]
+bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one]
 ```
 
 - Output is tab-separated on stdout; counts and warnings go to stderr.
@@ -187,8 +217,20 @@ bacnet_reader read ADDRESS [--bind IP] [--port N]
   `--unicast --broadcast` sends to one device and still hears broadcast answers. `--wait` is at most 3600 seconds.
 - A device that answers the search but not the read of its name is listed with an empty name and a
   warning on stderr; the others follow. Control characters in names from devices are shown as spaces.
-- `read` asks device instance 4194303 for its object identifier, then reads the object list index
-  by index. An object without a present value shows an empty field.
+- `read` asks device instance 4194303 for its object identifier, reads the object list (index by index
+  if the device cannot send it whole), then asks for the names and present values 20 objects at a time
+  with ReadPropertyMultiple (`--batch N` for another number). An object without a present value shows an
+  empty field. `--one-by-one` reads as the first version did: the length, each index, and each
+  property in a request of its own.
+- Requests for one read of the same device (counted as packets sent, in `tests/simulators.sh`):
+
+  | Device | Objects | `read` | `read --one-by-one` |
+  |---|---|---|---|
+  | bacnetio plant | 26 | 4 | 80 |
+  | bacnetio controller | 181 | 12 | 545 |
+  | bacnet-stack server | 72 | 6 | 218 |
+
+  Each count includes the request that asks the device which one it is.
 - `read` does not reach devices behind a router yet: it needs the device's own IP address.
 - A request without an answer is sent three times, a second apart; then the program says so and exits
   with code 1. A port in use is reported in plain words, also with code 1.
@@ -199,7 +241,7 @@ bacnet_reader read ADDRESS [--bind IP] [--port N]
 
 ```sh
 blood check && blood lint && blood test     # unit tests, about 1.5 s cold
-tests/simulators.sh                         # against the simulators, about 50 s
+tests/simulators.sh                         # against the simulators, about 45 s
 ```
 
 The unit tests cover tags, values, frames (byte sequences written out from ASHRAE 135), cut-off
@@ -207,13 +249,23 @@ frames, hostile lengths and random frames, the client's search and read over an 
 the examples of this README, which a test compares with the code here word for word.
 
 `tests/simulators.sh` builds the example, then starts `simulated_plant` (device 1001 AHU-01) and
-`simulated_controller` (device 21) from `~/.cache/bacnet-blood-simulators/debug` in a network namespace
-of its own (`unshare -Urn`, nothing reaches a real network) and compares what `scan` and `read` show
-with what `bacnetio read --csv` shows. It also checks a real broadcast I-Am sent with `socat` (which the
+`simulated_controller` (device 21) from `~/.cache/bacnet-blood-simulators/debug`, and the server of
+bacnet-stack 1.8.0 (C, device 3001, `~/.cache/bacnet-stack/bin/bacserv`, run as a program; `BACNET_STACK=DIR`
+points to another folder), in a network namespace of its own (`unshare -Urn`, nothing reaches a real
+network) and compares what `scan` and `read` show with what `bacnetio read --csv` shows. The checks of the
+three devices run side by side. `read` is also run with `--batch 1`, `--batch 500` and `--one-by-one`, which
+must list the same objects, and its requests are counted. It also checks a real broadcast I-Am sent with `socat` (which the
 script needs), that a second program on the same port fails in plain words, that a device on another
 network is not listed, and that `read` works while another program holds the broadcast address. How the
 values are compared is written at the top of the script. It fails when the simulators are missing;
 `BACNET_SIMULATORS=DIR` points to another folder.
+
+None of the reference devices sends an answer in segments: the bacnet-stack server answers a request that does
+not fit one APDU with an Abort for "segmentation not supported", also when built with
+`make server-segmentation`, and the answers of the bacnetio simulators that were looked at came in one piece. So against them the reader
+meets the fallbacks (the request halved, the object list index by index, single reads); putting segments
+together is covered by the unit tests only (`segment_tests.blood`, and the in-memory plant of
+`simulated_multiple_tests.blood`, which segments, loses and repeats segments, never ends and falls silent).
 
 ## Layout
 
@@ -221,12 +273,15 @@ values are compared is written at the top of the script. It fails when the simul
 |---|---|
 | `tag.blood` | BACnet's tagged encoding (private) |
 | `value.blood` | `ObjectId`, `Value`, and their text |
-| `message.blood` | frames, network header, Who-Is, I-Am, ReadProperty and its answers |
+| `message.blood` | frames, network header, Who-Is, I-Am, ReadProperty, SegmentACK and the answers |
+| `multiple.blood` | ReadPropertyMultiple: the request and its answer |
+| `segment.blood` | putting the segments of an answer together |
 | `error.blood` | `Error` |
 | `wire.blood` | the `Wire` service and its UDP layer `Wire.Udp` |
-| `client.blood` | `Client`, `Options`, `search`, entries |
+| `client.blood` | `Client`, `Options`, `search`, reading one property and many |
+| `entries.blood` | the object list and a line for each object |
 | `examples/reader` | the command line |
-| `*_tests.blood`, `tests/` | tests; `memory_wire_tests.blood` and `simulated_device_tests.blood` are the in-memory network and its devices; `readme_tests.blood` holds the README's code |
+| `*_tests.blood`, `tests/` | tests; `memory_wire_tests.blood` and `simulated_device_tests.blood` and `simulated_multiple_tests.blood` are the in-memory network and its devices; `readme_tests.blood` holds the README's code |
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.
 
