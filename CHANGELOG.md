@@ -43,7 +43,7 @@ Whole networks.
 - Changed, for exhaustive matches: `Error` has the new variants `OutOfRange`, `BbmdRefused { code }`, `Expired` and `Unreachable`;
   `Answer` has `BvlcResult`, `BroadcastTable`, `ForeignTable`, `RouterTo`, `RouterRejected` and `IHave`; `parse` reads
   the management functions of a BBMD and the network layer messages, and fails with `BadMessage` for a wrong length.
-- Example: `scan` takes `--from`, `--to`, `--network`, `--hops`, `--bbmd` and `--ttl`; new commands `bbmd`, `routers` and `find`.
+- Example: `scan` takes `--from`, `--to`, `--network`, `--hops`, `--bbmd` and `--ttl`; new commands `bbmd`, `routers` and `find`; `find` takes only TYPE,INSTANCE as an object, anything else (or an argument with `--name`) as a name.
 - Tests: `tests/subnets.sh` (two subnets joined by a router, bacnet-stack as a BBMD); `tests/simulators.sh` runs both parts side by side.
 
 ## 0.2.0 - not published

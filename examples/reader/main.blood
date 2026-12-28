@@ -54,8 +54,10 @@ pub enum Command {
     }
     /// Find the devices that have an object, by its name or its type and instance (Who-Has)
     Find {
-        @cli.Command(positional: true, help: "The object: its name, or TYPE,INSTANCE with the type as a name (analog-input,1) or a number (0,1)")
+        @cli.Command(positional: true, help: "The object: TYPE,INSTANCE with the type as a name (analog-input,1) or a number (0,1); anything else is a name")
         object: str
+        @cli.Command(help: "Take the argument as a name, even when it reads as TYPE,INSTANCE")
+        name: bool
         @cli.Command(help: "Address to ask: a broadcast address or one device (default: --broadcast, else 255.255.255.255)")
         target: Option<str>
         @cli.Command(help: "Send the question as a frame to one device, not as a broadcast frame (for --target with a device's address)")
@@ -115,9 +117,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                 if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
                 list_routers(search_setup(target, unicast, bind, broadcast, port)?, wait, network)?
             }
-            .Find { object, target, unicast, bind, broadcast, port, wait, from, to, network, hops } => {
+            .Find { object, name, target, unicast, bind, broadcast, port, wait, from, to, network, hops } => {
                 if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
-                find_object(search_setup(target, unicast, bind, broadcast, port)?, wait, query_of(from, to, network, hops)?, sought_of(object))?
+                find_object(search_setup(target, unicast, bind, broadcast, port)?, wait, query_of(from, to, network, hops)?, sought_of(object, name))?
             }
             .Bbmd { address, bind, port } => return show_bbmd_tables(address, bind, port)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
@@ -219,9 +221,10 @@ priv fn list_routers(search: Search, wait: u64, network: Option<u16>) needs { st
     }
 }
 
-/// What the user typed: an object when it reads as one, else the name of one.
-priv fn sought_of(text: str) -> bacnet.Sought {
-    if bacnet.ObjectId.parse(text) is .Some(object) { return bacnet.Sought.Object(object) }
+/// What the user typed: an object when it is TYPE,INSTANCE (with a comma, so that a name like "loop 1" stays a
+/// name), else the name of one; `as_name` makes a name of it in any case.
+priv fn sought_of(text: str, as_name: bool) -> bacnet.Sought {
+    if !as_name && std.text.contains(text, ",") && bacnet.ObjectId.parse(text) is .Some(object) { return bacnet.Sought.Object(object) }
     bacnet.Sought.Named(text.clone())
 }
 
