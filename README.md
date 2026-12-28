@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
-  <img src="assets/banner-light.svg" alt="bacnet.blood: a question goes out on the network line, and an air handler, a boiler and a room controller answer" width="720">
+  <img src="assets/banner-light.svg" alt="bacnet.blood" width="720">
 </picture>
 
 # bacnet
