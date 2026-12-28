@@ -29,12 +29,12 @@ post. Use `192.168.10.x` and names like `AHU-01`.
 You need only Blood 0.0.25 (other versions are not tried):
 
 ```sh
-blood check && blood lint && blood test
+blood check && blood lint && blood test && tests/structure.sh
 ```
 
 The unit tests run in a few seconds and use no network: they work on byte sequences and on an in-memory
 network. The tests against simulators and bacnet-stack run `tests/simulators.sh` in network namespaces;
-what they need and how to run them is in [docs/testing.md](docs/testing.md). CI runs the three commands above
+what they need and how to run them is in [docs/testing.md](docs/testing.md). CI runs the commands above
 for every pull request.
 
 ## Rules for a change
@@ -44,12 +44,13 @@ for every pull request.
   writing service will be declined.
 - **No `ffi`.** The package needs only the capabilities `Net` and `Clock`, and no `SO_REUSEADDR`.
 - **Every new BACnet service gets a file and a test file of its own**, like `multiple.blood` and
-  `multiple_tests.blood`.
+  `multiple_tests.blood`, and a line in the layer lists of `tests/structure.sh`.
 - **Write the test first and see it fail.** A fix comes with a test that fails without it. Tests check
   behaviour, not implementation details. Input from the network is checked in the parser, so a broken frame
   must never crash the program; cut-off and hostile input belongs in the tests.
-- **A file has at most 400 lines.** A longer file should be split by what it is responsible for. A few test
-  files are longer today; do not make them longer.
+- **A file has at most 400 lines.** A longer file is split by what it is responsible for; `tests/structure.sh`
+  fails when one is longer. Dependencies go one way (values, messages, network, client, services) and every
+  item says `pub` or `priv`: [docs/layout.md](docs/layout.md) has the files, `CLAUDE.md` the rules.
 - **Public names are deliberate.** `pub` only for what a user needs, a doc comment on every public item,
   names as in `blood guide naming`. Errors are values (`bacnet.Error`), not ready-made texts. Do not rename
   or remove a public name: add the new one, keep the old, mark it deprecated.
