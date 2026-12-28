@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "examples/reader"]
+    members: [".", "examples/get_started", "examples/reader"]
     toolchain: "0.0.26"
 }

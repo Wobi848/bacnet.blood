@@ -17,6 +17,11 @@ fn read_name_and_value(mut client: bacnet.Client, device: bacnet.Device, object:
     client.read_many(device, [bacnet.ReadSpec { object, properties }])?
 }
 
+fn list_the_device(mut client: bacnet.Client, device: bacnet.Device) -> Vec<bacnet.Entry> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let list = client.list_objects(device)?
+    client.read_entries(device, list.objects, bacnet.OBJECTS_PER_REQUEST)?
+}
+
 fn find_devices_on_the_network(own_address: std.sys.Ipv4Addr, subnet_broadcast: std.sys.Ipv4Addr) -> Vec<bacnet.Device> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     provide { bacnet.Wire.Udp(own_address, 47808, .Subnet(subnet_broadcast)) } {
         find_devices(std.sys.SocketAddr.v4(subnet_broadcast, 47808))?
@@ -119,6 +124,15 @@ test "the read example reads a name and a present value in memory" {
     }
 }
 
+test "the list example reads the objects of a device with their names and values in memory" {
+    provide { Wire.Memory(.Healthy) } {
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .None }
+        let client = Client.new()
+        let entries = list_the_device(mut client, device)?
+        assert entries.len() > 1 && entries[0].name.is_some()
+    }
+}
+
 test "the read_many example reads a name and a present value in one request in memory" {
     provide { Wire.Memory(.Healthy) } {
         let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .None }
@@ -153,6 +167,7 @@ priv fn documents() -> Vec<str> {
         "docs/blood-notes.md"
         "docs/features.md"
         "docs/first-issues.md"
+        "docs/install.md"
         "docs/layout.md"
         "docs/network-layer.md"
         "docs/other-subnets.md"
@@ -165,20 +180,38 @@ priv fn documents() -> Vec<str> {
     ]
 }
 
+/// The program of "Get started" cannot be in this file (it prints, and the library has no `.Stdio`): it is the workspace
+/// member `examples/get_started`, built with the rest, and the README must show that file.
+const PROGRAM_FILE: str = "examples/get_started/app.blood"
+
 test "every Blood block of the README and of the pages of docs is in this file" {
     provide { std.sys.Host } {
         let source = std.sys.Fs.read_text("readme_tests.blood")?
         let blocks: u64 = 0
         for document in documents() {
             let text = std.sys.Fs.read_text(document)?
-            let pieces = std.text.split(text, "```blood\n")
+            // GitHub has no colours for a language called blood, so the blocks are marked rust; none may be marked blood
+            assert !std.text.contains(text, "```blood")
+            let pieces = std.text.split(text, "```rust\n")
             for piece in pieces.slice(1, pieces.len()) {
                 let block = piece[0..std.text.find(piece, "```")?]
-                assert std.text.contains(source, block)
+                let program = std.sys.Fs.read_text(PROGRAM_FILE)?
+                assert std.text.contains(source, block) || block == program
                 blocks += 1
             }
         }
-        // the README has 3 blocks, the pages 7 more
-        assert blocks >= 10
+        // the README has 6 blocks, the pages 9 more
+        assert blocks >= 14
+    }
+}
+
+test "the README asks for the version of package.blood" {
+    provide { std.sys.Host } {
+        let manifest = std.sys.Fs.read_text("package.blood")?
+        let after = manifest[std.text.find(manifest, "version: \"")? + 10..manifest.len()]
+        let version = after[0..std.text.find(after, "\"")?]
+        for document in ["README.md", "docs/install.md"] {
+            assert std.text.contains(std.sys.Fs.read_text(document)?, "tag: \"v$version\"")
+        }
     }
 }
