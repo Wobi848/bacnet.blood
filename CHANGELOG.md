@@ -5,24 +5,7 @@ library does are in the [README](README.md) and `docs/`.
 
 ## Unreleased
 
-No change of behaviour: the example reader prints what it printed, and every test keeps its assertions.
-
-- Changed: `Options` has defaults on its fields, so `Options { attempts: 5 }` is enough; `Options.default()` stays.
-- Changed: only what a user needs is public. These were public before and are private now, because nothing in the
-  README or the example uses them: the encoders `who_is_for`, `who_is_router`, `who_has_for`, `read_property_multiple`
-  (with `RequestTooLarge` and `MAX_REQUEST_OCTETS`), `segment_ack` and the BBMD encoders (`register_foreign_device`,
-  `read_broadcast_table`, `read_foreign_table`, `delete_foreign_entry`, `distribute_who_is`); the constants
-  `PROPERTY_MAX_APDU_LENGTH_ACCEPTED`, `ERROR_CLASS_PROPERTY`, `ERROR_CODE_UNKNOWN_PROPERTY` and
-  `ABORT_REASON_...`; and the 61 constants that were public by accident (frame octets, defaults, limits). `who_is`,
-  `read_property` and `parse` stay public, and so does `ANY_DEVICE`: whoever writes a simulated device for their own
-  tests needs it to answer `identify`.
-- Changed: the code is split by job into more files (`object_id`, `device`, `search`, `request`, `read_many`, `names`,
-  `network_message`), and one receive loop is shared by the searches, the routers, Who-Has and the requests.
-- New: tests that cut, repeat, flip and set to telling octets (0, 127, 128, 255) the valid frames of every kind and feed them
-  to the parsers and to a running client (`mutation_tests.blood`, fixed seeds). With 20,000 seeds they found no fault.
-- New: `tests/structure.sh` (file length, layers, `pub` or `priv` on every item), and `tests/simulators.sh` says what the machine lacks.
-- Docs: the README is short and the details are in `docs/` (including `docs/testing.md` for running the tests elsewhere).
-  The repository is named `bacnet.blood`.
+Nothing yet.
 
 ## 0.3.0 - not published
 
@@ -46,6 +29,28 @@ Whole networks.
   the management functions of a BBMD and the network layer messages, and fails with `BadMessage` for a wrong length.
 - Example: `scan` takes `--from`, `--to`, `--network`, `--hops`, `--bbmd` and `--ttl`; new commands `bbmd`, `routers` and `find`; `find` takes only TYPE,INSTANCE as an object, anything else (or an argument with `--name`) as a name.
 - Tests: `tests/subnets.sh` (two subnets joined by a router, bacnet-stack as a BBMD); `tests/simulators.sh` runs both parts side by side.
+
+### Cleaned up before the first release
+
+This part changes no behaviour: the example reader prints what it printed, and every test keeps its assertions.
+
+- Changed: built and tested with Blood 0.0.26 (before: 0.0.25). No code had to change.
+- Changed: `Options` has defaults on its fields, so `Options { attempts: 5 }` is enough; `Options.default()` stays.
+- Changed: only what a user needs is public. These were public before and are private now, because nothing in the
+  README or the example uses them: the encoders `who_is_for`, `who_is_router`, `who_has_for`, `read_property_multiple`
+  (with `RequestTooLarge` and `MAX_REQUEST_OCTETS`), `segment_ack` and the BBMD encoders (`register_foreign_device`,
+  `read_broadcast_table`, `read_foreign_table`, `delete_foreign_entry`, `distribute_who_is`); the constants
+  `PROPERTY_MAX_APDU_LENGTH_ACCEPTED`, `ERROR_CLASS_PROPERTY`, `ERROR_CODE_UNKNOWN_PROPERTY` and
+  `ABORT_REASON_...`; and the 61 constants that were public by accident (frame octets, defaults, limits). `who_is`,
+  `read_property` and `parse` stay public, and so does `ANY_DEVICE`: whoever writes a simulated device for their own
+  tests needs it to answer `identify`.
+- Changed: the code is split by job into more files (`object_id`, `device`, `search`, `request`, `read_many`, `names`,
+  `network_message`), and one receive loop is shared by the searches, the routers, Who-Has and the requests.
+- New: tests that cut, repeat, flip and set to telling octets (0, 127, 128, 255) the valid frames of every kind and feed them
+  to the parsers and to a running client (`mutation_tests.blood`, fixed seeds). With 20,000 seeds they found no fault.
+- New: `tests/structure.sh` (file length, layers, `pub` or `priv` on every item), and `tests/simulators.sh` says what the machine lacks.
+- Docs: the README is short and the details are in `docs/` (including `docs/testing.md` for running the tests elsewhere).
+  The repository is named `bacnet.blood`.
 
 ## 0.2.0 - not published
 

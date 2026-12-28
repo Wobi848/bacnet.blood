@@ -9,7 +9,7 @@ blood check && blood lint && blood test
 tests/structure.sh
 ```
 
-`blood check`, `blood lint` and `blood test` need Blood 0.0.25 and nothing more: no network, no other
+`blood check`, `blood lint` and `blood test` need Blood 0.0.26 and nothing more: no network, no other
 program. About 300 tests run in a couple of seconds. They work on byte sequences written out from
 ASHRAE 135, on frames that are cut, hostile or changed (`mutation_tests.blood`), and on a network
 in memory. `tests/structure.sh` needs only a shell and `blood map`: it checks the rules in [layout.md](layout.md) that the
