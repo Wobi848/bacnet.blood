@@ -87,7 +87,7 @@ priv fn exchange(mut client: Client, device: Device, request: Request) -> Reply 
     let pending = begin_pending(device.clone(), request.clone(), take_invoke(mut client))
     for _ in 0..attempts_of(client) {
         restart_pending(mut pending, Wire.now(), client.options.timeout_ns)
-        if send_to_device(device.clone(), request_frame_of(client, pending).view_of())? is .Some(refused) { return .Failed(refused) }
+        if send_to_device(device, request_frame_of(client, pending).view_of())? is .Some(refused) { return .Failed(refused) }
         match move client.await_reply(mut pending)? {
             .Replied(reply) => return reply
             .Silent => {}

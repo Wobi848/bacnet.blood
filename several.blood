@@ -104,7 +104,7 @@ priv fn has_open_request(slots: Vec<Slot>, device: Device) -> bool {
 /// Sends the request of the slot, as a new attempt.
 priv fn Client.send_attempt(mut client: Client, mut slot: Slot) needs { Wire } fails { std.sys.IoError } {
     restart_pending(mut slot.pending, Wire.now(), client.options.timeout_ns)
-    if send_to_device(slot.pending.device.clone(), request_frame_of(client, slot.pending).view_of())? is .Some(refused) {
+    if send_to_device(slot.pending.device, request_frame_of(client, slot.pending).view_of())? is .Some(refused) {
         slot.result = .Some(Reply.Failed(refused))
     }
 }
