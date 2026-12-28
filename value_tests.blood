@@ -80,14 +80,14 @@ test "hostile lengths are refused" {
 }
 
 test "an object identifier keeps its type and instance in 32 bits" {
-    let id = ObjectId { kind: 8, instance: 0x3f_ffff }
+    let id = object_of(8, 0x3f_ffff)
     assert id.bits() == 0x023f_ffff
     assert ObjectId.from_bits(0x023f_ffff) == id
     assert id.show() == "device 4194303"
-    assert ObjectId { kind: 1000, instance: 1 }.show() == "type-1000 1"
-    assert ObjectId { kind: 27, instance: 1 }.show() == "trend-log-multiple 1"
-    assert ObjectId { kind: 25, instance: 1 }.show() == "event-log 1"
-    assert ObjectId { kind: 59, instance: 1 }.show() == "lift 1"
+    assert object_of(1000, 1).show() == "type-1000 1"
+    assert object_of(27, 1).show() == "trend-log-multiple 1"
+    assert object_of(25, 1).show() == "event-log 1"
+    assert object_of(59, 1).show() == "lift 1"
 }
 
 test "random octets never crash the value reader" (seed: u64, mut random: std.Tape) {
@@ -121,4 +121,12 @@ test "a text from a device has no control characters left" {
 priv fn shown(bytes: [u8]) -> str {
     let at: u64 = 0
     try { take_value(bytes, mut at)?.show() } catch { BadMessage { why } => why }
+}
+
+test "an object id refuses a type or an instance that does not fit in its bits" {
+    assert ObjectId.new(8, 1001)? == object_of(8, 1001)
+    assert ObjectId.new(MAX_OBJECT_TYPE, MAX_OBJECT_INSTANCE)?.kind() == MAX_OBJECT_TYPE
+    assert (try ObjectId.new(MAX_OBJECT_TYPE + 1, 1)) is .Err(_)
+    assert (try ObjectId.new(8, MAX_OBJECT_INSTANCE + 1)) is .Err(_)
+    assert (try ObjectId.new(8, 0x40_0001)) is .Err(_)
 }

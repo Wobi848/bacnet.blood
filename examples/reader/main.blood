@@ -84,7 +84,7 @@ priv fn scan(target: str, broadcast: bool, bind: str, port: u16, wait: u64) need
         for listed in client.name_devices(devices)? {
             report_problems(listed.problems)
             let network = if listed.device.station is .Some(station) { "${station.network}" } else { "" }
-            write_row(["${listed.device.id.instance}", (listed.name ?? "").clone(), listed.device.address.ip().text(), network])?
+            write_row(["${listed.device.id.instance()}", (listed.name ?? "").clone(), listed.device.address.ip().text(), network])?
         }
         std.sys.Stdio.eprintln("${devices.len()} device(s)")
     }
@@ -104,7 +104,7 @@ priv fn list_objects(address: str, bind: str, port: u16) needs { std.sys.Stdio, 
                 write_row([object.show(), (entry.name ?? "").clone(), bacnet.Value.show_list(entry.present_value)])?
             }
         }
-        std.sys.Stdio.eprintln("$count object(s) in device ${device.id.instance}")
+        std.sys.Stdio.eprintln("$count object(s) in device ${device.id.instance()}")
     }
 }
 

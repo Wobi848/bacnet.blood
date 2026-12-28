@@ -6,10 +6,10 @@ test "a search lists each device once, by instance, with its router, and skips n
     provide { Wire.Memory(.Crowd) } {
         let devices = search(address(255), true, WAIT_NS)?
         assert devices.len() == 3
-        assert devices[0].id.instance == 3 && devices[0].address == address(9) && devices[0].station is .None
-        assert devices[1].id.instance == 21 && devices[1].address == address(2)
+        assert devices[0].id.instance() == 3 && devices[0].address == address(9) && devices[0].station is .None
+        assert devices[1].id.instance() == 21 && devices[1].address == address(2)
         assert devices[1].station is .Some(s) && s.network == 42 && s.address == [9]
-        assert devices[2].id.instance == 1001 && devices[2].address == address(5)
+        assert devices[2].id.instance() == 1001 && devices[2].address == address(5)
     }
 }
 
@@ -24,7 +24,7 @@ test "a search waits for the whole time, then ends" {
 test "a search of one address finds the device that answers" {
     provide { Wire.Memory(.Healthy) } {
         let devices = search(plant_address(), false, WAIT_NS)?
-        assert devices.len() == 1 && devices[0].id.instance == PLANT_INSTANCE
+        assert devices.len() == 1 && devices[0].id.instance() == PLANT_INSTANCE
     }
 }
 
@@ -32,7 +32,7 @@ test "a device is asked for its identifier when it sends no I-Am" {
     provide { Wire.Memory(.Healthy) } {
         let client = Client.new()
         let device = client.identify(plant_address())?
-        assert device.id.kind == 8 && device.id.instance == PLANT_INSTANCE
+        assert device.id.kind() == 8 && device.id.instance() == PLANT_INSTANCE
         assert device.address == plant_address() && device.station is .None
     }
 }
@@ -40,7 +40,7 @@ test "a device is asked for its identifier when it sends no I-Am" {
 test "a present value is read" {
     provide { Wire.Memory(.Healthy) } {
         let client = Client.new()
-        assert read_outcome(mut client, ObjectId { kind: 0, instance: 1 }, PROPERTY_PRESENT_VALUE) == "21.5"
+        assert read_outcome(mut client, object_of(0, 1), PROPERTY_PRESENT_VALUE) == "21.5"
     }
 }
 
@@ -109,9 +109,9 @@ test "a device that answers a search but no read is listed without a name, and t
         let client = Client.new()
         let named = client.name_devices(devices)?
         assert named.len() == 2
-        assert named[0].device.id.instance == 21 && named[0].name is .None
+        assert named[0].device.id.instance() == 21 && named[0].name is .None
         assert named[0].problems.len() == 1 && named[0].problems[0].show() == "device 21: object-name: no answer"
-        assert named[1].device.id.instance == PLANT_INSTANCE && named[1].name == .Some(PLANT_NAME) && named[1].problems.is_empty()
+        assert named[1].device.id.instance() == PLANT_INSTANCE && named[1].name == .Some(PLANT_NAME) && named[1].problems.is_empty()
     }
 }
 
@@ -150,7 +150,7 @@ test "a reject is an error of its own, with its reason" {
 test "an object without the property is told apart from other refusals" {
     provide { Wire.Memory(.Healthy) } {
         let client = Client.new()
-        let failure = client.read_failure(ObjectId { kind: 20, instance: 3 }, PROPERTY_PRESENT_VALUE)
+        let failure = client.read_failure(object_of(20, 3), PROPERTY_PRESENT_VALUE)
         assert failure.is_unknown_property()
         assert !(Error.NoAnswer).is_unknown_property()
     }
@@ -265,7 +265,7 @@ test "an answer without a value is noted, not trusted" {
 }
 
 priv fn plant_id() -> ObjectId {
-    ObjectId { kind: 8, instance: PLANT_INSTANCE }
+    object_of(8, PLANT_INSTANCE)
 }
 
 priv fn plant_device() -> Device {

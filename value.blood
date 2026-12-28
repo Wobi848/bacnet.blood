@@ -1,21 +1,40 @@
 /// BACnet's application values and how they read as text.
 namespace bacnet
 
-/// An object of a device: its type and its number.
+/// An object of a device: its type and its number. The two fit in 32 bits on the wire (10 for the
+/// type, 22 for the number), and the struct keeps them that way, so no value can silently turn into
+/// another object: build one with `ObjectId.new`, which refuses a number that is too large.
 @derive(Copy, Eq)
 pub struct ObjectId {
-    /// The object type number, for example 8 for a device (`DEVICE_TYPE`).
-    pub kind: u32
-    pub instance: u32
+    priv bits: u32
 }
+
+/// The largest object type number (10 bits).
+pub const MAX_OBJECT_TYPE: u32 = 0x3ff
+/// The largest object instance number (22 bits); `ANY_DEVICE` is that instance of a device.
+pub const MAX_OBJECT_INSTANCE: u32 = 0x3f_ffff
+
+/// The object of this type (for example 8 for a device, `DEVICE_TYPE`) and instance. It fails when
+/// the type is above `MAX_OBJECT_TYPE` or the instance above `MAX_OBJECT_INSTANCE`.
+pub fn ObjectId.new(kind: u32, instance: u32) -> ObjectId fails { BadMessage } {
+    if kind > MAX_OBJECT_TYPE { fail BadMessage { why: "the object type $kind is above $MAX_OBJECT_TYPE" } }
+    if instance > MAX_OBJECT_INSTANCE { fail BadMessage { why: "the object instance $instance is above $MAX_OBJECT_INSTANCE" } }
+    ObjectId { bits: kind << 22 | instance }
+}
+
+/// The object type number, for example 8 for a device (`DEVICE_TYPE`).
+pub fn ObjectId.kind(id: ObjectId) -> u32 { id.bits >> 22 }
+
+/// The object's number within its type.
+pub fn ObjectId.instance(id: ObjectId) -> u32 { id.bits & MAX_OBJECT_INSTANCE }
 
 /// The object of the 32 bits as they stand on the wire: 10 for the type, 22 for the instance.
 pub fn ObjectId.from_bits(bits: u32) -> ObjectId {
-    ObjectId { kind: bits >> 22, instance: bits & 0x3f_ffff }
+    ObjectId { bits }
 }
 
 /// The 32 bits of the object as they stand on the wire.
-pub fn ObjectId.bits(id: ObjectId) -> u32 { id.kind << 22 | id.instance }
+pub fn ObjectId.bits(id: ObjectId) -> u32 { id.bits }
 
 /// An application value of a property, as a device sends it.
 pub enum Value {
@@ -167,7 +186,7 @@ pub fn Value.show_list(values: Vec<Value>) -> str {
 /// The object as text, with the type name of ASHRAE 135-2020 ("analog-input 1"); a type of a
 /// later edition or of a vendor shows its number ("type-99 1").
 pub fn ObjectId.show(id: ObjectId) -> str {
-    let kind = match id.kind {
+    let kind = match id.kind() {
         0 => "analog-input"
         1 => "analog-output"
         2 => "analog-value"
@@ -230,7 +249,7 @@ pub fn ObjectId.show(id: ObjectId) -> str {
         59 => "lift"
         other => "type-$other"
     }
-    "$kind ${id.instance}"
+    "$kind ${id.instance()}"
 }
 
 /// A text from a device made safe to print: every control character (also a tab, a line break or

@@ -80,7 +80,7 @@ pub fn search(target: std.sys.SocketAddr, broadcast: bool, wait_ns: u64) -> Vec<
             found.push(Device { id: device, address, station: incoming.station })
         }
     }
-    found.sort_by { a, b => a.id.instance.cmp(b.id.instance) }
+    found.sort_by { a, b => a.id.instance().cmp(b.id.instance()) }
     found
 }
 
@@ -101,7 +101,7 @@ priv fn source_of(datagram: Datagram, incoming: Incoming) -> std.sys.SocketAddr 
 pub fn Client.identify(mut client: Client, address: std.sys.SocketAddr) -> Device needs { Wire } fails { std.sys.IoError, Error } {
     let unknown = Device { id: ANY_DEVICE, address, station: .None }
     let values = client.read(unknown, ANY_DEVICE, PROPERTY_OBJECT_IDENTIFIER, .None)?
-    if values.len() == 1 && values[0] is .Object(id) && id.kind == DEVICE_TYPE {
+    if values.len() == 1 && values[0] is .Object(id) && id.kind() == DEVICE_TYPE {
         return Device { id, address, station: .None }
     }
     fail Error.BadMessage { why: "the answer does not name a device" }
@@ -117,7 +117,7 @@ priv struct Question {
 
 /// A device asked as "any device" answers with its real instance.
 priv fn Question.is_answered_by(question: Question, object: ObjectId, property: u32, index: Option<u32>) -> bool {
-    let is_asked_object = object == question.object || (question.object == ANY_DEVICE && object.kind == DEVICE_TYPE)
+    let is_asked_object = object == question.object || (question.object == ANY_DEVICE && object.kind() == DEVICE_TYPE)
     is_asked_object && property == question.property && index == question.index
 }
 

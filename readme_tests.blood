@@ -22,14 +22,14 @@ fn find_devices_on_the_network(own_address: std.sys.Ipv4Addr, subnet_broadcast: 
 test "the search example finds the devices of a broadcast in memory" {
     provide { Wire.Memory(.Crowd) } {
         let devices = find_devices(address(255))?
-        assert devices.len() == 3 && devices[2].id.instance == PLANT_INSTANCE
+        assert devices.len() == 3 && devices[2].id.instance() == PLANT_INSTANCE
     }
 }
 
 test "the read example reads a name and a present value in memory" {
     provide { Wire.Memory(.Healthy) } {
-        let device = Device { id: ObjectId { kind: 8, instance: PLANT_INSTANCE }, address: plant_address(), station: .None }
-        assert describe(device, ObjectId { kind: 0, instance: 1 })? == "Supply air temp = 21.5"
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None }
+        assert describe(device, object_of(0, 1))? == "Supply air temp = 21.5"
     }
 }
 

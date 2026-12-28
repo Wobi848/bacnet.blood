@@ -9,13 +9,13 @@ test "Who-Is to every network, as a broadcast and to one device" {
 }
 
 test "ReadProperty of a present value" {
-    let frame = read_property(.None, 7, ObjectId { kind: 0, instance: 5 }, PROPERTY_PRESENT_VALUE, .None)
+    let frame = read_property(.None, 7, object_of(0, 5), PROPERTY_PRESENT_VALUE, .None)
     assert frame.view_of().eq(b"\x81\x0a\x00\x11\x01\x04\x00\x05\x07\x0c\x0c\x00\x00\x00\x05\x19\x55")
 }
 
 test "ReadProperty behind a router, with an index above one octet" {
     let station = Station { network: 42, address: [9] }
-    let frame = read_property(.Some(station), 1, ObjectId { kind: 8, instance: 1001 }, PROPERTY_OBJECT_LIST, .Some(300))
+    let frame = read_property(.Some(station), 1, object_of(8, 1001), PROPERTY_OBJECT_LIST, .Some(300))
     assert frame.view_of().eq(b"\x81\x0a\x00\x19\x01\x24\x00\x2a\x01\x09\xff\x00\x05\x01\x0c\x0c\x02\x00\x03\xe9\x19\x4c\x2a\x01\x2c")
 }
 
@@ -27,13 +27,13 @@ test "ReadProperty of the object list's length asks for index 0" {
 test "I-Am from a device on the same network" {
     let incoming = parse(b"\x81\x0b\x00\x14\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?
     assert incoming.station is .None
-    assert incoming.answer is .IAm { device, vendor } && device.kind == 8 && device.instance == 1001 && vendor == 15
+    assert incoming.answer is .IAm { device, vendor } && device.kind() == 8 && device.instance() == 1001 && vendor == 15
 }
 
 test "I-Am from a device behind a router" {
     let incoming = parse(b"\x81\x0b\x00\x18\x01\x08\x00\x2a\x01\x09\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?
     assert incoming.station is .Some(s) && s.network == 42 && s.address == [9]
-    assert incoming.answer is .IAm { device, vendor } && device.instance == 1001 && vendor == 15
+    assert incoming.answer is .IAm { device, vendor } && device.instance() == 1001 && vendor == 15
 }
 
 test "a frame with a wrong length is refused" {
@@ -94,7 +94,7 @@ test "a Forwarded-NPDU names the original source, not the BBMD that sent it" {
     // 192.168.7.9:47808 is the device, the frame is an I-Am for device 1001
     let incoming = parse(b"\x81\x04\x00\x1a\xc0\xa8\x07\x09\xba\xc0\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?
     assert incoming.forwarded_from is .Some(origin) && origin == std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 168, 7, 9]), 47808)
-    assert incoming.answer is .IAm { device, .. } && device.instance == 1001
+    assert incoming.answer is .IAm { device, .. } && device.instance() == 1001
     // an ordinary frame names none
     assert parse(b"\x81\x0b\x00\x14\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?.forwarded_from is .None
 }
@@ -110,9 +110,9 @@ test "an I-Am for an object that is not a device is refused" {
 
 test "an answer says what it answers: object, property and index" {
     let incoming = parse(b"\x81\x0a\x00\x19\x01\x00\x30\x03\x0c\x0c\x02\x00\x03\xe9\x19\x4c\x29\x01\x3e\xc4\x00\x00\x00\x05\x3f")?
-    assert incoming.answer is .Property { object, property, index, .. } && object.kind == 8 && object.instance == 1001 && property == 76 && index is .Some(1)
+    assert incoming.answer is .Property { object, property, index, .. } && object.kind() == 8 && object.instance() == 1001 && property == 76 && index is .Some(1)
     let plain = parse(b"\x81\x0a\x00\x17\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x44\x41\xac\x00\x00\x3f")?
-    assert plain.answer is .Property { object, property, index, .. } && object.kind == 0 && property == 85 && index is .None
+    assert plain.answer is .Property { object, property, index, .. } && object.kind() == 0 && property == 85 && index is .None
 }
 
 test "an answer whose value is cut off is a garbled answer to its request" {

@@ -55,11 +55,11 @@ pub fn address(last: u8) -> std.sys.SocketAddr {
 /// The plant's objects, in the order of its object list.
 priv fn plant_objects() -> Vec<ObjectId> {
     [
-        ObjectId { kind: 8, instance: 1001 }
-        ObjectId { kind: 0, instance: 1 }
-        ObjectId { kind: 5, instance: 2 }
-        ObjectId { kind: 20, instance: 3 }
-        ObjectId { kind: 2, instance: 4 }
+        object_of(8, 1001)
+        object_of(0, 1)
+        object_of(5, 2)
+        object_of(20, 3)
+        object_of(2, 4)
     ]
 }
 
@@ -153,7 +153,7 @@ priv fn stray_before_answer(to: std.sys.SocketAddr, frame: [u8], fault: Scenario
     let invoke = invoke_of(frame)
     let stray = match fault {
         .WrongProperty => complex_ack(invoke, object, PROPERTY_PRESENT_VALUE.to_u8(), .None, b"\x21\x63", .None)
-        .WrongObject => complex_ack(invoke, ObjectId { kind: 0, instance: 1 }, property, .None, b"\x21\x63", .None)
+        .WrongObject => complex_ack(invoke, object_of(0, 1), property, .None, b"\x21\x63", .None)
         .WrongIndex => complex_ack(invoke, object, property, .Some(9), b"\x21\x63", .None)
         _ => complex_ack(invoke, object, property, .None, b"\x21\x63", .Some(Station { network: 99, address: [1] }))
     }
@@ -239,7 +239,7 @@ priv fn number_at(frame: [u8], at: u64, count: u64) -> u64 {
 
 /// What the plant answers to one ReadProperty.
 priv fn answer(invoke: u8, asked: ObjectId, property: u8, index: Option<u64>, source: Option<Station>) -> Vec<u8> {
-    let plant = ObjectId { kind: 8, instance: 1001 }
+    let plant = object_of(8, 1001)
     let objects = plant_objects()
     // a device asked as "any device" answers as itself
     let object = if asked == ANY_DEVICE { plant } else { asked }
@@ -257,7 +257,7 @@ priv fn answer(invoke: u8, asked: ObjectId, property: u8, index: Option<u64>, so
 }
 
 priv fn name_ack(invoke: u8, object: ObjectId, source: Option<Station>) -> Vec<u8> {
-    let name = match (object.kind, object.instance) {
+    let name = match (object.kind(), object.instance()) {
         (8, 1001) => "AHU-01"
         (0, 1) => "Supply air temp"
         (5, 2) => "Filter alarm"
@@ -265,13 +265,13 @@ priv fn name_ack(invoke: u8, object: ObjectId, source: Option<Station>) -> Vec<u
         _ => ""
     }
     // object 4 is one the device refuses to name
-    if object.kind == 2 { return error_ack(invoke, 2, 27) }
+    if object.kind() == 2 { return error_ack(invoke, 2, 27) }
     complex_ack(invoke, object, PROPERTY_OBJECT_NAME.to_u8(), .None, character_string(name), source)
 }
 
 priv fn present_value_ack(invoke: u8, object: ObjectId, source: Option<Station>) -> Vec<u8> {
     let property = PROPERTY_PRESENT_VALUE.to_u8()
-    match object.kind {
+    match object.kind() {
         // analog input: 21.5
         0 => complex_ack(invoke, object, property, .None, b"\x44\x41\xac\x00\x00", source)
         // binary value: active
@@ -360,7 +360,12 @@ priv fn reject(invoke: u8) -> Vec<u8> {
 priv fn i_am(instance: u32, source: Option<Station>) -> Vec<u8> {
     let apdu = std.bytes.Bytes.new()
     apdu.push_bytes(b"\x10\x00")
-    apdu.push_bytes(application_object(ObjectId { kind: 8, instance }).view_of())
+    apdu.push_bytes(application_object(object_of(8, instance)).view_of())
     apdu.push_bytes(b"\x22\x05\xc4\x91\x00\x21\x0f")
     to_client(source, apdu.view_of())
+}
+
+/// An object for a test, built from numbers that are known to fit.
+priv fn object_of(kind: u32, instance: u32) -> ObjectId {
+    ObjectId.from_bits(kind << 22 | instance)
 }

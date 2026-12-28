@@ -22,7 +22,7 @@ pub const PROPERTY_OBJECT_NAME: u32 = 77
 pub const PROPERTY_PRESENT_VALUE: u32 = 85
 
 /// A device object's instance that every device answers as its own (clause 15.5.2).
-pub const ANY_DEVICE: ObjectId = ObjectId { kind: 8, instance: 0x3f_ffff }
+pub const ANY_DEVICE: ObjectId = ObjectId { bits: 8 << 22 | MAX_OBJECT_INSTANCE }
 
 /// Where a device behind a router sits: its network and its address there.
 @derive(Eq)
@@ -189,7 +189,7 @@ priv fn take_unsigned(frame: [u8], mut at: u64) -> u64 fails { BadMessage } {
 
 priv fn take_i_am(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
     let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Am without its device" } }
-    if device.kind != DEVICE_TYPE { fail BadMessage { why: "an I-Am for an object that is not a device" } }
+    if device.kind() != DEVICE_TYPE { fail BadMessage { why: "an I-Am for an object that is not a device" } }
     let _ = take_unsigned(frame, mut at)?
     let _ = take_enumerated(frame, mut at)?
     .IAm { device, vendor: take_unsigned(frame, mut at)? }
