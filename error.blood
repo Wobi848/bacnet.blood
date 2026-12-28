@@ -122,3 +122,8 @@ priv fn error_text(class: u64, code: u64) -> str {
     }
     "error class $class_name, code $code_name"
 }
+
+/// The error for an answer that is well formed but does not say what the request asked.
+priv fn unasked_answer() -> Error {
+    Error.BadMessage { why: "the answer does not say what was asked" }
+}

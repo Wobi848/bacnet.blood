@@ -84,11 +84,16 @@ pub fn Client.read(mut client: Client, device: Device, object: ObjectId, propert
     match move ask_property(mut client, device, object, property, index)? {
         .Values(values) => values
         .Failed(error) => fail error
-        .Many(_) => fail Error.BadMessage { why: "the answer does not say what was asked" }
+        .Many(_) => fail unasked_answer()
     }
 }
 
 /// The name of an object.
 pub fn Client.read_name(mut client: Client, device: Device, object: ObjectId) -> str needs { Wire } fails { std.sys.IoError, Error } {
     Value.show_list(client.read(device, object, PROPERTY_OBJECT_NAME, .None)?)
+}
+
+/// A count that is 0 is taken as 1: at least one attempt, one device at a time, one object a step.
+priv fn at_least_one(count: u64) -> u64 {
+    if count == 0 { 1 } else { count }
 }

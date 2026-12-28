@@ -31,6 +31,15 @@ priv enum Request {
     Many(Vec<ReadSpec>)
 }
 
+/// What `reply` says about one property: its values, or why there are none.
+priv fn outcome_of(move reply: Reply) -> Outcome {
+    match move reply {
+        .Values(values) => .Values(values)
+        .Failed(error) => .Failed(error)
+        .Many(_) => .Failed(unasked_answer())
+    }
+}
+
 priv fn ask_property(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>) -> Reply needs { Wire } fails { std.sys.IoError } {
     exchange(mut client, device, Request.One(Question { object, property, index }))?
 }
@@ -67,9 +76,22 @@ priv fn exchange(mut client: Client, device: Device, request: Request) -> Reply 
     .Failed(Error.NoAnswer)
 }
 
+/// True when the device answers a read of the property at the first attempt, with a value or a refusal. A
+/// silent device is told from a slow one by this: one attempt is all it costs.
+priv fn answers_at_first_attempt(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>) -> bool needs { Wire } fails { std.sys.IoError } {
+    let options = client.options
+    client.options.attempts = 1
+    let reply = try ask_property(mut client, device, object, property, index)
+    client.options = options
+    match move reply? {
+        .Failed(error) => !(error is .NoAnswer)
+        _ => true
+    }
+}
+
 /// How often a request is sent before it counts as unanswered.
 priv fn attempts_of(client: Client) -> u64 {
-    if client.options.attempts == 0 { 1 } else { client.options.attempts }
+    at_least_one(client.options.attempts)
 }
 
 priv fn take_invoke(mut client: Client) -> u8 {
@@ -177,7 +199,7 @@ priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> O
         .Multiple { invoke: answered, results } if answered == invoke && request is .Many(_) => {
             let .Many(specs) = request else { return .None }
             if is_answer_to(specs, results) { return .Some(Reply.Many(results)) }
-            .Some(Reply.Failed(Error.BadMessage { why: "the answer does not say what was asked" }))
+            .Some(Reply.Failed(unasked_answer()))
         }
         .Garbled { invoke: answered, why } if answered == invoke => .Some(Reply.Failed(Error.BadMessage { why }))
         .Error { invoke: answered, class, code } if answered == invoke => .Some(Reply.Failed(Error.Device { class, code }))

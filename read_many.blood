@@ -43,7 +43,7 @@ priv fn Client.read_group(mut client: Client, device: Device, specs: Vec<ReadSpe
             note_answered_multiple(mut client, device)
             pieces.append_cloned(results)
         }
-        .Values(_) => client.read_each(device, specs, Error.BadMessage { why: "the answer does not say what was asked" }, mut pieces)?
+        .Values(_) => client.read_each(device, specs, unasked_answer(), mut pieces)?
         .Failed(error) => {
             if error is .NoAnswer {
                 if !client.drops_multiple(device, specs.view_of())? { fail Error.NoAnswer }
@@ -76,14 +76,7 @@ priv fn note_answered_multiple(mut client: Client, device: Device) {
 priv fn Client.drops_multiple(mut client: Client, device: Device, specs: [ReadSpec]) -> bool needs { Wire } fails { std.sys.IoError } {
     if is_known(client.with_multiple, device) { return false }
     let .Some(probe) = probe_of(specs) else { return false }
-    let options = client.options
-    client.options.attempts = 1
-    let reply = try ask_property(mut client, device, probe.0, probe.1.property, probe.1.index)
-    client.options = options
-    let answered = match move reply? {
-        .Failed(error) => !(error is .NoAnswer)
-        _ => true
-    }
+    let answered = answers_at_first_attempt(mut client, device, probe.0, probe.1.property, probe.1.index)?
     if answered { client.without_multiple.push(device.clone()) }
     answered
 }
@@ -115,14 +108,8 @@ priv fn Client.read_each(mut client: Client, device: Device, specs: Vec<ReadSpec
                 results.push(failed_property(reference, why))
                 continue
             }
-            let outcome: Outcome = match move ask_property(mut client, device, spec.object, reference.property, reference.index)? {
-                .Values(values) => .Values(values)
-                .Failed(error) => {
-                    if error is .NoAnswer { fail Error.NoAnswer }
-                    .Failed(error)
-                }
-                .Many(_) => .Failed(Error.BadMessage { why: "the answer does not say what was asked" })
-            }
+            let outcome = outcome_of(ask_property(mut client, device, spec.object, reference.property, reference.index)?)
+            if outcome is .Failed(Error.NoAnswer) { fail Error.NoAnswer }
             results.push(PropertyResult { property: reference.property, index: reference.index, outcome })
         }
         pieces.push(ObjectResult { object: spec.object, results })

@@ -32,15 +32,6 @@ priv struct Slot {
     result: Option<Reply>
 }
 
-/// What `reply` says about one property: its values, or why there are none.
-priv fn outcome_of(move reply: Reply) -> Outcome {
-    match move reply {
-        .Values(values) => .Values(values)
-        .Failed(error) => .Failed(error)
-        .Many(_) => .Failed(Error.BadMessage { why: "the answer does not say what was asked" })
-    }
-}
-
 /// The properties of `reads`, each of its device, many devices at the same time (at most
 /// `Client.devices_at_once`), as the `Outcome`s in the order of the readings. A device has one request open
 /// at a time, so several readings of one device go one after the other; a device that does not answer, that refuses or
@@ -58,7 +49,7 @@ pub fn Client.read_at_once(mut client: Client, reads: Vec<DeviceRead>) -> Vec<Ou
 
 /// How many devices are asked at once: the limit, and at least one.
 priv fn parallel_limit(client: Client) -> u64 {
-    if client.devices_at_once == 0 { 1 } else { client.devices_at_once }
+    at_least_one(client.devices_at_once)
 }
 
 /// The replies to `asks` in their order. See `Client.read_at_once` for how they are asked.
@@ -201,7 +192,7 @@ pub fn DeviceEntries.is_finished(job: DeviceEntries) -> bool {
 /// ones that find out whether a silent device merely drops ReadPropertyMultiple. It fails only
 /// when the socket breaks.
 pub fn Client.read_next_entries_at_once(mut client: Client, mut jobs: Vec<DeviceEntries>, per_request: u64) needs { Wire } fails { std.sys.IoError, Error } {
-    let step = if per_request == 0 { 1 } else { per_request }
+    let step = at_least_one(per_request)
     let asks: Vec<Ask> = []
     // which job and how many objects each ask holds
     let asked: Vec<(u64, u64)> = []
