@@ -81,17 +81,112 @@ pub struct ObjectList {
 }
 
 /// The device's object list: the whole property in one read (in segments when the device segments),
-/// or, when that fails for any reason but a silent device, index by index. A device that does not
-/// answer the whole list is asked for the length once more, because some devices drop what they
-/// cannot send. A refused index is a problem in the result, and the list goes on. It fails when the
-/// device stops answering or refuses the list by index as well.
+/// or, when that fails for any reason but a silent device, index by index, many at a time. A device
+/// that does not answer the whole list is asked for the length once more, because some devices drop
+/// what they cannot send. A refused index is a problem in the result, and the list goes on. It fails
+/// when the device stops answering or refuses the list by index as well, and then gives nothing: a
+/// program that wants what was read by then, or wants to show progress or to stop, uses
+/// `read_next_objects` with a `ListCursor`.
 pub fn Client.list_objects(mut client: Client, device: Device) -> ObjectList needs { Wire } fails { std.sys.IoError, Error } {
-    match move ask_property(mut client, device, device.id, PROPERTY_OBJECT_LIST, .None)? {
-        .Values(values) => return object_list_of(values, device, .None)
-        .Many(_) => fail Error.BadMessage { why: "the answer does not say what was asked" }
-        .Failed(error) => if error is .NoAnswer && !client.answers_length_once(device)? { fail Error.NoAnswer }
+    let cursor = ListCursor.new()
+    while !cursor.is_finished() { client.read_next_objects(device, mut cursor)? }
+    ObjectList { objects: cursor.objects, problems: cursor.problems }
+}
+
+/// How many indexes of the object list are read with one ReadPropertyMultiple: an index takes 5 octets
+/// in the request and 12 in the answer, so the answer fits the 480 octets that every device accepts.
+const INDEXES_PER_REQUEST: u64 = 32
+
+/// Where `Client.read_next_objects` is in the object list of a device.
+pub struct ListCursor {
+    /// The objects that are known, in the order of the list. An index the device refused has none.
+    pub objects: Vec<ObjectId>
+    /// What the device refused, with the index of each (`Problem.index`).
+    pub problems: Vec<Problem>
+    /// The number of entries of the list, as soon as the device has told it; `.None` before.
+    pub total: Option<u64>
+    priv phase: ListPhase
+    /// The next index to read, counting from 1.
+    priv next: u64
+}
+
+/// What `Client.read_next_objects` does next.
+@derive(Copy)
+priv enum ListPhase {
+    /// The whole list in one request.
+    Whole
+    /// Index by index: the length first, then the indexes.
+    Indexed
+    Done
+}
+
+/// A cursor at the start of an object list.
+pub fn ListCursor.new() -> ListCursor {
+    ListCursor { objects: [], problems: [], total: .None, phase: .Whole, next: 1 }
+}
+
+/// True when the list is read to its end.
+pub fn ListCursor.is_finished(cursor: ListCursor) -> bool {
+    cursor.phase is .Done
+}
+
+/// The next piece of the object list, added to the cursor: first the whole list in one request, and
+/// when the device cannot give that, the length (one request) and then 32 indexes at a time with
+/// ReadPropertyMultiple, or one index when the device does not take that service. Call it until
+/// `is_finished` and show `cursor.objects` as it grows; stopping is not calling again. A failure
+/// leaves the cursor as it was, so a further call goes on from there. Each call is one request, but
+/// for a silent device that gets one more (see `list_objects`) and for a device that turns out not to
+/// take ReadPropertyMultiple, whose first 32 indexes are then read one by one. It fails with
+/// `Error.TooLarge` when the length is more than `MAX_LISTED_OBJECTS`.
+pub fn Client.read_next_objects(mut client: Client, device: Device, mut cursor: ListCursor) needs { Wire } fails { std.sys.IoError, Error } {
+    match cursor.phase {
+        .Done => {}
+        .Whole => client.read_whole_list(device, mut cursor)?
+        .Indexed => if cursor.total is .Some(total) { client.read_indexes(device, total, mut cursor)? } else { client.read_list_length(device, mut cursor)? }
     }
-    client.list_objects_by_index(device)?
+}
+
+priv fn Client.read_whole_list(mut client: Client, device: Device, mut cursor: ListCursor) needs { Wire } fails { std.sys.IoError, Error } {
+    match move ask_property(mut client, device, device.id, PROPERTY_OBJECT_LIST, .None)? {
+        .Values(values) => {
+            cursor.total = .Some(values.len())
+            let found = object_list_of(values, device, .None)
+            cursor.objects.append_cloned(found.objects)
+            cursor.problems.append_cloned(found.problems)
+            cursor.phase = .Done
+        }
+        .Many(_) => fail Error.BadMessage { why: "the answer does not say what was asked" }
+        .Failed(error) => {
+            if error is .NoAnswer && !client.answers_length_once(device)? { fail Error.NoAnswer }
+            cursor.phase = .Indexed
+        }
+    }
+}
+
+priv fn Client.read_list_length(mut client: Client, device: Device, mut cursor: ListCursor) needs { Wire } fails { std.sys.IoError, Error } {
+    let total = client.count_objects(device)?
+    cursor.total = .Some(total)
+    if total == 0 { cursor.phase = .Done }
+}
+
+/// The indexes from `cursor.next` on in one request: a device that does not take ReadPropertyMultiple is asked for one.
+priv fn Client.read_indexes(mut client: Client, device: Device, total: u64, mut cursor: ListCursor) needs { Wire } fails { std.sys.IoError, Error } {
+    let count = if rejects_multiple(client, device) { 1 } else { INDEXES_PER_REQUEST }
+    let last = if cursor.next + count - 1 < total { cursor.next + count - 1 } else { total }
+    let references = [PropertyRef { property: PROPERTY_OBJECT_LIST, index: .Some(index.to_u32()) } for index in cursor.next..=last]
+    let results = client.read_many(device, [ReadSpec { object: device.id, properties: references }])?
+    for result in results[0].results {
+        match result.outcome {
+            .Values(values) => {
+                let found = object_list_of(values, device, result.index)
+                cursor.objects.append_cloned(found.objects)
+                cursor.problems.append_cloned(found.problems)
+            }
+            .Failed(error) => cursor.problems.push(object_list_problem(device, result.index, error.clone()))
+        }
+    }
+    cursor.next = last + 1
+    if last >= total { cursor.phase = .Done }
 }
 
 /// True when the device answers a read of its object list's length at the first attempt, with a value or a refusal.
@@ -104,26 +199,6 @@ priv fn Client.answers_length_once(mut client: Client, device: Device) -> bool n
         .Failed(error) => !(error is .NoAnswer)
         _ => true
     }
-}
-
-priv fn Client.list_objects_by_index(mut client: Client, device: Device) -> ObjectList needs { Wire } fails { std.sys.IoError, Error } {
-    let list = ObjectList { objects: [], problems: [] }
-    for index in 1..=client.count_objects(device)? {
-        let index = index.to_u32()
-        match move ask_property(mut client, device, device.id, PROPERTY_OBJECT_LIST, .Some(index))? {
-            .Values(values) => {
-                let found = object_list_of(values, device, .Some(index))
-                list.objects.append_cloned(found.objects)
-                list.problems.append_cloned(found.problems)
-            }
-            .Many(_) => list.problems.push(object_list_problem(device, .Some(index), Error.BadMessage { why: "the answer does not say what was asked" }))
-            .Failed(error) => {
-                if error is .NoAnswer { fail Error.NoAnswer }
-                list.problems.push(object_list_problem(device, .Some(index), error))
-            }
-        }
-    }
-    list
 }
 
 /// The object identifiers among `values`; anything else is a problem, not a crash.
@@ -158,25 +233,65 @@ pub fn EntryCursor.is_finished(cursor: EntryCursor) -> bool {
     cursor.done >= cursor.objects.len()
 }
 
+/// What `Client.read_entry_batch` read.
+pub struct EntryBatch {
+    /// The entries of the objects that were read, in the order of the cursor.
+    pub entries: Vec<Entry>
+    /// `.Some(Error.NoAnswer)` when the device stopped answering before the batch was read: `entries`
+    /// then holds the objects before that, and the cursor stands behind them.
+    pub interrupted: Option<Error>
+}
+
+/// The entries of the next `per_request` objects (at least one) after the cursor, and the cursor
+/// moved behind them; none when it is finished. The objects are asked for with ReadPropertyMultiple
+/// (see `read_many` for what happens when a device cannot answer that many in one piece). A device
+/// that does not take that service is read one object at a time (two requests) after the first
+/// batch, so the caller can stop after each. A device that stops answering in the middle of a batch
+/// does not fail it: the batch holds the entries read before, says so in `interrupted`, and the
+/// cursor stands behind them, so the next call goes on without a gap or a repeat. A refusal is kept
+/// in the entry; only a broken socket fails (and `Error` is declared for completeness, as with `read_many`).
+pub fn Client.read_entry_batch(mut client: Client, device: Device, mut cursor: EntryCursor, per_request: u64) -> EntryBatch needs { Wire } fails { std.sys.IoError, Error } {
+    let step = if per_request == 0 || rejects_multiple(client, device) { 1 } else { per_request }
+    let end = if cursor.done + step < cursor.objects.len() { cursor.done + step } else { cursor.objects.len() }
+    let specs = [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }] } for object in cursor.objects[cursor.done..end]]
+    let pieces: Vec<ObjectResult> = []
+    let interrupted: Option<Error> = try {
+        read_pieces(mut client, device, specs.view_of(), mut pieces)?
+        .None
+    } catch {
+        Error.NoAnswer => .Some(Error.NoAnswer)
+        _ => ?
+    }
+    let entries = [entry_of(result) for result in merge_pieces(specs.view_of(), pieces)]
+    cursor.done += entries.len()
+    EntryBatch { entries, interrupted }
+}
+
 /// The entries of the next `per_request` objects (at least one) after the cursor, and the cursor
 /// moved behind them; none when it is finished. Call it until `is_finished`, and show each batch as
 /// it comes: a device that stops answering in the middle has still given the entries before. A
 /// failure leaves the cursor where it was, and a batch is all or nothing: when the device stops
-/// answering in the middle of one, the entries of it that were read are not given. The objects are asked for with ReadPropertyMultiple (see
-/// `read_many` for what happens when a device cannot answer that many in one piece). A refusal is
-/// kept in the entry; only a missing answer or a broken socket fails.
+/// answering in the middle of one, the entries of it that were read are not given (`read_entry_batch`
+/// gives them). A refusal is kept in the entry; only a missing answer or a broken socket fails.
 pub fn Client.read_next_entries(mut client: Client, device: Device, mut cursor: EntryCursor, per_request: u64) -> Vec<Entry> needs { Wire } fails { std.sys.IoError, Error } {
     let step = if per_request == 0 { 1 } else { per_request }
     let end = if cursor.done + step < cursor.objects.len() { cursor.done + step } else { cursor.objects.len() }
-    let specs = [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }] } for object in cursor.objects[cursor.done..end]]
-    let entries = [entry_of(result) for result in client.read_many(device, specs)?]
-    cursor.done = end
+    let before = cursor.done
+    let entries: Vec<Entry> = []
+    while cursor.done < end {
+        let batch = client.read_entry_batch(device, mut cursor, end - cursor.done)?
+        if batch.interrupted is .Some(error) {
+            cursor.done = before
+            fail error
+        }
+        entries.append_cloned(batch.entries)
+    }
     entries
 }
 
 /// A line for each of `objects`, in their order, with name and present value: `read_next_entries` until
 /// the end. A device that stops answering fails the whole list, so a program that wants the lines it
-/// has by then uses `read_next_entries`.
+/// has by then uses `read_entry_batch`.
 pub fn Client.read_entries(mut client: Client, device: Device, objects: Vec<ObjectId>, per_request: u64) -> Vec<Entry> needs { Wire } fails { std.sys.IoError, Error } {
     let entries: Vec<Entry> = []
     let cursor = EntryCursor.new(objects.clone())

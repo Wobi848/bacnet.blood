@@ -1,0 +1,199 @@
+/// A device with a long object list, for the tests of reading it step by step: how long it says the
+/// list is, how long it is, which indexes it refuses, whether it takes the whole list and
+/// ReadPropertyMultiple, and when it says nothing. Answers are built octet by octet, apart from the code under test.
+namespace bacnet
+
+/// What the long device does; `Wire.LongList` plays it.
+pub struct LongDevice {
+    /// The length it answers for index 0.
+    pub told: u64
+    /// How many objects it has: analog input 1 to `real`; a later index is refused.
+    pub real: u64
+    /// Whether it answers a read of the whole object list (else it aborts it).
+    pub whole_list: bool
+    /// Whether it takes ReadPropertyMultiple (else it rejects it).
+    pub multiple: bool
+    /// The indexes of the object list that it refuses.
+    pub refused: Vec<u64>
+    /// It says nothing to the requests from the one at this position (from 0, as the client sent them) up to, not including, the one at `silent_until`.
+    pub silent_from: u64
+    pub silent_until: u64
+}
+
+/// A device that has `count` objects and says so, takes ReadPropertyMultiple, does not take the whole list, refuses nothing and never falls silent.
+pub fn long_device(count: u64) -> LongDevice {
+    LongDevice { told: count, real: count, whole_list: false, multiple: true, refused: [], silent_from: 0, silent_until: 0 }
+}
+
+/// The error class and code for an index the list has no object at: "property", "invalid array index".
+const NO_SUCH_INDEX: (u8, u8) = (2, 42)
+/// ... and for one the device refuses: "object", "unknown object".
+const REFUSED_INDEX: (u8, u8) = (1, 31)
+
+pub layer Wire.LongList(device: LongDevice): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<LongState>> =
+        std.sync.Shared.new_mutex<LongState>(LongState { sent: 0, now: 0, inbox: [], read: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<LongState, ()>(state) { mut memory =>
+            let is_silent = memory.sent >= device.silent_from && memory.sent < device.silent_until
+            if !is_silent && to == plant_address() {
+                for reply in long_answers(device, frame) { memory.inbox.push(reply.clone()) }
+            }
+            memory.sent += 1
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<LongState, Option<Datagram>>(state) { mut memory =>
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .Some(_) {
+                memory.read += 1
+                return next
+            }
+            memory.now += timeout_ns
+            .None
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<LongState, u64>(state) { mut memory => memory.now }
+    }
+}
+
+priv struct LongState {
+    sent: u64
+    now: u64
+    inbox: Vec<Datagram>
+    read: u64
+}
+
+priv fn long_answers(device: LongDevice, frame: [u8]) -> Vec<Datagram> {
+    if frame.len() < 10 || is_who_is(frame) { return [] }
+    let invoke = invoke_of(frame)
+    if is_read_multiple(frame) {
+        if !device.multiple { return [Datagram { from: plant_address(), frame: reject(invoke) }] }
+        return [Datagram { from: plant_address(), frame: ack(invoke, 14, long_multiple_octets(device, wanted_wide(frame)).view_of(), .None) }]
+    }
+    if !is_read_property(frame) { return [] }
+    let start = apdu_start(frame)
+    let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
+    let at = start + 9
+    let property = context_number(frame, mut at).to_u8()
+    let index: Option<u64> = if at < frame.len() { .Some(context_number(frame, mut at)) } else { .None }
+    if property == PROPERTY_OBJECT_LIST.to_u8() && index is .None && !device.whole_list {
+        return [Datagram { from: plant_address(), frame: abort_reply(invoke, 0) }]
+    }
+    match long_reading(device, object, property, index) {
+        .Octets(octets) => [Datagram { from: plant_address(), frame: long_property_ack(invoke, object, property, index, octets.view_of()) }]
+        .Refused { class, code } => [Datagram { from: plant_address(), frame: error_ack(invoke, class, code) }]
+    }
+}
+
+/// The number under the context tag at `at`, whatever its length (up to 8 octets); `at` moves behind it.
+priv fn context_number(frame: [u8], mut at: u64) -> u64 {
+    let length = (frame[at] & 7).to_u64()
+    let number = number_at(frame, at + 1, length)
+    at += 1 + length
+    number
+}
+
+/// The objects and properties of a ReadPropertyMultiple, with property numbers of one octet and array indexes of any length.
+priv fn wanted_wide(frame: [u8]) -> Vec<Wanted> {
+    let at = apdu_start(frame) + 4
+    let wanted: Vec<Wanted> = []
+    while at < frame.len() {
+        let object = ObjectId.from_bits(number_at(frame, at + 1, 4).to_u32())
+        // the tag of the object, the object, the opening tag 1
+        at += 6
+        let properties: Vec<WantedProperty> = []
+        while frame[at] != 0x1f {
+            let property = context_number(frame, mut at).to_u8()
+            // a tag 1 that is not the closing tag
+            let has_index = frame[at] >> 4 == 1 && frame[at] & 8 != 0 && frame[at] & 7 < 5
+            let index: Option<u64> = if has_index { .Some(context_number(frame, mut at)) } else { .None }
+            properties.push(WantedProperty { property, index })
+        }
+        at += 1
+        wanted.push(Wanted { object, properties })
+    }
+    wanted
+}
+
+priv fn long_reading(device: LongDevice, object: ObjectId, property: u8, index: Option<u64>) -> Reading {
+    if property == PROPERTY_OBJECT_LIST.to_u8() { return long_list_reading(device, index) }
+    if object.kind() != 0 { return .Refused { class: 2, code: 32 } }
+    if property == PROPERTY_OBJECT_NAME.to_u8() { return .Octets(character_string("Object ${object.instance()}")) }
+    if property == PROPERTY_PRESENT_VALUE.to_u8() { return .Octets([0x21u8, (object.instance() % 256).to_u8()].to_vec()) }
+    .Refused { class: 2, code: 32 }
+}
+
+priv fn long_list_reading(device: LongDevice, index: Option<u64>) -> Reading {
+    let .Some(at) = index else {
+        let all: Vec<u8> = []
+        for i in 1..=device.real { all.push_bytes(application_object(object_of(0, i.to_u32())).view_of()) }
+        return .Octets(all)
+    }
+    if at == 0 { return .Octets(unsigned_octets(device.told)) }
+    if device.refused.contains(at) { return .Refused { class: REFUSED_INDEX.0, code: REFUSED_INDEX.1 } }
+    if at > device.real { return .Refused { class: NO_SUCH_INDEX.0, code: NO_SUCH_INDEX.1 } }
+    .Octets(application_object(object_of(0, at.to_u32())))
+}
+
+priv fn unsigned_octets(number: u64) -> Vec<u8> {
+    if number < 256 { return [0x21u8, number.to_u8()].to_vec() }
+    [0x22u8, (number >> 8).to_u8(), (number & 0xff).to_u8()].to_vec()
+}
+
+/// A context tag with its number in one octet or, from 256 on, in two.
+priv fn push_wide(mut octets: std.bytes.Bytes, tag: u8, number: u64) {
+    if number < 256 {
+        octets.push_byte(tag << 4 | 9)
+        octets.push_byte(number.to_u8())
+        return
+    }
+    octets.push_byte(tag << 4 | 10)
+    octets.push_u16_be(number.to_u16())
+}
+
+priv fn long_property_ack(invoke: u8, object: ObjectId, property: u8, index: Option<u64>, values: [u8]) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x30")
+    apdu.push_byte(invoke)
+    apdu.push_bytes(b"\x0c\x0c")
+    apdu.push_u32_be(object.bits())
+    apdu.push_bytes(b"\x19")
+    apdu.push_byte(property)
+    if index is .Some(i) { push_wide(mut apdu, 2, i) }
+    apdu.push_bytes(b"\x3e")
+    apdu.push_bytes(values)
+    apdu.push_bytes(b"\x3f")
+    to_client(.None, apdu.view_of())
+}
+
+priv fn long_multiple_octets(device: LongDevice, wanted: Vec<Wanted>) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    for entry in wanted {
+        octets.push_byte(0x0c)
+        octets.push_u32_be(entry.object.bits())
+        octets.push_byte(0x1e)
+        for asked in entry.properties {
+            octets.push_byte(0x29)
+            octets.push_byte(asked.property)
+            if asked.index is .Some(i) { push_wide(mut octets, 3, i) }
+            match long_reading(device, entry.object, asked.property, asked.index) {
+                .Octets(values) => {
+                    octets.push_byte(0x4e)
+                    octets.push_bytes(values.view_of())
+                    octets.push_byte(0x4f)
+                }
+                .Refused { class, code } => {
+                    octets.push_bytes(b"\x5e\x91")
+                    octets.push_byte(class)
+                    octets.push_byte(0x91)
+                    octets.push_byte(code)
+                    octets.push_byte(0x5f)
+                }
+            }
+        }
+        octets.push_byte(0x1f)
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}

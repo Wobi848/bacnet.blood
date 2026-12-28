@@ -334,36 +334,43 @@ priv fn is_answer_to(specs: Vec<ReadSpec>, results: Vec<ObjectResult>) -> bool {
 pub fn Client.read_many(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
     if specs.is_empty() { return [] }
     let pieces: Vec<ObjectResult> = []
+    read_pieces(mut client, device, specs.view_of(), mut pieces)?
+    merge_pieces(specs.view_of(), pieces)
+}
+
+/// The requests for `specs`, one after the other. The result of each is pushed to `pieces` when it
+/// is in, so that a device that stops answering (`Error.NoAnswer`) leaves in `pieces` what it answered
+/// before; `merge_pieces` makes the objects of it that were read whole.
+priv fn read_pieces(mut client: Client, device: Device, specs: [ReadSpec], mut pieces: Vec<ObjectResult>) needs { Wire } fails { std.sys.IoError, Error } {
     let limit = device.request_limit()
-    for group in split_requests(specs.view_of(), limit) {
+    for group in split_requests(specs, limit) {
         if !fits_request(group.view_of(), limit) {
             for spec in group { pieces.push(refused_result(spec, Error.TooLarge)) }
             continue
         }
-        pieces.append_cloned(client.read_group(device, group.clone())?)
+        client.read_group(device, group.clone(), mut pieces)?
     }
-    merge_pieces(specs.view_of(), pieces)
 }
 
-/// One request, or the single reads and halves that stand in for it.
-priv fn Client.read_group(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
-    if client.rejects_multiple(device) { return client.read_each(device, specs, Error.Rejected { reason: REJECT_REASON_UNRECOGNIZED_SERVICE })? }
+/// One request, or the single reads and halves that stand in for it; the results go to `pieces`.
+priv fn Client.read_group(mut client: Client, device: Device, specs: Vec<ReadSpec>, mut pieces: Vec<ObjectResult>) needs { Wire } fails { std.sys.IoError, Error } {
+    if rejects_multiple(client, device) { return client.read_each(device, specs, Error.Rejected { reason: REJECT_REASON_UNRECOGNIZED_SERVICE }, mut pieces)? }
     match move client.exchange(device, Request.Many(specs.clone()))? {
-        .Many(results) => results
-        .Values(_) => client.read_each(device, specs, Error.BadMessage { why: "the answer does not say what was asked" })?
+        .Many(results) => pieces.append_cloned(results)
+        .Values(_) => client.read_each(device, specs, Error.BadMessage { why: "the answer does not say what was asked" }, mut pieces)?
         .Failed(error) => {
             if error is .NoAnswer { fail Error.NoAnswer }
             if error.is_too_large() {
-                if property_count(specs) > 1 { return client.read_in_halves(device, specs)? }
-                return client.read_each(device, specs, Error.TooLarge)?
+                if property_count(specs) > 1 { return client.read_in_halves(device, specs, mut pieces)? }
+                return client.read_each(device, specs, Error.TooLarge, mut pieces)?
             }
             if is_unsupported_service(error) { client.without_multiple.push(device.clone()) }
-            client.read_each(device, specs, error)?
+            client.read_each(device, specs, error, mut pieces)?
         }
     }
 }
 
-priv fn Client.rejects_multiple(client: Client, device: Device) -> bool {
+priv fn rejects_multiple(client: Client, device: Device) -> bool {
     for known in client.without_multiple {
         if known.id == device.id && known.address == device.address { return true }
     }
@@ -376,11 +383,10 @@ priv fn property_count(specs: Vec<ReadSpec>) -> u64 {
     count
 }
 
-/// Every property with a request of its own. The properties that stand for several (all, required,
-/// optional) cannot be read that way, and the standard allows no other: they fail with `why`, the
-/// reason the one request did not do.
-priv fn Client.read_each(mut client: Client, device: Device, specs: Vec<ReadSpec>, why: Error) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
-    let all: Vec<ObjectResult> = []
+/// Every property with a request of its own; the result of each object goes to `pieces` when it is
+/// read. The properties that stand for several (all, required, optional) cannot be read that way, and
+/// the standard allows no other: they fail with `why`, the reason the one request did not do.
+priv fn Client.read_each(mut client: Client, device: Device, specs: Vec<ReadSpec>, why: Error, mut pieces: Vec<ObjectResult>) needs { Wire } fails { std.sys.IoError, Error } {
     for spec in specs {
         let results: Vec<PropertyResult> = []
         for reference in spec.properties {
@@ -398,28 +404,29 @@ priv fn Client.read_each(mut client: Client, device: Device, specs: Vec<ReadSpec
             }
             results.push(PropertyResult { property: reference.property, index: reference.index, outcome })
         }
-        all.push(ObjectResult { object: spec.object, results })
+        pieces.push(ObjectResult { object: spec.object, results })
     }
-    all
 }
 
 /// The request in two: the objects, or when there is one object its properties, each half on its own.
-priv fn Client.read_in_halves(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
+/// The results of one object are pushed to `pieces` together, when all its properties are read.
+priv fn Client.read_in_halves(mut client: Client, device: Device, specs: Vec<ReadSpec>, mut pieces: Vec<ObjectResult>) needs { Wire } fails { std.sys.IoError, Error } {
     if specs.len() > 1 {
         let middle = specs.len() / 2
-        let results = client.read_group(device, specs[0..middle].to_vec())?
-        results.append_cloned(client.read_group(device, specs[middle..specs.len()].to_vec())?)
-        return results
+        client.read_group(device, specs[0..middle].to_vec(), mut pieces)?
+        client.read_group(device, specs[middle..specs.len()].to_vec(), mut pieces)?
+        return
     }
     let only = specs[0].clone()
     let middle = only.properties.len() / 2
     let first = ReadSpec { object: only.object, properties: only.properties[0..middle].to_vec() }
     let second = ReadSpec { object: only.object, properties: only.properties[middle..only.properties.len()].to_vec() }
-    let results = client.read_group(device, [first])?
-    let rest = client.read_group(device, [second])?
+    let halves: Vec<ObjectResult> = []
+    client.read_group(device, [first], mut halves)?
+    client.read_group(device, [second], mut halves)?
     // one object, so the second half's single entry continues the first's
-    results[0].results.append_cloned(rest[0].results.clone())
-    results
+    halves[0].results.append_cloned(halves[1].results.clone())
+    pieces.push(halves[0].clone())
 }
 
 /// The name of an object.

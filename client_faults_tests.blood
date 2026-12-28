@@ -109,20 +109,22 @@ priv fn plant_object_names() -> Vec<str> {
 }
 
 test "an object list the device refuses as a whole is read index by index, whatever the refusal" {
-    // the whole list, the length, and five entries
+    // the whole list and the length, then the five entries in one ReadPropertyMultiple
     for scenario in [Scenario.WholeListAborted, Scenario.WholeListRejected, Scenario.WholeListResources] {
         let run = run_list(scenario)
         assert run.objects == plant_object_names()
         assert run.problems == 0
-        assert count_service(run.frames, SERVICE_READ_PROPERTY) == 7
+        assert count_service(run.frames, SERVICE_READ_PROPERTY) == 2
+        assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 1
     }
 }
 
 test "an object list the device does not answer is read index by index when it answers the length" {
     let run = run_list(.WholeListDropped)
     assert run.objects == plant_object_names()
-    // three attempts at the whole list, one try of the length, the length, five entries
-    assert count_service(run.frames, SERVICE_READ_PROPERTY) == 10
+    // three attempts at the whole list, one try of the length, the length, then the five entries in one request
+    assert count_service(run.frames, SERVICE_READ_PROPERTY) == 5
+    assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 1
     assert run.nanoseconds == 3 * Options.default().timeout_ns + 0
 }
 
