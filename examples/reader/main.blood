@@ -120,9 +120,14 @@ priv fn list_objects(address: str, bind: str, port: u16, batch: Option<u64>, one
     }
 }
 
-/// The object list in one read, and the objects' names and values many at a time.
+/// The object list in one read or, when the device cannot give that, many indexes at a time, with its
+/// progress on stderr; then the objects' names and values many at a time.
 priv fn list_in_few_requests(mut client: bacnet.Client, device: bacnet.Device, batch: u64) -> u64 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
-    let list = client.list_objects(device)?
+    let list = bacnet.ListCursor.new()
+    while !list.is_finished() {
+        client.read_next_objects(device, mut list)?
+        if !list.is_finished() { report_list_progress(list) }
+    }
     report_problems(list.problems)
     // line by line as the batches come, so a device that stops answering has shown what it gave
     let cursor = bacnet.EntryCursor.new(list.objects.clone())
@@ -130,6 +135,12 @@ priv fn list_in_few_requests(mut client: bacnet.Client, device: bacnet.Device, b
         for entry in client.read_next_entries(device, mut cursor, batch)? { write_entry(entry)? }
     }
     list.objects.len()
+}
+
+priv fn report_list_progress(list: bacnet.ListCursor) needs { std.sys.Stdio } {
+    // before the length is known there is nothing to say
+    let .Some(total) = list.total else { return }
+    std.sys.Stdio.eprintln("bacnet_reader: ${list.objects.len() + list.problems.len()} of $total object list entries read")
 }
 
 /// One request for the length, one for each index, two for each object.

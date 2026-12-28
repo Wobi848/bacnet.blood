@@ -1,0 +1,425 @@
+namespace bacnet
+
+// Reading the object list and the entries step by step, against the long device of the in-memory network.
+
+/// What a run of steps left: the cursor's objects (as instances of analog inputs), problems (as indexes),
+/// the total, and the frames the client sent.
+priv struct Steps {
+    instances: Vec<u64>
+    problem_indexes: Vec<u64>
+    total: Option<u64>
+    is_finished: bool
+    frames: Vec<Vec<u8>>
+    /// How each step ended: "ok", or what stopped it.
+    endings: Vec<str>
+    /// How many objects the cursor held after each step.
+    known: Vec<u64>
+}
+
+priv fn count_of<T: Eq>(items: Vec<T>, wanted: T) -> u64 {
+    let count: u64 = 0
+    for item in items {
+        if item == wanted { count += 1 }
+    }
+    count
+}
+
+/// Where `wanted` first is in `items`; the length when it is not there.
+priv fn position_of<T: Eq>(items: Vec<T>, wanted: T) -> u64 {
+    for i in 0..items.len() {
+        if items[i] == wanted { return i }
+    }
+    items.len()
+}
+
+/// How many frames the recording layer has noted so far.
+priv fn sent_count(log: std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>>) -> u64 {
+    std.sync.Shared.with_mutex<Vec<Vec<u8>>, u64>(log) { frames => frames.len() }
+}
+
+/// One step of the object list: "ok", or what stopped it.
+priv fn list_step(mut client: Client, mut cursor: ListCursor) -> str needs { Wire } {
+    try {
+        client.read_next_objects(plant_device_of_tests(), mut cursor)?
+        "ok"
+    } catch {
+        Error.NoAnswer => "no answer"
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => "refused"
+        std.sys.IoError { .. } => "network"
+    }
+}
+
+/// The cursor as a `Steps`, the frames to be added.
+priv fn steps_of(cursor: ListCursor, endings: Vec<str>, known: Vec<u64>) -> Steps {
+    Steps {
+        instances: [object.instance().to_u64() for object in cursor.objects]
+        problem_indexes: [(problem.index ?? 0).to_u64() for problem in cursor.problems]
+        total: cursor.total
+        is_finished: cursor.is_finished()
+        frames: []
+        endings: endings.clone()
+        known: known.clone()
+    }
+}
+
+/// Steps the object list of `device` until it is finished or `limit` steps were made, with one attempt for each request.
+priv fn run_list_steps(device: LongDevice, limit: u64) -> Steps {
+    let log = sent_nothing()
+    let steps = provide { Wire.LongList(device), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let cursor = ListCursor.new()
+        let endings: Vec<str> = []
+        let known: Vec<u64> = []
+        while !cursor.is_finished() && endings.len() < limit {
+            endings.push(list_step(mut client, mut cursor))
+            known.push(cursor.objects.len())
+        }
+        steps_of(cursor, endings, known)
+    }
+    steps.frames = frames_sent(move log)
+    steps
+}
+
+priv fn counted_to(count: u64) -> Vec<u64> {
+    [i for i in 1..=count]
+}
+
+priv fn index_reads(frames: Vec<Vec<u8>>) -> u64 {
+    count_service(frames, SERVICE_READ_PROPERTY)
+}
+
+test "a list that the device gives whole is one step, and one request" {
+    let device = long_device(100)
+    device.whole_list = true
+    let run = run_list_steps(device, 100)
+    assert run.endings == ["ok"]
+    assert run.is_finished && run.total == .Some(100) && run.instances == counted_to(100)
+    assert run.frames.len() == 1
+}
+
+test "a list that is read by index shows its progress step by step, with ReadPropertyMultiple" {
+    let run = run_list_steps(long_device(500), 100)
+    assert run.is_finished && run.instances == counted_to(500) && run.problem_indexes.is_empty()
+    assert run.total == .Some(500)
+    // the whole list, the length, then 32 indexes at a time: 16 requests
+    assert run.endings.len() == 18
+    assert run.frames.len() == 18
+    assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 16
+    // nothing is known before the length is, and the list grows with each step
+    assert run.known[0] == 0 && run.known[1] == 0 && run.known[2] == 32 && run.known[3] == 64 && run.known[17] == 500
+}
+
+test "a device without ReadPropertyMultiple is read one index at a time after the first step" {
+    let device = long_device(100)
+    device.multiple = false
+    let run = run_list_steps(device, 1000)
+    assert run.is_finished && run.instances == counted_to(100)
+    // the whole list, the length, a rejected request and 32 single reads, then one read for each of the other 68
+    assert run.frames.len() == 1 + 1 + 1 + 100
+    assert run.known[2] == 32 && run.known[3] == 33 && run.known[4] == 34
+    assert run.endings.len() == 2 + 1 + 68
+}
+
+test "a caller that stops after a step sends nothing more" {
+    let stops: Vec<u64> = [1, 2, 3, 7]
+    for stop in stops {
+        let run = run_list_steps(long_device(500), stop)
+        assert run.frames.len() == stop && !run.is_finished && run.endings.len() == stop
+    }
+}
+
+test "a device that dies at index 400 of 500 leaves 399 objects, and the next call goes on from there" {
+    let device = long_device(500)
+    device.multiple = false
+    // frames: the whole list 0, the length 1, the rejected request 2, index i is frame i + 2
+    device.silent_from = 402
+    device.silent_until = 403
+    let log = sent_nothing()
+    let steps = provide { Wire.LongList(device), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let cursor = ListCursor.new()
+        let endings: Vec<str> = []
+        let known: Vec<u64> = []
+        while !cursor.is_finished() {
+            endings.push(list_step(mut client, mut cursor))
+            known.push(cursor.objects.len())
+        }
+        steps_of(cursor, endings, known)
+    }
+    assert steps.endings.contains("no answer") && count_of(steps.endings.clone(), "no answer") == 1
+    // the step that failed changed nothing
+    let failed_at = position_of(steps.endings.clone(), "no answer")
+    assert steps.known[failed_at] == 399 && steps.known[failed_at - 1] == 399
+    // and the list is whole after it, each object once, in order
+    assert steps.instances == counted_to(500) && steps.total == .Some(500)
+    let frames = frames_sent(move log)
+    assert frames.len() == 1 + 1 + 1 + 500 + 1
+}
+
+test "a device with ReadPropertyMultiple that dies keeps the groups it gave, and goes on" {
+    let device = long_device(500)
+    // frames: the whole list 0, the length 1, groups from 2: the group of indexes 385 to 416 is frame 14
+    device.silent_from = 14
+    device.silent_until = 15
+    let run = run_list_steps(device, 100)
+    assert run.endings.contains("no answer")
+    let failed_at = position_of(run.endings.clone(), "no answer")
+    assert run.known[failed_at] == 384
+    assert run.is_finished && run.instances == counted_to(500)
+}
+
+test "an index the device refuses is a problem with its index, and the others keep their place" {
+    for with_multiple in [true, false] {
+        let device = long_device(300)
+        device.multiple = with_multiple
+        device.refused = [250, 3]
+        let run = run_list_steps(device, 1000)
+        assert run.is_finished && run.total == .Some(300)
+        assert run.problem_indexes == [3, 250]
+        // the objects are the list without the refused indexes, in order
+        let expected: Vec<u64> = [i for i in counted_to(300) if i != 3 && i != 250]
+        assert run.instances == expected
+    }
+}
+
+test "a list that shrinks between its length and its reading has a problem for each index that is gone" {
+    let device = long_device(100)
+    device.real = 90
+    let run = run_list_steps(device, 100)
+    assert run.is_finished && run.total == .Some(100) && run.instances == counted_to(90)
+    assert run.problem_indexes == [i for i in 91..=100]
+}
+
+test "a list that grows between its length and its reading is read as long as the length said" {
+    let device = long_device(100)
+    device.real = 120
+    let run = run_list_steps(device, 100)
+    assert run.is_finished && run.total == .Some(100) && run.instances == counted_to(100) && run.problem_indexes.is_empty()
+}
+
+test "a list of length 0 is finished with the length, and an empty list is no failure" {
+    let device = long_device(0)
+    let run = run_list_steps(device, 100)
+    assert run.is_finished && run.total == .Some(0) && run.instances.is_empty() && run.endings == ["ok", "ok"]
+    assert run.frames.len() == 2
+    let whole = long_device(0)
+    whole.whole_list = true
+    let run = run_list_steps(whole, 100)
+    assert run.is_finished && run.total == .Some(0) && run.endings == ["ok"]
+}
+
+test "a list longer than the library reads is refused at its length, and the cursor stays" {
+    let run = run_list_steps(long_device(MAX_LISTED_OBJECTS + 1), 1)
+    assert run.endings == ["ok"] && run.total == .None
+    let run = run_list_steps(long_device(MAX_LISTED_OBJECTS + 1), 2)
+    assert run.endings == ["ok", "refused"] && !run.is_finished && run.total == .None
+}
+
+test "list_objects gives what the steps give" {
+    let device = long_device(500)
+    device.refused = [7]
+    let log = sent_nothing()
+    let seen: (u64, u64, Option<u32>) = provide { Wire.LongList(device), Wire.Recorded(log) } {
+        let client = Client.new()
+        let list = try { client.list_objects(plant_device_of_tests())? } catch {
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => ObjectList { objects: [], problems: [] }
+            std.sys.IoError { .. } => ObjectList { objects: [], problems: [] }
+        }
+        (list.objects.len(), list.problems.len(), if list.problems.len() == 1 { list.problems[0].index } else { .None })
+    }
+    assert seen.0 == 499 && seen.1 == 1 && seen.2 == .Some(7)
+    assert frames_sent(move log).len() == 18
+}
+
+/// What a run of `read_entry_batch` gave: for each batch the objects it read and how it ended.
+priv struct Batches {
+    sizes: Vec<u64>
+    interrupted: Vec<bool>
+    instances: Vec<u64>
+    names_ok: bool
+    done: u64
+    frames: Vec<Vec<u8>>
+}
+
+priv fn run_batches(device: LongDevice, count: u64, per_request: u64, limit: u64) -> Batches {
+    let log = sent_nothing()
+    let batches = provide { Wire.LongList(device), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let cursor = EntryCursor.new([object_of(0, i.to_u32()) for i in 1..=count])
+        let sizes: Vec<u64> = []
+        let interrupted: Vec<bool> = []
+        let instances: Vec<u64> = []
+        let names_ok = true
+        while !cursor.is_finished() && sizes.len() < limit {
+            // a failure other than a silent device shows as a batch that is interrupted by something else
+            let batch = try { client.read_entry_batch(plant_device_of_tests(), mut cursor, per_request)? } catch {
+                Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => EntryBatch { entries: [], interrupted: .Some(Error.TooLarge) }
+                std.sys.IoError { .. } => EntryBatch { entries: [], interrupted: .Some(Error.TooLarge) }
+            }
+            sizes.push(batch.entries.len())
+            interrupted.push(batch.interrupted is .Some(_))
+            for entry in batch.entries {
+                let .Some(object) = entry.object else { continue }
+                instances.push(object.instance().to_u64())
+                if entry.name != .Some("Object ${object.instance()}") { names_ok = false }
+            }
+        }
+        Batches { sizes, interrupted, instances, names_ok, done: cursor.done, frames: [] }
+    }
+    batches.frames = frames_sent(move log)
+    batches
+}
+
+test "a batch of entries is one request, and each step gives the next batch" {
+    let run = run_batches(long_device(50), 50, 20, 100)
+    assert run.sizes == [20, 20, 10] && run.interrupted == [false, false, false]
+    assert run.instances == counted_to(50) && run.names_ok && run.done == 50
+    assert run.frames.len() == 3
+}
+
+test "a device that dies in a batch gives the rows it read, says so, and the next call goes on without a gap or a repeat" {
+    let device = long_device(50)
+    device.multiple = false
+    // the rejected request is frame 0, the reads of the objects 1 to 4 are frames 1 to 8: the ninth is the first of object 5
+    device.silent_from = 9
+    device.silent_until = 10
+    let run = run_batches(device, 6, 6, 100)
+    assert run.sizes == [4, 1, 1]
+    assert run.interrupted == [true, false, false]
+    assert run.instances == counted_to(6) && run.names_ok && run.done == 6
+}
+
+test "a device without ReadPropertyMultiple is read one object at a time after the first batch" {
+    let device = long_device(50)
+    device.multiple = false
+    let run = run_batches(device, 25, 20, 100)
+    assert run.sizes[0] == 20 && run.sizes[1] == 1 && run.sizes[2] == 1 && run.sizes.len() == 6
+    assert run.instances == counted_to(25) && count_of(run.interrupted.clone(), true) == 0
+    // the rejected request and two reads for each of the 20 objects, then two for each of the 5 others
+    assert run.frames.len() == 1 + 40 + 10
+}
+
+test "a batch in which the device dies at once gives no rows" {
+    let device = long_device(50)
+    // the request and the probe that follows it
+    device.silent_from = 0
+    device.silent_until = 2
+    let run = run_batches(device, 6, 6, 1)
+    assert run.sizes == [0] && run.interrupted == [true] && run.done == 0
+}
+
+test "read_next_entries still gives all or nothing, and leaves the cursor where it was" {
+    let device = long_device(50)
+    device.multiple = false
+    device.silent_from = 9
+    device.silent_until = 10
+    provide { Wire.LongList(device) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let cursor = EntryCursor.new([object_of(0, i.to_u32()) for i in 1..=6])
+        let failed = try { client.read_next_entries(plant_device_of_tests(), mut cursor, 6)?.len() } catch {
+            Error.NoAnswer => 999
+            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => 998
+            std.sys.IoError { .. } => 997
+        }
+        assert failed == 999 && cursor.done == 0
+        assert client.read_next_entries(plant_device_of_tests(), mut cursor, 6)?.len() == 6
+        assert cursor.is_finished()
+    }
+}
+
+/// Lets the first `allowed` frames through and fails every send after that, as a broken socket does.
+priv layer Wire.Breaking(allowed: u64): Wire needs { Wire } {
+    let counter: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let sent = std.sync.Shared.with_mutex<u64, u64>(counter) { mut count =>
+            let before = count
+            count += 1
+            before
+        }
+        if sent >= allowed { fail std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, path: "" } }
+        Wire.send(to, frame)?
+    }
+    ..
+}
+
+test "read_next_entries leaves the cursor where it was when the socket breaks in the middle of a batch" {
+    let device = long_device(50)
+    device.multiple = false
+    // the first object teaches the client that the device has no ReadPropertyMultiple (frames 0 to 2); the
+    // reads of the objects 2 to 5 are frames 3 to 10: the twelfth fails, in the middle of the second call
+    provide { Wire.LongList(device), Wire.Breaking(11) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let cursor = EntryCursor.new([object_of(0, i.to_u32()) for i in 1..=20])
+        assert client.read_next_entries(plant_device_of_tests(), mut cursor, 1)?.len() == 1
+        let failed = try { client.read_next_entries(plant_device_of_tests(), mut cursor, 20)?.len() } catch {
+            std.sys.IoError { .. } => 997
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => 999
+        }
+        assert failed == 997 && cursor.done == 1
+    }
+}
+
+test "a device that drops every ReadPropertyMultiple is read one index at a time, after one probe" {
+    let device = long_device(40)
+    device.multiple_limit = .Some(0)
+    let run = run_list_steps(device, 1000)
+    assert run.is_finished && run.instances == counted_to(40) && run.problem_indexes.is_empty()
+    // the whole list, the length, the lost request and its probe, 32 single reads, then one for each of the other 8
+    assert run.frames.len() == 1 + 1 + 1 + 1 + 32 + 8
+    assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 1
+}
+
+test "a device that drops only the big ReadPropertyMultiple is read one index at a time as well" {
+    let device = long_device(40)
+    device.multiple_limit = .Some(16)
+    let run = run_list_steps(device, 1000)
+    assert run.is_finished && run.instances == counted_to(40)
+    assert count_service(run.frames, SERVICE_READ_MULTIPLE) == 1
+    assert run.frames.len() == 1 + 1 + 1 + 1 + 32 + 8
+}
+
+test "a dead device costs the lost request and one probe, whatever the attempts are" {
+    let device = long_device(100)
+    // the whole list and the length are answered, then nothing
+    device.silent_from = 2
+    device.silent_until = 1000
+    let log = sent_nothing()
+    let ending = provide { Wire.LongList(device), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.attempts = 3
+        let cursor = ListCursor.new()
+        let endings = [list_step(mut client, mut cursor), list_step(mut client, mut cursor), list_step(mut client, mut cursor)]
+        endings
+    }
+    assert ending == ["ok", "ok", "no answer"]
+    // the whole list, the length, three attempts of the ReadPropertyMultiple and one probe
+    assert frames_sent(move log).len() == 1 + 1 + 3 + 1
+}
+
+test "one lost answer does not make a device that answered ReadPropertyMultiple before a device without it" {
+    let device = long_device(100)
+    // the whole list 0, the length 1, the first group 2 are answered, the second group 3 is lost
+    device.silent_from = 3
+    device.silent_until = 4
+    let log = sent_nothing()
+    let seen: (Vec<str>, u64, u64, bool) = provide { Wire.LongList(device), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let cursor = ListCursor.new()
+        let endings: Vec<str> = []
+        for _ in 0..4 { endings.push(list_step(mut client, mut cursor)) }
+        let known = cursor.objects.len()
+        let sent = sent_count(log)
+        while !cursor.is_finished() { endings.push(list_step(mut client, mut cursor)) }
+        (endings, known, sent, cursor.objects.len() == 100)
+    }
+    assert seen.0.len() == 7 && seen.0[3] == "no answer" && seen.1 == 32 && seen.3
+    // no probe: the lost request is the last frame, and the rest is asked for with ReadPropertyMultiple
+    assert seen.2 == 4
+    assert count_service(frames_sent(move log), SERVICE_READ_MULTIPLE) == 5
+}

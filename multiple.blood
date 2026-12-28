@@ -241,7 +241,8 @@ priv fn pieces_of(spec: ReadSpec, budget: u64) -> Vec<ReadSpec> {
     pieces
 }
 
-/// The results of the parts that `split_requests` made, as one result for each of `specs`.
+/// The results of the parts that `split_requests` made, as one result for each of `specs`. When the
+/// parts are not all there (the device stopped answering), the objects that are whole come, and none after the first that is not.
 priv fn merge_pieces(specs: [ReadSpec], pieces: Vec<ObjectResult>) -> Vec<ObjectResult> {
     let merged: Vec<ObjectResult> = []
     let next: u64 = 0
@@ -257,6 +258,7 @@ priv fn merge_pieces(specs: [ReadSpec], pieces: Vec<ObjectResult>) -> Vec<Object
             joined.results.append_cloned(pieces[next].results.clone())
             next += 1
         }
+        if !taken || have < wanted { break }
         merged.push(joined)
     }
     merged

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+Towards 0.3.0: reading that shows its progress and can be stopped.
+
+- New: `ListCursor` and `Client.read_next_objects` read the object list step by step: the whole list in one
+  request first, else the length and then 32 indexes at a time with ReadPropertyMultiple (one index at a time
+  for a device without it). The cursor holds the objects known so far (`objects`), the length once told (`total`)
+  and the refused indexes with their index (`problems`); a failed step changes nothing, and a further call goes on.
+- New: `Client.read_entry_batch` and `EntryBatch { entries, interrupted }`: a batch in which the device stops answering
+  gives the entries read before, says so in `interrupted`, and the cursor stands behind them. A device without
+  ReadPropertyMultiple is read one object at a time after the first batch.
+- `Client.list_objects` is built on the steps, and reads an object list by index with ReadPropertyMultiple, so a
+  long list needs few requests (500 objects: 18 instead of 502). `Client.read_next_entries` and `Client.read_entries`
+  are built on `read_entry_batch` and behave as before.
+- `Client.read_next_entries` goes back to where it began on every failure, a broken socket as well as a silent
+  device, so no row is lost when a program goes on.
+- Changed: `Client.read_many` (and so the reading of the object list and of the entries) asks one of the properties
+  with ReadProperty when a ReadPropertyMultiple gets no answer from a device that has not answered one before; when
+  that is answered, the device is read one by one and not asked for the service again, as after a reject. Before,
+  a device that dropped ReadPropertyMultiple, or only the large ones, failed with `NoAnswer`. A silent device
+  costs one more request; one lost answer of a device that answered before is no reason to give it up.
+- Example: `read` shows the progress of the object list on stderr.
+
 ## 0.2.0 - not published
 
 Reading many values.

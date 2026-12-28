@@ -49,7 +49,9 @@ README names what it can and cannot do, and a review found nothing open.
 | 6 Writing | WriteProperty with priority and release, simulators only | 0.5.0 |
 | Open | MS/TP (serial port, exact timing); BACnet/SC (Blood's TLS has no client certificates) | - |
 
-After milestone 3 we stop and decide whether Blood is good enough to go on.
+After milestone 3 we stop and decide whether Blood is good enough to go on. Decision of 28 December 2026: the
+maintainer said to go on. Version 0.3.0 begins with reading that shows its progress and can be stopped (object list
+and batches step by step).
 
 ## Tests
 
