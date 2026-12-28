@@ -1,0 +1,103 @@
+/// Finding the device that has an object, by its identifier or by its name (ASHRAE 135, clause 16.9
+/// Who-Has and 16.8 I-Have). Like a search for devices it can be limited to a range of instances and to one
+/// remote network (see `Query`).
+namespace bacnet
+
+const WHO_HAS: u8 = 7
+const OBJECT_IDENTIFIER_TAG: u8 = 2
+const OBJECT_NAME_TAG: u8 = 3
+/// The tag octet of a name whose length does not fit the tag itself (clause 20.2.1.3.1: 5 in the length bits).
+const EXTENDED_LENGTH: u8 = 5
+/// The octet in front of a character string that says it is UTF-8 (clause 20.2.9).
+const UTF8: u8 = 0
+
+/// The longest name a Who-Has takes, in octets of UTF-8; a longer one fails with `Error.TooLarge`. No
+/// object name of a device comes near it, and the request stays in one frame.
+pub const MAX_SEARCH_NAME_OCTETS: u64 = 255
+
+/// The most devices a search for an object lists; more is not kept, so that a flood of answers cannot
+/// grow the list without end.
+const MAX_LISTED_HOLDERS: u64 = 4096
+
+/// What a Who-Has asks for.
+pub enum Sought {
+    /// The object with this identifier.
+    Object(ObjectId)
+    /// The object with this name, which devices compare to the name of their objects exactly.
+    Named(str)
+}
+
+/// A device that says it has the object, and what it calls it.
+pub struct Holder {
+    /// The device as its I-Have gives it; the largest APDU it accepts is not known (`max_apdu` is `.None`).
+    pub device: Device
+    pub object: ObjectId
+    pub name: str
+}
+
+/// Who-Has for `wanted`, as `delivery` says, limited as `query` says. It fails with `Error.OutOfRange`
+/// for a name that is empty and with `Error.TooLarge` for one of more than `MAX_SEARCH_NAME_OCTETS`.
+pub fn who_has_for(delivery: Delivery, query: Query, wanted: Sought) -> std.bytes.Bytes fails { Error } {
+    let npdu = search_npdu(query, WHO_HAS)
+    match wanted {
+        .Object(object) => {
+            npdu.push_byte(OBJECT_IDENTIFIER_TAG << 4 | 8 | 4)
+            npdu.push_u32_be(object.bits())
+        }
+        .Named(name) => push_name(mut npdu, name)?
+    }
+    framed(function_of(delivery), npdu.view_of())
+}
+
+/// The name as a context tag: its length (the octet for the character set counts), the character set, the text.
+priv fn push_name(mut npdu: std.bytes.Bytes, name: str) fails { Error } {
+    let octets = std.text.len(name)
+    if octets == 0 { fail Error.OutOfRange }
+    if octets > MAX_SEARCH_NAME_OCTETS { fail Error.TooLarge }
+    let length = octets + 1
+    if length < EXTENDED_LENGTH.to_u64() {
+        npdu.push_byte(OBJECT_NAME_TAG << 4 | 8 | length.to_u8())
+    } else if length < 254 {
+        npdu.push_byte(OBJECT_NAME_TAG << 4 | 8 | EXTENDED_LENGTH)
+        npdu.push_byte(length.to_u8())
+    } else {
+        npdu.push_byte(OBJECT_NAME_TAG << 4 | 8 | EXTENDED_LENGTH)
+        npdu.push_byte(254)
+        npdu.push_u16_be(length.to_u16())
+    }
+    npdu.push_byte(UTF8)
+    npdu.push_str(name)
+}
+
+/// Sends the Who-Has to `target` and collects the devices that answer with an I-Have within `wait_ns`,
+/// ordered by instance, each device with each object once. An answer for something else than was asked
+/// for, from a device outside the range or not on the network of the `query`, is not listed. At most
+/// 4,096 are kept. It fails with `Error.OutOfRange` or `Error.TooLarge` for a name that cannot be
+/// sent (see `who_has_for`), and then sends nothing.
+pub fn find_object(target: std.sys.SocketAddr, delivery: Delivery, query: Query, wanted: Sought, wait_ns: u64) -> Vec<Holder> needs { Wire } fails { std.sys.IoError, Error } {
+    let request = who_has_for(delivery, query, wanted.clone())?
+    Wire.send(target, request.view_of())?
+    let holders: Vec<Holder> = []
+    for heard in collect_heard(wait_ns)? {
+        let .IHave { device, object, name } = heard.incoming.answer.clone() else { continue }
+        if !query.accepts(device.instance()) || !query.accepts_station(heard.incoming.station) || !wanted.is_answered_by(object, name) { continue }
+        if holders.len() >= MAX_LISTED_HOLDERS || is_held(holders, device, heard.address, object) { continue }
+        holders.push(Holder { device: Device { id: device, address: heard.address, station: heard.incoming.station.clone(), max_apdu: .None }, object, name })
+    }
+    holders.sort_by { a, b => a.device.id.instance().cmp(b.device.id.instance()) }
+    holders
+}
+
+priv fn Sought.is_answered_by(wanted: Sought, object: ObjectId, name: str) -> bool {
+    match wanted {
+        .Object(asked) => asked == object
+        .Named(asked) => asked == name
+    }
+}
+
+priv fn is_held(holders: Vec<Holder>, device: ObjectId, address: std.sys.SocketAddr, object: ObjectId) -> bool {
+    for known in holders {
+        if known.device.id == device && known.device.address == address && known.object == object { return true }
+    }
+    false
+}

@@ -1,0 +1,154 @@
+/// Which routers are on the network and which networks each reaches (ASHRAE 135, clause 6.4):
+/// Who-Is-Router-To-Network, I-Am-Router-To-Network and Reject-Message-To-Network. Only asking and
+/// reading: nothing here changes a router (no Initialize-Routing-Table, no Establish- or
+/// Disconnect-Connection-To-Network).
+namespace bacnet
+
+const WHO_IS_ROUTER_TO_NETWORK: u8 = 0x00
+const I_AM_ROUTER_TO_NETWORK: u8 = 0x01
+const REJECT_MESSAGE_TO_NETWORK: u8 = 0x03
+/// Bit 7 of the control octet of a network header: the message belongs to the network layer.
+const NETWORK_LAYER_MESSAGE: u8 = 0x80
+/// The octets of a network number.
+const NETWORK_NUMBER_OCTETS: u64 = 2
+
+/// The most routers (and the most rejections) a search lists; what more answers is not kept, so that a
+/// flood of answers cannot grow the list without end.
+const MAX_LISTED_ROUTERS: u64 = 1024
+
+/// A router: where it is, and the networks it says it reaches.
+pub struct Router {
+    pub address: std.sys.SocketAddr
+    /// In ascending order, each once; the networks of all the answers of the router together. A
+    /// router that names more than 65,534 (there are no more) is cut off there.
+    pub networks: Vec<u16>
+}
+
+/// A router that could not pass a message on (Reject-Message-To-Network).
+pub struct Rejection {
+    pub address: std.sys.SocketAddr
+    /// The network the message was for.
+    pub network: u16
+    /// The reason of clause 6.4.4: 0 other, 1 the network is not reachable, 2 the router is busy, 3 a message
+    /// type it does not know, 4 the message is too long, 5 a security error, 6 an addressing error.
+    pub reason: u64
+}
+
+/// The rejection as a sentence for a person, for example "10.0.0.2 rejected a message to network 42: the
+/// router is not directly connected to the network and knows no router that is".
+pub fn Rejection.show(rejection: Rejection) -> str {
+    "${rejection.address.ip().text()} rejected a message to network ${rejection.network}: ${reject_reason_text(rejection.reason)}"
+}
+
+priv fn reject_reason_text(reason: u64) -> str {
+    match reason {
+        0 => "other error"
+        1 => "the router is not directly connected to the network and knows no router that is"
+        2 => "the router is busy"
+        3 => "the router does not know the message type"
+        4 => "the message is too long for the router"
+        5 => "a security error"
+        6 => "an addressing error"
+        other => "reason $other"
+    }
+}
+
+/// What a search for routers heard.
+pub struct Routers {
+    /// The routers that answered, in the order of their first answer.
+    pub routers: Vec<Router>
+    /// The routers that said they could not pass a message on, in the order of arrival.
+    pub rejections: Vec<Rejection>
+}
+
+/// Who-Is-Router-To-Network (clause 6.4.1) as a local broadcast, or as a frame to one address with
+/// `.Direct`: for every network, or for `network` (1 to 65,534). Routers pass it on to their other
+/// networks themselves. It fails with `Error.OutOfRange` for a network that cannot be asked for (0
+/// and 65,535).
+pub fn who_is_router(delivery: Delivery, network: Option<u16>) -> std.bytes.Bytes fails { Error } {
+    let message = std.bytes.Bytes.new()
+    message.push_byte(1)
+    message.push_byte(NETWORK_LAYER_MESSAGE)
+    message.push_byte(WHO_IS_ROUTER_TO_NETWORK)
+    if network is .Some(number) {
+        if number < LOWEST_NETWORK || number > HIGHEST_NETWORK { fail Error.OutOfRange }
+        message.push_u16_be(number)
+    }
+    framed(function_of(delivery), message.view_of())
+}
+
+/// Asks for routers as `who_is_router` says, sent to `target`, and collects what answers within `wait_ns`:
+/// each router once with all the networks it named, and each rejection. A search for one network lists
+/// only the routers that name it. At most 1,024 routers and as many rejections are kept; a frame
+/// that cannot be read is skipped. It fails with `Error.OutOfRange` (and sends nothing) for a network
+/// that cannot be asked for.
+pub fn search_routers(target: std.sys.SocketAddr, delivery: Delivery, network: Option<u16>, wait_ns: u64) -> Routers needs { Wire } fails { std.sys.IoError, Error } {
+    let request = who_is_router(delivery, network)?
+    Wire.send(target, request.view_of())?
+    let routers: Vec<Router> = []
+    let rejections: Vec<Rejection> = []
+    for heard in collect_heard(wait_ns)? {
+        match heard.incoming.answer {
+            .RouterTo { networks } => note_router(mut routers, heard.address, networks.view_of())
+            .RouterRejected { reason, network: rejected } => if network.is_none() || network == .Some(rejected) { note_rejection(mut rejections, move Rejection { address: heard.address, network: rejected, reason }) }
+            _ => {}
+        }
+    }
+    for router in mut routers {
+        router.networks.sort()
+        router.networks.dedup()
+    }
+    if network is .Some(number) { routers.retain { router => router.networks.contains(number) } }
+    Routers { routers, rejections }
+}
+
+/// Adds what a router named to the router, which is listed on its first answer.
+priv fn note_router(mut routers: Vec<Router>, address: std.sys.SocketAddr, networks: [u16]) {
+    for router in mut routers {
+        if router.address == address {
+            add_networks(mut router, networks)
+            return
+        }
+    }
+    if routers.len() >= MAX_LISTED_ROUTERS { return }
+    let router = Router { address, networks: [] }
+    add_networks(mut router, networks)
+    routers.push(router)
+}
+
+/// The networks are sorted and made unique at the end, so the list is limited here by what a router can
+/// have at most, not by what it says.
+priv fn add_networks(mut router: Router, networks: [u16]) {
+    for number in networks {
+        if router.networks.len() >= HIGHEST_NETWORK.to_u64() { return }
+        router.networks.push(number)
+    }
+}
+
+priv fn note_rejection(mut rejections: Vec<Rejection>, move rejection: Rejection) {
+    if rejections.len() >= MAX_LISTED_ROUTERS { return }
+    for known in rejections {
+        if known.address == rejection.address && known.network == rejection.network && known.reason == rejection.reason { return }
+    }
+    rejections.push(rejection)
+}
+
+/// What a network layer message says, as far as this library reads it: the networks of an
+/// I-Am-Router-To-Network and the reason of a Reject-Message-To-Network. `at` stands behind the network
+/// header.
+priv fn take_network_message(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
+    let kind = take_number(frame, mut at, 1)?
+    if kind == I_AM_ROUTER_TO_NETWORK.to_u64() {
+        if (frame.len() - at) % NETWORK_NUMBER_OCTETS != 0 { fail BadMessage { why: "a list of networks that ends inside a number" } }
+        let networks: Vec<u16> = []
+        while at < frame.len() { networks.push(take_number(frame, mut at, NETWORK_NUMBER_OCTETS)?.to_u16()) }
+        return .RouterTo { networks }
+    }
+    if kind == REJECT_MESSAGE_TO_NETWORK.to_u64() {
+        let reason = take_number(frame, mut at, 1)?
+        let network = take_number(frame, mut at, NETWORK_NUMBER_OCTETS)?.to_u16()
+        if at != frame.len() { fail BadMessage { why: "a rejection with octets after the network" } }
+        return .RouterRejected { reason, network }
+    }
+    .Other
+}

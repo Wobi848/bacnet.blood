@@ -83,6 +83,13 @@ pub enum Answer {
     BroadcastTable { entries: Vec<BroadcastEntry> }
     /// The Foreign Device Table a BBMD gave (Read-Foreign-Device-Table-Ack).
     ForeignTable { entries: Vec<ForeignEntry> }
+    /// An I-Am-Router-To-Network (clause 6.4.2): a router names the networks it reaches.
+    RouterTo { networks: Vec<u16> }
+    /// A Reject-Message-To-Network (clause 6.4.4): a router could not pass a message on to `network`;
+    /// `reason` is the number of the standard's list (see `Rejection.show`).
+    RouterRejected { reason: u64, network: u16 }
+    /// An I-Have (clause 16.8): `device` has the object `object`, which it calls `name`.
+    IHave { device: ObjectId, object: ObjectId, name: str }
     /// Anything this library did not ask for or does not understand.
     Other
 }
@@ -216,8 +223,8 @@ pub fn parse(frame: [u8]) -> Incoming fails { BadMessage } {
     let station: Option<Station> = if control & 0x08 != 0 { .Some(take_station(frame, mut at)?) } else { .None }
     // the hop count follows the destination
     if has_destination { let _ = take(frame, mut at, 1)? }
-    // 0x80: a message between routers
-    let answer: Answer = if control & 0x80 != 0 { .Other } else { take_answer(frame, mut at)? }
+    // 0x80: a message of the network layer, not an APDU
+    let answer: Answer = if control & 0x80 != 0 { take_network_message(frame, mut at)? } else { take_answer(frame, mut at)? }
     Incoming { forwarded_from, station, answer }
 }
 
@@ -239,6 +246,7 @@ priv fn take_answer(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
     let second = take_number(frame, mut at, 1)?
     if first >> 4 == 1 {
         if second == 0 { return take_i_am(frame, mut at)? }
+        if second == 1 { return take_i_have(frame, mut at)? }
         return .Other
     }
     // the second octet of every confirmed answer is the invoke ID; with it known, a body that
@@ -309,6 +317,14 @@ priv fn take_i_am(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
     let max_apdu = take_unsigned(frame, mut at)?
     let _ = take_enumerated(frame, mut at)?
     .IAm { device, max_apdu, vendor: take_unsigned(frame, mut at)? }
+}
+
+priv fn take_i_have(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
+    let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without its device" } }
+    if device.kind() != DEVICE_TYPE { fail BadMessage { why: "an I-Have for an object that is not a device" } }
+    let .Object(object) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without its object" } }
+    let .Text(name) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Have without the object's name" } }
+    .IHave { device, object, name }
 }
 
 /// The object, property, array index and the values between the opening and the closing tag 3 of a
