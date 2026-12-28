@@ -1,0 +1,39 @@
+# Security
+
+blood-bacnet is a BACnet/IP client library. It reads from devices and has no function that writes to one.
+It is pre-alpha, and it has been tried only against simulators and bacnet-stack, not on real equipment.
+
+## Reporting a problem
+
+Please do not open a public issue for a security problem. Use GitHub's private vulnerability reporting:
+*Security → Report a vulnerability* on the repository page. Say what you found and how to reproduce it; a
+byte sequence that shows it is the best case. Remove real addresses and site details.
+
+You will get an answer as soon as the maintainer can, which may take some days: this is a project of one
+person. The fix is made before the problem is made public.
+
+## What counts
+
+- A frame from the network that makes the program **crash**, **hang**, or use **unbounded memory**.
+  The library checks every length it reads from the network; a frame that gets past those checks is a
+  security problem, not only a bug.
+- Anything that would **write to a device**, or change a BBMD's tables or a device's state. The library is
+  meant never to do that.
+
+Wrong output, for example a value shown wrongly, a property not understood, or a device that gets no answer,
+is a bug: use a [bug report](https://github.com/Wobi848/blood-bacnet/issues/new?template=bug_report.md) or a
+[device report](https://github.com/Wobi848/blood-bacnet/issues/new?template=device_report.yml).
+
+## Good to know
+
+- **BACnet/IP has no authentication.** Anyone on the network can send any frame, also a forged answer.
+  The library cannot tell a real device from a program that pretends to be one. Keep the building network
+  apart from other networks.
+- **Never try it on a plant you are not responsible for**, not even a search. A search is a broadcast that
+  every device on the network has to read.
+- Blood itself is pre-alpha; a problem in the compiler or the standard library is a matter for the
+  [Blood project](https://github.com/anomalyco/blood).
+
+## Supported versions
+
+Only the newest version is supported. A fix is made in the newest version and in no older one.

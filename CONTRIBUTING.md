@@ -1,0 +1,79 @@
+# Contributing to blood-bacnet
+
+Thank you for helping. blood-bacnet is a BACnet/IP client library written in
+[Blood](https://github.com/anomalyco/blood) 0.0.25. Both Blood and this library are pre-alpha, and the
+library has been tried only against simulators and bacnet-stack, not on real equipment. Building automation
+equipment runs buildings, so one thing comes before everything else: the library only reads, and nothing in
+it may change a device.
+
+You do not need to know both BACnet and Blood. People who know BACnet and not Blood are welcome, and so are
+Blood programmers who have never met BACnet. [docs/first-issues.md](docs/first-issues.md) has ideas for a start.
+
+## Help without writing code
+
+- **Try it on a test setup** and tell us what a device answers: the
+  [device report](https://github.com/Wobi848/blood-bacnet/issues/new?template=device_report.yml) template
+  asks for what you need to say. Bad news is as useful as good news: a device that answers in a way the
+  library does not understand is exactly what we need to know.
+- Report a bug, a missing property or object type, or a text that is hard to understand.
+- Read the README as someone who has not seen the project, and say where it lost you.
+
+**Never try it on a plant you are not responsible for**, not even a search. A Who-Is is a broadcast that
+every device on the network has to read. Use simulators, a test bench, or a network of your own.
+
+Remove real IP addresses, device and object names, captures and other site details from everything you
+post. Use `192.168.10.x` and names like `AHU-01`.
+
+## Build and test
+
+You need only Blood 0.0.25 (other versions are not tried):
+
+```sh
+blood check && blood lint && blood test
+```
+
+The unit tests run in a few seconds and use no network: they work on byte sequences and on an in-memory
+network. The tests against simulators and bacnet-stack run `tests/simulators.sh` in network namespaces;
+what they need and how to run them is in [docs/testing.md](docs/testing.md). CI runs the three commands above
+for every pull request.
+
+## Rules for a change
+
+- **Read only.** No WriteProperty and no other service that changes a device or a BBMD table. A pull request
+  that adds one will be declined.
+- **No `ffi`.** The package needs only the capabilities `Net` and `Clock`, and no `SO_REUSEADDR`.
+- **Every new BACnet service gets a file and a test file of its own**, like `multiple.blood` and
+  `multiple_tests.blood`.
+- **Write the test first and see it fail.** A fix comes with a test that fails without it. Tests check
+  behaviour, not implementation details. Input from the network is checked in the parser, so a broken frame
+  must never crash the program; cut-off and hostile input belongs in the tests.
+- **A file has at most 400 lines.** A longer file should be split by what it is responsible for. A few test
+  files are longer today; do not make them longer.
+- **Public names are deliberate.** `pub` only for what a user needs, a doc comment on every public item,
+  names as in `blood guide naming`. Errors are values (`bacnet.Error`), not ready-made texts. Do not rename
+  or remove a public name: add the new one, keep the old, mark it deprecated.
+- **Written from the standard.** The reference is ASHRAE 135. **Never copy from GPL stacks** such as
+  bacnet-stack, and do not translate their code: run them as programs to compare answers, and write the code
+  from the standard. If you have read the source of such a stack, say so in the pull request.
+- **No captures and no addresses of real sites** in code, tests, issues or commits. Byte sequences for tests
+  come from the standard or from a simulator.
+- **README and changelog.** The README says what the library can and cannot do; keep it true. Put user-facing
+  changes in `CHANGELOG.md` under *Unreleased*. A test checks that the code examples in the README are the
+  ones the tests run, word for word.
+- Everything is in English: code, comments, docs, commits, issues. Commit messages say what changes.
+
+## Something bigger
+
+Open an issue first and describe what you want to change and why, before you write much. A new service, a
+change of a public name, or anything that touches the layers (values, messages, client) needs an agreement
+on the way. This saves you work that cannot be merged. A small fix needs no issue.
+
+## Pull requests
+
+One topic per pull request, with small commits. Fill in the template. The maintainer merges once CI is green
+and the review is done. Releases and tags are made by the maintainer only.
+
+## Licence
+
+blood-bacnet is under the MIT licence (`LICENSE`). By sending a contribution you agree that it is
+published under it, and you say that you wrote it or may pass it on under that licence.
