@@ -1,7 +1,7 @@
 /// A network in memory for the tests: what the client sends goes to `play` (the simulated
 /// devices), and what that returns is what the client receives next. Time is virtual: it moves
 /// only when the client waits for a datagram that does not come.
-namespace bacnet_blood
+namespace bacnet
 
 priv struct MemoryState {
     sent: u64

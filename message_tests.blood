@@ -1,4 +1,4 @@
-namespace bacnet_blood
+namespace bacnet
 
 // The byte sequences below are written out from ASHRAE 135 (BACnet/IP annex J, network layer
 // clause 6, application layer clause 20), not taken from this program's output.

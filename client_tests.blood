@@ -1,4 +1,4 @@
-namespace bacnet_blood
+namespace bacnet
 
 const WAIT_NS: u64 = 3_000_000_000
 

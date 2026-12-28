@@ -1,4 +1,4 @@
-namespace bacnet_blood
+namespace bacnet
 
 test "simple types" {
     assert shown(b"\x00") == "null"

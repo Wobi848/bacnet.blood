@@ -1,8 +1,8 @@
 /// Searches for devices and reads from them, over any `Wire`. It can only search and read: there is
 /// no message that writes.
-namespace bacnet_blood
+namespace bacnet
 
-const ATTEMPTS: u64 = 3
+pub const ATTEMPTS: u64 = 3
 pub const ANSWER_WAIT_NS: u64 = 1_000_000_000
 
 /// A device as it can be reached: its address, and its station when it sits behind a router.

@@ -1,5 +1,5 @@
 /// A small BACnet/IP reader for the terminal: finds devices and lists a device's objects.
-namespace bacnet_blood
+namespace bacnet_reader
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000
 /// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
@@ -8,7 +8,7 @@ const MAX_WAIT_SECONDS: u64 = 3600
 /// Finds BACnet/IP devices and reads their objects. It never writes.
 @derive(cli.Command)
 pub enum Command {
-    /// List the devices that answer a search
+    /// List the devices that answer a bacnet.search
     Scan {
         @cli.Command(help: "Address to search: a broadcast address or one device", default: "255.255.255.255")
         target: str
@@ -32,7 +32,7 @@ pub enum Command {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         match cli.parse<Command>(std.os.args())? {
             .Scan { target, unicast, bind, port, wait } => {
@@ -43,26 +43,36 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         }
         0
     } catch {
-        std.sys.IoError { path, kind } => complain("network error ($kind) at $path")
+        std.sys.IoError { path, kind } => complain(network_problem(kind, path))
         std.Malformed { .. } => complain("that is not an IPv4 address")
-        ReadError.NoAnswer => complain("the device does not answer: no reply after $ATTEMPTS tries; check the address and the port, and that the device can be reached from here")
-        ReadError.NoProperty => complain("the device has no object list")
-        ReadError.Declined(reason) => complain("the device refused: $reason")
+        bacnet.ReadError.NoAnswer => complain("the device does not answer: no reply after ${bacnet.ATTEMPTS} tries; check the address and the port, and that the device can be reached from here")
+        bacnet.ReadError.NoProperty => complain("the device has no object list")
+        bacnet.ReadError.Declined(reason) => complain("the device refused: $reason")
         usage => cli.report(usage)
     }
 }
 
+/// `path` is the address a socket could not be bound to, when the port is taken.
+priv fn network_problem(kind: std.sys.IoKind, path: str) -> str {
+    if kind is .Other { code } && code == std.os.EADDRINUSE {
+        return "another program is using the address $path; only one program at a time can use the BACnet port of an address"
+    }
+    "network error ($kind) at $path"
+}
+
 priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bacnet_blood: $problem")
+    std.sys.Stdio.eprintln("bacnet_reader: $problem")
     1
 }
 
-priv fn scan(target: str, broadcast: bool, bind: str, port: u16, wait: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
-    let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(target)?, port)
+priv fn scan(target: str, broadcast: bool, bind: str, port: u16, wait: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let target_ip = std.sys.Ipv4Addr.parse(target)?
+    let address = std.sys.SocketAddr.v4(target_ip, port)
     let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { Wire.Udp(own, port) } {
-        let devices = search(address, broadcast, wait * NANOS_PER_SECOND)?
-        for listed in name_devices(devices)? {
+    let broadcasts: bacnet.Broadcasts = if broadcast { .Subnet(target_ip) } else { .Limited }
+    provide { bacnet.Wire.Udp(own, port, broadcasts) } {
+        let devices = bacnet.search(address, broadcast, wait * NANOS_PER_SECOND)?
+        for listed in bacnet.name_devices(devices)? {
             report_problems(listed.problems)
             let network = if listed.device.station is .Some(station) { "${station.network}" } else { "" }
             write_row(["${listed.device.id.instance}", listed.name.clone(), listed.device.address.ip().text(), network])?
@@ -71,15 +81,15 @@ priv fn scan(target: str, broadcast: bool, bind: str, port: u16, wait: u64) need
     }
 }
 
-priv fn list_objects(address: str, bind: str, port: u16) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError, std.Malformed, ReadError } {
+priv fn list_objects(address: str, bind: str, port: u16) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.ReadError } {
     let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
     let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { Wire.Udp(own, port) } {
-        let session = Session.open_at(target)
-        identify(mut session)?
-        let count = count_objects(mut session)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let session = bacnet.Session.open_at(target)
+        bacnet.identify(mut session)?
+        let count = bacnet.count_objects(mut session)?
         for index in 1..=count {
-            let entry = read_entry(mut session, index.to_u32())?
+            let entry = bacnet.read_entry(mut session, index.to_u32())?
             report_problems(entry.problems)
             if entry.object is .Some(object) {
                 write_row([object.show(), entry.name, entry.value])?
@@ -90,11 +100,11 @@ priv fn list_objects(address: str, bind: str, port: u16) needs { std.sys.Stdio, 
 }
 
 priv fn report_problems(problems: Vec<str>) needs { std.sys.Stdio } {
-    for problem in problems { std.sys.Stdio.eprintln("bacnet_blood: $problem") }
+    for problem in problems { std.sys.Stdio.eprintln("bacnet_reader: $problem") }
 }
 
 /// One tab-separated line; a control character inside a field (from a device) is made harmless.
 priv fn write_row(fields: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let clean = [printable_text(field) for field in fields]
+    let clean = [bacnet.printable_text(field) for field in fields]
     std.sys.Stdio.write_out("${std.text.join(clean, "\t")}\n")?
 }

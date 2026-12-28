@@ -1,4 +1,4 @@
-namespace bacnet_blood
+namespace bacnet
 
 test "a context tag with a short length" {
     let at: u64 = 0

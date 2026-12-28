@@ -1,5 +1,5 @@
 /// BACnet's tagged encoding (ASHRAE 135, clause 20.2): every value on the wire starts with a tag.
-namespace bacnet_blood
+namespace bacnet
 
 /// A message that does not follow the encoding; `why` says what was wrong.
 pub struct BadMessage { why: str }

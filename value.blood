@@ -1,5 +1,5 @@
 /// BACnet's application values and how they read as text.
-namespace bacnet_blood
+namespace bacnet
 
 @derive(Copy, Eq)
 pub struct ObjectId {

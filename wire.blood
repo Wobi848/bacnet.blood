@@ -1,10 +1,13 @@
 /// The network as the client sees it: datagrams out, datagrams in, and a clock. A service, so the
 /// tests can put a device simulated in memory in place of the UDP socket.
-namespace bacnet_blood
+namespace bacnet
 
 const MAX_FRAME: u64 = 1500
+/// 255.255.255.255
+const LIMITED_BROADCAST: std.sys.Ipv4Addr = std.sys.Ipv4Addr { addr: 0xffff_ffff }
 const SENDER: u64 = 1
-const LISTENER: u64 = 2
+const LIMITED_LISTENER: u64 = 2
+const SUBNET_LISTENER: u64 = 3
 
 /// One datagram that arrived, and who sent it.
 pub struct Datagram {
@@ -20,29 +23,68 @@ pub service Wire {
     fn now() -> u64;
 }
 
-/// UDP on `bind`:`port`, with broadcast allowed. On Linux a socket bound to one address gets no
-/// broadcasts, and devices answer a search by broadcast; so with such an address a second socket
-/// on all addresses listens too (both share the port), while everything is sent from the first.
-pub layer Wire.Udp(bind: std.sys.Ipv4Addr, port: u16): Wire needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+/// Which broadcasts a `Wire.Udp` hears.
+///
+/// A socket bound to one address gets no broadcasts on Linux, and a device may answer a search by
+/// broadcast. For a search the layer therefore opens sockets bound to the broadcast addresses
+/// themselves; each hears nothing but broadcasts to that address, so no other network's traffic
+/// reaches the search, and the port is not shared with other programs.
+@derive(Copy)
+pub enum Broadcasts {
+    /// Only what is sent to the layer's own address. Enough for reading from known devices.
+    Unheard
+    /// Also broadcasts to 255.255.255.255.
+    Limited
+    /// Also broadcasts to 255.255.255.255 and to this subnet broadcast address. The caller names
+    /// it; it is never guessed from the layer's own address.
+    Subnet(std.sys.Ipv4Addr)
+}
+
+/// UDP on `bind`:`port`, with sending to broadcast addresses allowed, hearing the `broadcasts`.
+///
+/// The port is not shared: a second program (or layer) on the same address and port fails to open
+/// with an `std.sys.IoError` whose kind is `.Other { code: std.os.EADDRINUSE }`. With `bind` set to
+/// 0.0.0.0 the socket hears every address and broadcast already, so `broadcasts` has no effect.
+/// A broadcast address that is not one of this host's networks fails with an `std.sys.IoError`.
+pub layer Wire.Udp(bind: std.sys.Ipv4Addr, port: u16, broadcasts: Broadcasts): Wire needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let sender: std.os.Fd = open_socket(bind, port)?
     defer std.sys.Net.close_quiet(move sender)
-    let listener: Option<std.os.Fd> = open_listener(bind, port)?
-    defer close_listener(move listener)
+    let limited_at: Option<std.sys.Ipv4Addr> = limited_address(broadcasts)
+    let subnet_at: Option<std.sys.Ipv4Addr> = subnet_address(broadcasts)
+    let limited: Option<std.os.Fd> = open_listener(bind, port, limited_at)?
+    defer close_listener(move limited)
+    let subnet: Option<std.os.Fd> = open_listener(bind, port, subnet_at)?
+    defer close_listener(move subnet)
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
         let _ = std.sys.Net.send_to(sender, to, frame)?
     }
     fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
-        wait_for_datagram(sender, listener, timeout_ns)?
+        wait_for_datagram(sender, limited, subnet, timeout_ns)?
     }
     fn now() -> u64 {
         std.sys.Clock.now()
     }
 }
 
-/// The socket that hears broadcasts, unless the one to send from already hears every address.
-priv fn open_listener(bind: std.sys.Ipv4Addr, port: u16) -> Option<std.os.Fd> needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
+priv fn limited_address(broadcasts: Broadcasts) -> Option<std.sys.Ipv4Addr> {
+    match broadcasts {
+        .Unheard => .None
+        .Limited => .Some(LIMITED_BROADCAST)
+        .Subnet(_) => .Some(LIMITED_BROADCAST)
+    }
+}
+
+priv fn subnet_address(broadcasts: Broadcasts) -> Option<std.sys.Ipv4Addr> {
+    if broadcasts is .Subnet(address) && address != LIMITED_BROADCAST { return .Some(address) }
+    .None
+}
+
+/// The socket that hears broadcasts to `address`, unless there is none to hear or the one to send
+/// from is bound to 0.0.0.0, which hears them (and would clash with this one's port).
+priv fn open_listener(bind: std.sys.Ipv4Addr, port: u16, address: Option<std.sys.Ipv4Addr>) -> Option<std.os.Fd> needs { std.sys.Net } fails { std.sys.IoError } {
     if bind == std.sys.Ipv4Addr.UNSPECIFIED { return .None }
-    .Some(open_socket(std.sys.Ipv4Addr.UNSPECIFIED, port)?)
+    let .Some(heard) = address else { return .None }
+    .Some(open_socket(heard, port)?)
 }
 
 priv fn close_listener(move listener: Option<std.os.Fd>) needs { std.sys.Net } {
@@ -52,32 +94,32 @@ priv fn close_listener(move listener: Option<std.os.Fd>) needs { std.sys.Net } {
     }
 }
 
-/// A broadcast-capable UDP socket that shares its port with others (`SO_REUSEADDR`).
-priv fn open_socket(bind: std.sys.Ipv4Addr, port: u16) -> std.os.Fd needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
+/// A broadcast-capable UDP socket bound to `address`:`port`, not shared with anything else.
+priv fn open_socket(address: std.sys.Ipv4Addr, port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
     let socket = std.sys.Net.socket(.V4, .Datagram)?
     errdefer std.sys.Net.close_quiet(move socket)
-    try {
-        let _ = std.os.Libc.setsockopt(socket.borrow().raw_fd(), std.os.SOL_SOCKET, std.os.SO_REUSEADDR, std.os.SockOpt { value: 1 }, 4)?
-    } catch {
-        std.os.Errno { code } => fail std.sys.io_of(code, "SO_REUSEADDR")
-    }
     std.sys.Net.set_broadcast(socket, true)?
-    std.sys.Net.bind(socket, std.sys.SocketAddr.v4(bind, port))?
+    std.sys.Net.bind(socket, std.sys.SocketAddr.v4(address, port))?
     socket
 }
 
-priv fn wait_for_datagram(sender: std.os.Fd, listener: Option<std.os.Fd>, timeout_ns: u64) -> Option<Datagram> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn wait_for_datagram(sender: std.os.Fd, limited: Option<std.os.Fd>, subnet: Option<std.os.Fd>, timeout_ns: u64) -> Option<Datagram> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poller)?
     std.sys.Poll.register_fd(mut poller, sender.borrow(), std.sys.Token { raw: SENDER }, std.sys.Interest.of(.Readable))?
-    if listener is .Some(socket) {
-        std.sys.Poll.register_fd(mut poller, socket.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    if limited is .Some(socket) {
+        std.sys.Poll.register_fd(mut poller, socket.borrow(), std.sys.Token { raw: LIMITED_LISTENER }, std.sys.Interest.of(.Readable))?
+    }
+    if subnet is .Some(socket) {
+        std.sys.Poll.register_fd(mut poller, socket.borrow(), std.sys.Token { raw: SUBNET_LISTENER }, std.sys.Interest.of(.Readable))?
     }
     let events: Vec<std.sys.PollEvent> = []
     if std.sys.Poll.wait(mut poller, mut events, .Some(timeout_ns))? == 0 { return .None }
     let frame = std.bytes.Bytes.with_capacity(MAX_FRAME)
-    let from_listener = events[0].token.raw == LISTENER
-    let received = if from_listener && listener is .Some(socket) {
+    let ready = events[0].token.raw
+    let received = if ready == LIMITED_LISTENER && limited is .Some(socket) {
+        std.sys.Net.recv_from(socket, mut frame, MAX_FRAME)?
+    } else if ready == SUBNET_LISTENER && subnet is .Some(socket) {
         std.sys.Net.recv_from(socket, mut frame, MAX_FRAME)?
     } else {
         std.sys.Net.recv_from(sender, mut frame, MAX_FRAME)?

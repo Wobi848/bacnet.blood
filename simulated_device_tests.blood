@@ -1,6 +1,6 @@
 /// The devices of the in-memory network: a small plant at 10.0.0.5 and what can go wrong around
 /// it. Requests and answers are built here octet by octet, apart from the code under test.
-namespace bacnet_blood
+namespace bacnet
 
 /// What the devices do in a test.
 @derive(Copy, Eq)
