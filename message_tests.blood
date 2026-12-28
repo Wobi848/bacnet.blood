@@ -3,9 +3,8 @@ namespace bacnet_blood
 // The byte sequences below are written out from ASHRAE 135 (BACnet/IP annex J, network layer
 // clause 6, application layer clause 20), not taken from this program's output.
 
-test "Who-Is to every network, as a broadcast and to one device" {
-    assert who_is(true).view_of().eq(b"\x81\x0b\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
-    assert who_is(false).view_of().eq(b"\x81\x0a\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
+test "Who-Is to every network is an Original-Broadcast-NPDU, whatever it is sent to" {
+    assert who_is().view_of().eq(b"\x81\x0b\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
 }
 
 test "ReadProperty of a present value" {
@@ -43,13 +42,13 @@ test "a frame with a wrong length is refused" {
 
 test "a real present value" {
     let incoming = parse(b"\x81\x0a\x00\x17\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x44\x41\xac\x00\x00\x3f")?
-    let .Property { invoke, values } = incoming.answer else { return assert false }
+    let .Property { invoke, values, .. } = incoming.answer else { return assert false }
     assert invoke == 7 && values.len() == 1 && values[0].show() == "21.5"
 }
 
 test "an answer for one element of the object list" {
     let incoming = parse(b"\x81\x0a\x00\x19\x01\x00\x30\x03\x0c\x0c\x02\x00\x03\xe9\x19\x4c\x29\x01\x3e\xc4\x00\x00\x00\x05\x3f")?
-    let .Property { invoke, values } = incoming.answer else { return assert false }
+    let .Property { invoke, values, .. } = incoming.answer else { return assert false }
     assert invoke == 3 && values.len() == 1 && values[0].show() == "analog-input 5"
 }
 
@@ -84,10 +83,41 @@ test "what this program did not ask for is not an answer" {
     assert parse(b"\x81\x0a\x00\x09\x01\x00\x20\x07\x0c")?.answer is .Other
     // a network layer message (Who-Is-Router-To-Network)
     assert parse(b"\x81\x0a\x00\x07\x01\x80\x00")?.answer is .Other
-    // a Forwarded-NPDU from a BBMD
-    assert parse(b"\x81\x04\x00\x0a\x01\x02\x03\x04\xba\xc0")?.answer is .Other
+    // a BVLC management message (Read-Broadcast-Distribution-Table)
+    assert parse(b"\x81\x02\x00\x04")?.answer is .Other
     // an unconfirmed request that is not an I-Am (Who-Is)
     assert parse(b"\x81\x0b\x00\x0a\x01\x00\x10\x08\x09\x01")?.answer is .Other
+}
+
+test "a Forwarded-NPDU names the original source, not the BBMD that sent it" {
+    // 192.168.7.9:47808 is the device, the frame is an I-Am for device 1001
+    let incoming = parse(b"\x81\x04\x00\x1a\xc0\xa8\x07\x09\xba\xc0\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?
+    assert incoming.forwarded_from is .Some(origin) && origin == std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 168, 7, 9]), 47808)
+    assert incoming.answer is .IAm { device, .. } && device.instance == 1001
+    // an ordinary frame names none
+    assert parse(b"\x81\x0b\x00\x14\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?.forwarded_from is .None
+}
+
+test "a Forwarded-NPDU without its original source is refused" {
+    assert refusal_of(b"\x81\x04\x00\x08\xc0\xa8\x07\x09") == "the message ends too early"
+}
+
+test "an I-Am for an object that is not a device is refused" {
+    // analog input 5 instead of a device
+    assert refusal_of(b"\x81\x0b\x00\x14\x01\x00\x10\x00\xc4\x00\x00\x00\x05\x22\x05\xc4\x91\x00\x21\x0f") == "an I-Am for an object that is not a device"
+}
+
+test "an answer says what it answers: object, property and index" {
+    let incoming = parse(b"\x81\x0a\x00\x19\x01\x00\x30\x03\x0c\x0c\x02\x00\x03\xe9\x19\x4c\x29\x01\x3e\xc4\x00\x00\x00\x05\x3f")?
+    assert incoming.answer is .Property { object, property, index, .. } && object.kind == 8 && object.instance == 1001 && property == 76 && index is .Some(1)
+    let plain = parse(b"\x81\x0a\x00\x17\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x44\x41\xac\x00\x00\x3f")?
+    assert plain.answer is .Property { object, property, index, .. } && object.kind == 0 && property == 85 && index is .None
+}
+
+test "an answer whose value is cut off is a garbled answer to its request" {
+    // a ReadProperty answer for invoke ID 7 that ends inside the real number
+    let incoming = parse(b"\x81\x0a\x00\x14\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x44\x41\xac")?
+    assert incoming.answer is .Garbled { invoke, why } && invoke == 7 && why == "the message ends too early"
 }
 
 test "a frame that is not BACnet/IP version 1 is refused" {
@@ -102,7 +132,8 @@ test "every cut-off message is refused, none crashes" {
         assert (try parse(whole[0..length])).is_err()
         let cut = whole[0..length].to_vec()
         if length > 3 { cut.items.set(3, length.to_u8()) }
-        assert (try parse(cut.view_of())).is_err()
+        // an answer cut off after its invoke ID is still known as the answer to that request
+        assert !refusal_of(cut.view_of()).is_empty()
     }
 }
 
@@ -111,19 +142,19 @@ test "every cut-off I-Am behind a router is refused" {
     for length in 0..whole.len() {
         let cut = whole[0..length].to_vec()
         if length > 3 { cut.items.set(3, length.to_u8()) }
-        assert (try parse(cut.view_of())).is_err()
+        assert !refusal_of(cut.view_of()).is_empty()
     }
 }
 
 test "hostile lengths inside a frame are refused, not followed" {
     // the value tag claims 4294967295 octets
-    assert refused(b"\x81\x0a\x00\x1a\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x75\xff\xff\xff\xff\xff\x3f")
+    assert refused_inside(b"\x81\x0a\x00\x18\x01\x00\x30\x07\x0c\x0c\x00\x00\x00\x05\x19\x55\x3e\x75\xff\xff\xff\xff\xff\x3f", "the message ends too early")
     // the object identifier's context tag claims 65535 octets
-    assert refused(b"\x81\x0a\x00\x10\x01\x00\x30\x07\x0c\x0d\xfe\xff\xff\x19\x55")
+    assert refused_inside(b"\x81\x0a\x00\x0f\x01\x00\x30\x07\x0c\x0d\xfe\xff\xff\x19\x55", "an object identifier that is not 4 octets")
     // the source address claims 255 octets
-    assert refused(b"\x81\x0b\x00\x0b\x01\x08\x00\x2a\xff\x10\x00")
+    assert refused_inside(b"\x81\x0b\x00\x0b\x01\x08\x00\x2a\xff\x10\x00", "the message ends too early")
     // an unsigned number of 4294967295 octets in an I-Am
-    assert refused(b"\x81\x0b\x00\x0f\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x25\xff\xff\xff\xff\xff")
+    assert refused_inside(b"\x81\x0b\x00\x13\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x25\xff\xff\xff\xff\xff", "a number longer than 8 octets")
 }
 
 test "frames of nothing but opening tags end, they do not loop" {
@@ -132,7 +163,7 @@ test "frames of nothing but opening tags end, they do not loop" {
     for _ in 0..200 { frame.push_byte(0x2e) }
     let sized = frame.view_of().to_vec()
     sized.items.set(3, sized.len().to_u8())
-    assert (try parse(sized.view_of())).is_err()
+    assert refusal_of(sized.view_of()) == "the message ends too early"
 }
 
 test "random octets after a plausible header never crash the parser" (seed: u64, mut random: std.Tape) {
@@ -156,6 +187,18 @@ test "random octets in an answer never crash the parser" (seed: u64, mut random:
     assert frame.len() >= 7
 }
 
-priv fn refused(frame: [u8]) -> bool {
-    (try parse(frame)).is_err()
+/// Why a frame gives no usable message: what parse refuses, or what a garbled answer says; empty
+/// when the frame is understood.
+priv fn refusal_of(frame: [u8]) -> str {
+    match try parse(frame) {
+        .Err(bad) => bad.why.clone()
+        .Ok(incoming) => if incoming.answer is .Garbled { why, .. } { why.clone() } else { "" }
+    }
+}
+
+/// That a frame is refused for what is inside it: its header is right (the length it declares is its
+/// length), so the refusal cannot come from the header.
+priv fn refused_inside(frame: [u8], reason: str) -> bool {
+    let declared = frame[2].to_u64() << 8 | frame[3].to_u64()
+    declared == frame.len() && refusal_of(frame) == reason
 }

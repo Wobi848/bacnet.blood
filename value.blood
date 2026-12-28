@@ -219,3 +219,14 @@ pub fn ObjectId.show(id: ObjectId) -> str {
     }
     "$kind ${id.instance}"
 }
+
+/// A text from a device made safe to print: every control character (also a tab, a line break or
+/// an escape sequence's start) becomes a space, so a device cannot move the cursor or break columns.
+pub fn printable_text(text: str) -> str {
+    let clean = ""
+    for character in std.text.chars(text) {
+        let is_control = character < 0x20 || (character >= 0x7f && character <= 0x9f) || character == 0x2028 || character == 0x2029
+        if is_control { std.text.push_char(mut clean, std.text.Char(0x20)) } else { std.text.push_char(mut clean, character) }
+    }
+    clean
+}

@@ -76,3 +76,15 @@ test "a context number takes as few octets as it needs" {
     push_context_number(mut out, 2, 0x100_0000)
     assert out.view_of().eq(b"\x19\x55\x2a\x01\x2c\x2b\x01\x00\x00\x2c\x01\x00\x00\x00")
 }
+
+test "the reserved tag number 255 is refused" {
+    let at: u64 = 0
+    assert (try take_tag(b"\xf9\xff", mut at)).is_err()
+}
+
+test "a number below 15 does not belong in the long form" {
+    let at: u64 = 0
+    assert (try take_tag(b"\xf9\x0e", mut at)).is_err()
+    at = 0
+    assert (try take_tag(b"\xf1\x02\x05", mut at)).is_err()
+}

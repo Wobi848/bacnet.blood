@@ -103,6 +103,21 @@ test "random octets never crash the value reader" (seed: u64, mut random: std.Ta
     assert always_moves
 }
 
+test "an application tag with a long-form number is not read as a known type" {
+    // application tag number 15, one octet: a reserved type, not Unsigned
+    assert shown(b"\xf1\x0f\x00") == "(not supported: application type 15)"
+    // the long form for 2 would be Unsigned if it were taken at its number
+    assert shown(b"\xf1\x02\x05") == "a tag number in the long form that fits the short form"
+}
+
+test "a text from a device has no control characters left" {
+    assert printable_text("AHU-01") == "AHU-01"
+    assert printable_text("a\tb\nc\rd") == "a b c d"
+    assert printable_text("${std.text.from_scalar(0x1b)}[2J") == " [2J"
+    assert printable_text("${std.text.from_scalar(0x7f)}${std.text.from_scalar(0x85)}x") == "  x"
+    assert printable_text("Zähler 1 °C") == "Zähler 1 °C"
+}
+
 priv fn shown(bytes: [u8]) -> str {
     let at: u64 = 0
     try { take_value(bytes, mut at)?.show() } catch { BadMessage { why } => why }

@@ -5,7 +5,9 @@ namespace bacnet_blood
 const BACNET_IP: u8 = 0x81
 const UNICAST: u8 = 0x0a
 const BROADCAST: u8 = 0x0b
+const FORWARDED: u8 = 0x04
 const READ_PROPERTY: u8 = 12
+const DEVICE_TYPE: u32 = 8
 
 pub const PROPERTY_OBJECT_IDENTIFIER: u32 = 75
 pub const PROPERTY_OBJECT_LIST: u32 = 76
@@ -24,7 +26,10 @@ pub struct Station {
 
 pub enum Answer {
     IAm { device: ObjectId, vendor: u64 }
-    Property { invoke: u8, values: Vec<Value> }
+    /// The answer to a ReadProperty, with what it answers: object, property and array index.
+    Property { invoke: u8, object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value> }
+    /// A confirmed answer with a known invoke ID whose body cannot be read; `why` says what was wrong.
+    Garbled { invoke: u8, why: str }
     /// An Error PDU: the device understood the request and says why it cannot do it.
     Error { invoke: u8, class: u64, code: u64 }
     /// A Reject or Abort PDU, or an answer in segments; `reason` is ready to be shown.
@@ -61,15 +66,18 @@ pub fn error_text(class: u64, code: u64) -> str {
 }
 
 pub struct Incoming {
+    /// The original source in a Forwarded-NPDU (annex J.2.5): where the device really is, not the BBMD.
+    forwarded_from: Option<std.sys.SocketAddr>
     station: Option<Station>
     answer: Answer
 }
 
-/// Who-Is to every device, on this network and behind routers. It goes out as a broadcast frame
-/// when `broadcast` is set, else as a frame to one device.
-pub fn who_is(broadcast: bool) -> std.bytes.Bytes {
+/// Who-Is to every device, on this network and behind routers, always as an Original-Broadcast-NPDU:
+/// a device takes it also when it is sent to its address alone, and what the address looks like says
+/// nothing about the network's mask.
+pub fn who_is() -> std.bytes.Bytes {
     // to network 65535 (all), with 255 hops left
-    framed(if broadcast { BROADCAST } else { UNICAST }, b"\x01\x20\xff\xff\x00\xff\x10\x08")
+    framed(BROADCAST, b"\x01\x20\xff\xff\x00\xff\x10\x08")
 }
 
 pub fn read_property(station: Option<Station>, invoke: u8, object: ObjectId, property: u32, index: Option<u32>) -> std.bytes.Bytes {
@@ -110,10 +118,11 @@ pub fn parse(frame: [u8]) -> Incoming fails { BadMessage } {
     if take_number(frame, mut at, 1)? != BACNET_IP.to_u64() { fail BadMessage { why: "not BACnet/IP" } }
     let function = take_number(frame, mut at, 1)?
     if take_number(frame, mut at, 2)? != frame.len() { fail BadMessage { why: "the length does not match" } }
-    // Forwarded-NPDU from a BBMD and the BVLC management functions are not supported
-    if function != UNICAST.to_u64() && function != BROADCAST.to_u64() {
-        return Incoming { station: .None, answer: .Other }
+    // the BVLC management functions are not supported
+    if function != UNICAST.to_u64() && function != BROADCAST.to_u64() && function != FORWARDED.to_u64() {
+        return Incoming { forwarded_from: .None, station: .None, answer: .Other }
     }
+    let forwarded_from: Option<std.sys.SocketAddr> = if function == FORWARDED.to_u64() { .Some(take_origin(frame, mut at)?) } else { .None }
     if take_number(frame, mut at, 1)? != 1 { fail BadMessage { why: "an unknown protocol version" } }
     let control = take_number(frame, mut at, 1)?
     let has_destination = control & 0x20 != 0
@@ -123,7 +132,14 @@ pub fn parse(frame: [u8]) -> Incoming fails { BadMessage } {
     if has_destination { let _ = take(frame, mut at, 1)? }
     // 0x80: a message between routers
     let answer: Answer = if control & 0x80 != 0 { .Other } else { take_answer(frame, mut at)? }
-    Incoming { station, answer }
+    Incoming { forwarded_from, station, answer }
+}
+
+/// The 6 octets after a Forwarded-NPDU's header: the IPv4 address and port of the original source.
+priv fn take_origin(frame: [u8], mut at: u64) -> std.sys.SocketAddr fails { BadMessage } {
+    let ip = take_number(frame, mut at, 4)?.to_u32()
+    let port = take_number(frame, mut at, 2)?.to_u16()
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), port)
 }
 
 priv fn take_station(frame: [u8], mut at: u64) -> Station fails { BadMessage } {
@@ -135,13 +151,25 @@ priv fn take_station(frame: [u8], mut at: u64) -> Station fails { BadMessage } {
 priv fn take_answer(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
     let first = take_number(frame, mut at, 1)?
     let second = take_number(frame, mut at, 1)?
+    if first >> 4 == 1 {
+        if second == 0 { return take_i_am(frame, mut at)? }
+        return .Other
+    }
+    // the second octet of every confirmed answer is the invoke ID; with it known, a body that
+    // cannot be read is still an answer to that request
     let invoke = second.to_u8()
+    match try take_confirmed_answer(frame, mut at, first, invoke) {
+        .Ok(answer) => answer
+        .Err(bad) => .Garbled { invoke, why: bad.why.clone() }
+    }
+}
+
+priv fn take_confirmed_answer(frame: [u8], mut at: u64, first: u64, invoke: u8) -> Answer fails { BadMessage } {
     match first >> 4 {
-        1 if second == 0 => take_i_am(frame, mut at)?
         3 if first & 8 != 0 => .Refused { invoke, reason: "the answer comes in segments, which is not supported" }
         3 => {
             if take_number(frame, mut at, 1)? != READ_PROPERTY.to_u64() { return .Other }
-            .Property { invoke, values: take_property(frame, mut at)? }
+            take_property_answer(frame, mut at, invoke)?
         }
         5 => {
             let _ = take(frame, mut at, 1)?
@@ -167,20 +195,26 @@ priv fn take_unsigned(frame: [u8], mut at: u64) -> u64 fails { BadMessage } {
 
 priv fn take_i_am(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
     let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Am without its device" } }
+    if device.kind != DEVICE_TYPE { fail BadMessage { why: "an I-Am for an object that is not a device" } }
     let _ = take_unsigned(frame, mut at)?
     let _ = take_enumerated(frame, mut at)?
     .IAm { device, vendor: take_unsigned(frame, mut at)? }
 }
 
-/// The values between the opening and the closing tag 3 of a ReadProperty answer.
-priv fn take_property(frame: [u8], mut at: u64) -> Vec<Value> fails { BadMessage } {
+/// The object, property, array index and the values between the opening and the closing tag 3 of a
+/// ReadProperty answer.
+priv fn take_property_answer(frame: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
     let object_length = take_context(frame, mut at, 0)?
-    let _ = take(frame, mut at, object_length)?
+    if object_length != 4 { fail BadMessage { why: "an object identifier that is not 4 octets" } }
+    let object = ObjectId.from_bits(take_number(frame, mut at, object_length)?.to_u32())
     let property_length = take_context(frame, mut at, 1)?
-    let _ = take(frame, mut at, property_length)?
+    if property_length == 0 || property_length > 4 { fail BadMessage { why: "a property identifier of an impossible length" } }
+    let property = take_number(frame, mut at, property_length)?.to_u32()
     let tag = take_tag(frame, mut at)?
+    let index: Option<u32> = .None
     if tag.context && tag.number == 2 && tag.body is .Content(length) {
-        let _ = take(frame, mut at, length)?
+        if length == 0 || length > 4 { fail BadMessage { why: "an array index of an impossible length" } }
+        index = .Some(take_number(frame, mut at, length)?.to_u32())
         tag = take_tag(frame, mut at)?
     }
     if tag != (Tag { number: 3, context: true, body: .Opening }) { fail BadMessage { why: "an answer without a value" } }
@@ -188,7 +222,7 @@ priv fn take_property(frame: [u8], mut at: u64) -> Vec<Value> fails { BadMessage
     while !is_closing(frame, at)? {
         values.push(take_value(frame, mut at)?)
     }
-    values
+    .Property { invoke, object, property, index, values }
 }
 
 priv fn is_closing(frame: [u8], at: u64) -> bool fails { BadMessage } {
