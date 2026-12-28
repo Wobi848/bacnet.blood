@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/Wobi848/bacnet.blood/security/advisories/new
+    about: A frame that crashes or hangs the program, or anything that could write to a device. Report it privately, not as an issue.

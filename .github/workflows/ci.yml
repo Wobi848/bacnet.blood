@@ -1,0 +1,65 @@
+# Checks the library and the example with the Blood compiler the repository is pinned to.
+# The tests against simulators (tests/simulators.sh) need network namespaces and other
+# programs and are not run here.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The compiler version and the checksum of its archive. Both stand here and nowhere else;
+  # change them together when the repository moves to another Blood version (and then
+  # change `toolchain` in workspace.blood).
+  BLOOD_VERSION: "0.0.25"
+  BLOOD_SHA256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        run: |
+          set -euo pipefail
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          download="$RUNNER_TEMP/blood-download"
+          mkdir -p "$download" "$RUNNER_TEMP/blood"
+          curl --fail --silent --show-error --location \
+            --output "$download/$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}"
+          # the checksum is checked before anything is unpacked
+          echo "${BLOOD_SHA256}  $download/$archive" | sha256sum --check -
+          tar xzf "$download/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Version
+        run: blood --version
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
+
+      # The workspace holds the example too; this makes sure it is checked on its own.
+      - name: Check and lint the example
+        working-directory: examples/reader
+        run: |
+          blood check
+          blood lint

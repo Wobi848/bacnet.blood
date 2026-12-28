@@ -1,0 +1,56 @@
+name: Device report
+description: What a device (or a simulator) answered when you tried the library or the example
+labels: device-report
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The library is pre-alpha and has been tried only against simulators and bacnet-stack, not on
+        real equipment. A report of what a device answers is a real help, good or bad.
+
+        Only try it on a test setup or on equipment you are responsible for. The library reads
+        only; it has no function that writes to a device.
+
+        **Before you paste anything:** remove real IP addresses, device and object names, and
+        site details. Use `192.168.10.x` and names like `AHU-01`.
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: Make, model and firmware, or the simulator or stack with its version.
+    validations:
+      required: true
+  - type: textarea
+    id: asked
+    attributes:
+      label: What you asked
+      description: The command (for example `bacnet_reader read ...`) or the library call.
+    validations:
+      required: true
+  - type: textarea
+    id: answer
+    attributes:
+      label: What came back
+      description: The output, the error, or "no answer". If you can, a frame as hex bytes.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: For example what another tool shows for the same device.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: bacnet.blood (tag or commit), Blood (`blood --version`), operating system.
+    validations:
+      required: true
+  - type: checkboxes
+    id: cleaned
+    attributes:
+      label: Private details
+      options:
+        - label: I removed real addresses, names and site details.
+          required: true
