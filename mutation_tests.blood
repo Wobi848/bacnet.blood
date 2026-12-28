@@ -231,6 +231,8 @@ priv fn final_count(move counter: std.sync.Shared<std.sync.Mutex<u64>>) -> u64 {
         .Ok(count) => count
         .Err(handle) => {
             std.sync.Shared.release_mutex<u64>(move handle)
+            // a count that cannot be read would let every run pass with "no operations"
+            assert false
             0
         }
     }
@@ -268,16 +270,26 @@ priv fn count_operation(counter: std.sync.Shared<std.sync.Mutex<u64>>) fails { s
 }
 
 /// Every call of the client that reads from a device, one after the other; whatever fails is as good as what works.
+/// What it gives is bounded: by what was asked, or by the limits of the client.
 priv fn read_from_plant(mut client: Client) needs { Wire } {
     let device = plant_device()
     let object = object_of(0, 1)
     let _: Option<Device> = try client.identify(plant_address())
-    let _: Option<Vec<Value>> = try client.read(device, object, PROPERTY_PRESENT_VALUE, .None)
+    let values_of: Option<Vec<Value>> = try client.read(device, object, PROPERTY_PRESENT_VALUE, .None)
+    if values_of is .Some(values) { assert values.len() <= MAX_ANSWER_OCTETS }
     let _: Option<str> = try client.read_name(device, object)
-    let _: Option<Vec<ObjectResult>> = try client.read_many(device, [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_ALL, index: .None }] }, ReadSpec { object: device.id, properties: [PropertyRef { property: PROPERTY_OBJECT_LIST, index: .None }] }])
+    let asked: Vec<ReadSpec> = [ReadSpec { object, properties: [PropertyRef { property: PROPERTY_ALL, index: .None }] }, ReadSpec { object: device.id, properties: [PropertyRef { property: PROPERTY_OBJECT_LIST, index: .None }] }]
+    let results_of: Option<Vec<ObjectResult>> = try client.read_many(device, asked)
+    if results_of is .Some(results) { assert results.len() <= asked.len() }
     let listed: Option<ObjectList> = try client.list_objects(device)
-    if listed is .Some(list) { let _: Option<Vec<Entry>> = try client.read_entries(device, list.objects.clone(), 3) }
-    let _: Option<Vec<Outcome>> = try client.read_at_once([DeviceRead { device: device.clone(), object, property: PROPERTY_OBJECT_NAME, index: .None }, DeviceRead { device: device.clone(), object, property: PROPERTY_PRESENT_VALUE, index: .None }])
+    if listed is .Some(list) {
+        assert list.objects.len() <= MAX_LISTED_OBJECTS
+        let entries_of: Option<Vec<Entry>> = try client.read_entries(device, list.objects.clone(), 3)
+        if entries_of is .Some(entries) { assert entries.len() <= list.objects.len() }
+    }
+    let reads: Vec<DeviceRead> = [DeviceRead { device: device.clone(), object, property: PROPERTY_OBJECT_NAME, index: .None }, DeviceRead { device: device.clone(), object, property: PROPERTY_PRESENT_VALUE, index: .None }]
+    let outcomes_of: Option<Vec<Outcome>> = try client.read_at_once(reads.clone())
+    if outcomes_of is .Some(outcomes) { assert outcomes.len() == reads.len() }
 }
 
 priv fn operations_reading(scenario: Scenario, seed: u64) -> u64 {
@@ -295,7 +307,9 @@ test "a client reading from a device whose answers are changed does not crash an
     let scenarios: Vec<Scenario> = [.Healthy, .Segmented, .SmallBuffer, .NoMultiple, .BehindRouter, .WholeListAborted, .SegmentsEndless, .SegmentsDrip]
     for scenario in scenarios {
         for seed in 0..60 {
-            assert operations_reading(scenario, seed) <= OPERATION_BUDGET
+            let operations = operations_reading(scenario, seed)
+            // something was sent and heard, and the run came to an end
+            assert operations > 0 && operations <= OPERATION_BUDGET
         }
     }
 }
@@ -308,15 +322,23 @@ priv fn talk_to_bbmd(mut client: Client) needs { Wire } {
         let _: Option<bool> = try client.keep_registered(mut registration)
         let _: Option<()> = try client.unregister(registration)
     }
-    let _: Option<Vec<BroadcastEntry>> = try client.read_broadcast_table(bbmd_address())
-    let _: Option<Vec<ForeignEntry>> = try client.read_foreign_table(bbmd_address())
+    // a table is one frame, ten octets for each entry; a changed frame is up to three runs of 300 octets longer than the largest, of MAX_FRAME
+    let most_entries = (MAX_FRAME + 3 * 300) / 10
+    let table_of: Option<Vec<BroadcastEntry>> = try client.read_broadcast_table(bbmd_address())
+    if table_of is .Some(table) { assert table.len() <= most_entries }
+    let table_of: Option<Vec<ForeignEntry>> = try client.read_foreign_table(bbmd_address())
+    if table_of is .Some(table) { assert table.len() <= most_entries }
 }
 
-/// The searches that collect what is heard, all of them over the same list of frames.
-priv fn search_the_network() needs { Wire } {
-    let _: Option<Vec<Device>> = try search(address(255), .Broadcast, WAIT_NS)
-    let _: Option<Routers> = try search_routers(address(255), .Broadcast, .None, WAIT_NS)
-    let _: Option<Vec<Holder>> = try find_object(address(255), .Broadcast, Query.everyone(), Sought.Object(object_of(0, 1)), WAIT_NS)
+/// The searches that collect what is heard, all of them over the same list of `frames` frames. Each list they
+/// give is no longer than what came in, and not longer than its own limit.
+priv fn search_the_network(frames: u64) needs { Wire } {
+    let devices_of: Option<Vec<Device>> = try search(address(255), .Broadcast, WAIT_NS)
+    if devices_of is .Some(devices) { assert devices.len() <= frames }
+    let found_of: Option<Routers> = try search_routers(address(255), .Broadcast, .None, WAIT_NS)
+    if found_of is .Some(found) { assert found.routers.len() <= MAX_LISTED_ROUTERS && found.rejections.len() <= frames }
+    let holders_of: Option<Vec<Holder>> = try find_object(address(255), .Broadcast, Query.everyone(), Sought.Object(object_of(0, 1)), WAIT_NS)
+    if holders_of is .Some(holders) { assert holders.len() <= MAX_LISTED_HOLDERS }
 }
 
 priv fn operations_talking(behaviour: BbmdBehaviour, seed: u64) -> u64 {
@@ -335,7 +357,7 @@ priv fn operations_searching(frames: Vec<Vec<u8>>, seed: u64) -> u64 {
     let state = std.sync.Shared.new_mutex<u64>(seed)
     let heard = [Datagram { from: address((1 + index % 200).to_u8()), frame: frames[index].clone() } for index in 0..frames.len()]
     provide { Wire.Heard(heard), Wire.Mutated(state, counter) } {
-        search_the_network()
+        search_the_network(frames.len())
     }
     let _ = final_count(move state)
     final_count(move counter)
@@ -344,7 +366,8 @@ priv fn operations_searching(frames: Vec<Vec<u8>>, seed: u64) -> u64 {
 test "a client talking to a BBMD whose answers are changed does not crash and comes to an end" {
     for behaviour in [BbmdBehaviour.Accepts, .Forgets, .Oversized] {
         for seed in 0..SEEDS / 10 {
-            assert operations_talking(behaviour, seed) <= OPERATION_BUDGET
+            let operations = operations_talking(behaviour, seed)
+            assert operations > 0 && operations <= OPERATION_BUDGET
         }
     }
 }
@@ -352,6 +375,7 @@ test "a client talking to a BBMD whose answers are changed does not crash and co
 test "searches that hear changed frames do not crash and come to an end" {
     let frames = valid_frames()
     for seed in 0..SEEDS / 10 {
-        assert operations_searching(frames, seed) <= OPERATION_BUDGET
+        let operations = operations_searching(frames, seed)
+        assert operations > 0 && operations <= OPERATION_BUDGET
     }
 }
