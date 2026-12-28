@@ -6,8 +6,15 @@ A trial: a BACnet reader written entirely in [Blood](https://github.com/anomalyc
 
 ## Files
 - `tag.blood`: BACnet's tagged encoding; `value.blood`: application values and their text
-- `message.blood`: frames, network header, services; `client.blood`: UDP, retries, search and read
-- `main.blood`: command line. The protocol files know no sockets and no output.
+- `message.blood`: frames, network header, services
+- `wire.blood`: the `Wire` service (send, receive, clock) and its UDP layer `Wire.Udp`
+- `client.blood`: retries, search, identify, read and object list entries, over any `Wire`
+- `main.blood`: command line. The protocol files know no sockets and no output; the client knows
+  only `Wire`.
+- `*_tests.blood`: unit tests beside each file; `memory_wire_tests.blood` is the in-memory `Wire`
+  and `simulated_device_tests.blood` the devices on it (`Scenario`)
+- `tests/simulators.sh`: builds, starts the bacnetio simulators in a network namespace and compares
+  `scan` and `read` with `bacnetio`; `README.md` has the facts about Blood
 
 ## Rules
 - Read only: never add a service that writes to a device (WriteProperty and the like).
@@ -26,4 +33,4 @@ A trial: a BACnet reader written entirely in [Blood](https://github.com/anomalyc
 `blood map --sig 'std.x.*'` and `blood show --docs NAME`.
 
 ## Check
-`blood check && blood lint && blood test`
+`blood check && blood lint && blood test && tests/simulators.sh`
