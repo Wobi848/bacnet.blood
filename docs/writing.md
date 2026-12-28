@@ -72,5 +72,5 @@ taken for the answer to the next one, because every request has an invoke ID of 
 
 The tests write only to simulators. In memory the plant accepts, refuses, rejects, aborts, loses, answers late, answers with the wrong
 invoke ID, address or service, and cuts the answer off; `tests/writes.sh` writes to the plant of bacnetio and the server of bacnet-stack
-in a network namespace, reads the result with `bacnetio` and takes it back ([testing](testing.md)). Never try a write on a real device without the OK of the
+in a network namespace (real, binary and multi-state values), reads the result with `bacnetio` and takes it back ([testing](testing.md)). Never try a write on a real device without the OK of the
 person responsible for it.

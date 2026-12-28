@@ -5,6 +5,7 @@
 #
 # For each device, on its analog output 1 (it has a priority array in both):
 #   - `write` without --yes writes nothing: the value stays;
+#   - the same on its binary output 1 (an enumeration) and on a multi-state object (an unsigned number);
 #   - a write at priority 8 is accepted and bacnetio reads the new value;
 #   - a write at priority 12 does not show, because priority 8 is stronger;
 #   - a release of priority 8 shows the value of priority 12, a release of 12 brings the old value back;
@@ -75,11 +76,25 @@ held() {
         || fail "bacnetio does not list $kind $instance of device $id"
 }
 
-# expect_held ID PORT TYPE INSTANCE WANTED WHAT: the device holds WANTED (as a number)
+# expect_held ID PORT TYPE INSTANCE WANTED WHAT: the device holds WANTED, a number. For a binary or a multi-state
+# object bacnetio shows a word or the state's text instead, so WANTED is turned into that
 expect_held() {
-    local got
+    local got wanted=$5
     got=$(held "$1" "$2" "$3" "$4")
-    awk -v got="$got" -v wanted="$5" 'BEGIN { exit !(got != "" && got + 0 == wanted + 0) }' || fail "device $1, $6: bacnetio reads '$got', not $5"
+    case "$3 $5" in
+        "Binary"*" 0") wanted=inactive ;;
+        "Binary"*" 1") wanted=active ;;
+        "Multi state value 1") wanted=Off ;;
+        "Multi state value 2") wanted=Day ;;
+        "Multi state value 3") wanted=Night ;;
+        "Multi state output "*) wanted="State $5" ;;
+    esac
+    # a word is 0 to awk, so two numbers are compared as numbers and anything else letter for letter
+    awk -v got="$got" -v wanted="$wanted" 'BEGIN {
+        number = "^-?[0-9]+(\\.[0-9]+)?$"
+        if (wanted ~ number) exit !(got ~ number && got + 0 == wanted + 0)
+        exit !(got == wanted)
+    }' || fail "device $1, $6: bacnetio reads '$got', not $wanted"
 }
 
 # run_reader PORT COMMAND OBJECT ARGS...: runs the reader against the inner address (the address comes after the command);
@@ -91,37 +106,39 @@ run_reader() {
     timeout 30 "$reader" "$command" "$inner_ip" "$object" "$@" --bind "$outer_ip" --port "$port" >"$work/out-$port" 2>"$work/err-$port" || code=$?
 }
 
+# check_cycle ID PORT TYPE OBJECT INSTANCE OLD STRONG WEAK: OLD is what the object holds, STRONG is written at priority 8
+# and WEAK at priority 12. A binary output has two values only, so there WEAK may be OLD.
 check_cycle() {
-    local id=$1 port=$2 kind=$3 object=$4 instance=$5 old=$6 label="$1 $4"
+    local id=$1 port=$2 kind=$3 object=$4 instance=$5 old=$6 strong=$7 weak=$8 label="$1 $4"
     expect_held "$id" "$port" "$kind" "$instance" "$old" "before anything is written"
 
     # without --yes nothing is written, and what would be written is said
-    run_reader "$port" write "$object" 99 --priority 8
+    run_reader "$port" write "$object" "$strong" --priority 8
     [ "$code" -eq 0 ] || fail "write without --yes failed for $label: $(cat "$work/err-$port")"
-    grep -q "^will write	.*	99.0	priority 8" "$work/out-$port" || fail "write without --yes does not say what it would write: $(cat "$work/out-$port") / $(cat "$work/err-$port") / code $code"
+    grep -q "^will write	.*	$strong	priority 8" "$work/out-$port" || fail "write without --yes does not say what it would write: $(cat "$work/out-$port") / $(cat "$work/err-$port") / code $code"
     grep -q "nothing was written" "$work/err-$port" || fail "write without --yes does not say that nothing was written"
     expect_held "$id" "$port" "$kind" "$instance" "$old" "after a write without --yes"
     run_reader "$port" release "$object" --priority 8
     expect_held "$id" "$port" "$kind" "$instance" "$old" "after a release without --yes"
 
     # a write at priority 8
-    run_reader "$port" write "$object" 42.5 --priority 8 --yes
+    run_reader "$port" write "$object" "$strong" --priority 8 --yes
     [ "$code" -eq 0 ] || fail "write failed for $label: $(cat "$work/err-$port")"
     grep -q "^accepted" "$work/out-$port" || fail "write of $label is not said to be accepted: $(cat "$work/out-$port")"
-    grep -q "^before	" "$work/out-$port" && grep -q "^after	42.5" "$work/out-$port" || fail "write of $label does not show the value before and after: $(cat "$work/out-$port")"
-    expect_held "$id" "$port" "$kind" "$instance" 42.5 "after the write at priority 8"
+    grep -q "^before	" "$work/out-$port" && grep -q "^after	$strong" "$work/out-$port" || fail "write of $label does not show the value before and after: $(cat "$work/out-$port")"
+    expect_held "$id" "$port" "$kind" "$instance" "$strong" "after the write at priority 8"
 
     # a weaker priority does not show; releasing the stronger one lets it through; releasing that brings the old value back
-    run_reader "$port" write "$object" 11 --priority 12 --yes
+    run_reader "$port" write "$object" "$weak" --priority 12 --yes
     [ "$code" -eq 0 ] || fail "write at priority 12 failed for $label: $(cat "$work/err-$port")"
-    expect_held "$id" "$port" "$kind" "$instance" 42.5 "after the write at priority 12 (8 is stronger)"
+    expect_held "$id" "$port" "$kind" "$instance" "$strong" "after the write at priority 12 (8 is stronger)"
     run_reader "$port" release "$object" --priority 8 --yes
     [ "$code" -eq 0 ] || fail "release failed for $label: $(cat "$work/err-$port")"
-    expect_held "$id" "$port" "$kind" "$instance" 11 "after the release of priority 8"
+    expect_held "$id" "$port" "$kind" "$instance" "$weak" "after the release of priority 8"
     run_reader "$port" release "$object" --priority 12 --yes
     [ "$code" -eq 0 ] || fail "release of 12 failed for $label: $(cat "$work/err-$port")"
     expect_held "$id" "$port" "$kind" "$instance" "$old" "after the release of priority 12: the old value is back"
-    echo "ok: device $label: write at priority 8 and 12, release of both, read by bacnetio: $old, 42.5, 42.5, 11, $old"
+    echo "ok: device $label: write at priority 8 and 12, release of both, read by bacnetio: $old, $strong, $strong, $weak, $old"
 }
 
 check_refusals() {
@@ -151,13 +168,17 @@ group() {
 }
 
 plant_checks() {
-    check_cycle 1001 47808 "Analog output" analog-output,1 1 35
-    check_cycle 1001 47808 "Analog value" analog-value,1 1 20
+    check_cycle 1001 47808 "Analog output" analog-output,1 1 35 42.5 11.5
+    check_cycle 1001 47808 "Analog value" analog-value,1 1 20 42.5 11.5
+    check_cycle 1001 47808 "Binary output" binary-output,1 1 0 1 0
+    check_cycle 1001 47808 "Multi state value" multi-state-value,1 1 1 3 2
     check_refusals 1001 47808
 }
 
 stack_checks() {
-    check_cycle 3001 47811 "Analog output" analog-output,1 1 0
+    check_cycle 3001 47811 "Analog output" analog-output,1 1 0 42.5 11.5
+    check_cycle 3001 47811 "Binary output" binary-output,1 1 0 1 0
+    check_cycle 3001 47811 "Multi state output" multi-state-output,1 1 1 3 2
     check_refusals 3001 47811
 }
 

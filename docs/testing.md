@@ -79,7 +79,7 @@ values are compared is written at the top of that script. It stops before anythi
 bacnet-stack 1.8.0. On the analog output 1 of each (it has a priority array in both) it checks that `write` without `--yes`
 writes nothing, that a write at priority 8 is accepted and that `bacnetio read` (the independent reader) shows it, that a write at
 priority 12 stays hidden behind it, and that releasing 8 and then 12 brings the old value back; on the plant's analog value 1 the
-same. A write to the present value of an analog input must come back with the device's own error (write-access-denied), and a
+same, and on the binary output 1 (an enumeration) and a multi-state object (an unsigned number) of both. A write to the present value of an analog input must come back with the device's own error (write-access-denied), and a
 value that does not fit, a priority of 17, a release without a priority and the wildcard device must write nothing. The
 analog value of bacnet-stack has no priority array, so it is not used for the release.
 
