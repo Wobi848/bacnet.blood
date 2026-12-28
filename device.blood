@@ -23,6 +23,14 @@ priv fn request_limit(device: Device) -> u64 {
     accepted
 }
 
+/// Whether the list holds the device: the same object at the same address.
+priv fn is_known(devices: Vec<Device>, device: Device) -> bool {
+    for known in devices {
+        if known.id == device.id && known.address == device.address { return true }
+    }
+    false
+}
+
 /// What went wrong with one property of one object while a list was being read; the list goes on.
 pub struct Problem {
     pub object: ObjectId

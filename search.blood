@@ -32,29 +32,19 @@ priv fn collect_devices(query: Query, wait_ns: u64, bbmd: Option<std.sys.SocketA
     let found: Vec<Device> = []
     let end = Wire.now().saturating_add(wait_ns)
     loop {
-        let now = Wire.now()
-        if now >= end { break }
-        let .Some(datagram) = Wire.receive(end - now)? else { continue }
-        let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
-        if incoming.answer is .BvlcResult { code } {
-            if code == RESULT_DISTRIBUTE_REFUSED && bbmd == .Some(datagram.from) { return Found { devices: [], refused: .Some(code) } }
+        let .Some(heard) = next_heard(end)? else { break }
+        if heard.incoming.answer is .BvlcResult { code } {
+            // a result is no forwarded frame, so its address is the sender's
+            if code == RESULT_DISTRIBUTE_REFUSED && bbmd == .Some(heard.address) { return Found { devices: [], refused: .Some(code) } }
             continue
         }
-        let address = source_of(datagram, incoming)
-        let .IAm { device, max_apdu, .. } = incoming.answer else { continue }
-        if !query.accepts(device.instance()) || !query.accepts_station(incoming.station) { continue }
-        if !is_listed(found, device, address) {
-            found.push(Device { id: device, address, station: incoming.station, max_apdu: .Some(max_apdu) })
-        }
+        let .IAm { device, max_apdu, .. } = heard.incoming.answer else { continue }
+        if !query.accepts(device.instance()) || !query.accepts_station(heard.incoming.station) { continue }
+        let candidate = Device { id: device, address: heard.address, station: heard.incoming.station, max_apdu: .Some(max_apdu) }
+        if !is_known(found, candidate) { found.push(candidate) }
     }
     found.sort_by { a, b => a.id.instance().cmp(b.id.instance()) }
     Found { devices: found, refused: .None }
-}
-
-/// A frame that was read, and where its sender is.
-priv struct Heard {
-    address: std.sys.SocketAddr
-    incoming: Incoming
 }
 
 /// The most frames `collect_heard` keeps; the rest of what arrives is dropped, so that a flood costs time and not memory.
@@ -66,24 +56,8 @@ priv fn collect_heard(wait_ns: u64) -> Vec<Heard> needs { Wire } fails { std.sys
     let heard: Vec<Heard> = []
     let end = Wire.now().saturating_add(wait_ns)
     loop {
-        let now = Wire.now()
-        if now >= end { break }
-        let .Some(datagram) = Wire.receive(end - now)? else { continue }
-        let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
-        if heard.len() < MAX_HEARD { heard.push(Heard { address: source_of(datagram, incoming), incoming }) }
+        let .Some(frame) = next_heard(end)? else { break }
+        if heard.len() < MAX_HEARD { heard.push(frame) }
     }
     heard
-}
-
-priv fn is_listed(found: Vec<Device>, id: ObjectId, address: std.sys.SocketAddr) -> bool {
-    for known in found {
-        if known.id == id && known.address == address { return true }
-    }
-    false
-}
-
-/// Where a datagram's sender is: the original source of a forwarded frame, else the datagram's own.
-priv fn source_of(datagram: Datagram, incoming: Incoming) -> std.sys.SocketAddr {
-    if incoming.forwarded_from is .Some(origin) { return origin }
-    datagram.from
 }

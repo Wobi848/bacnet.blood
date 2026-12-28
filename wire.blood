@@ -133,3 +133,27 @@ priv fn wait_for_datagram(sender: std.os.Fd, limited: Option<std.os.Fd>, subnet:
     }
     .Some(Datagram { from: received.addr, frame: std.bytes.Bytes.into_vec(move frame) })
 }
+
+/// A frame that was read, and where its sender is.
+priv struct Heard {
+    address: std.sys.SocketAddr
+    incoming: Incoming
+}
+
+/// The next frame that can be read and arrives before `end` (a time of the `Wire` clock), or `.None` when
+/// the time is up. A datagram that cannot be read is skipped.
+priv fn next_heard(end: u64) -> Option<Heard> needs { Wire } fails { std.sys.IoError } {
+    loop {
+        let now = Wire.now()
+        if now >= end { return .None }
+        let .Some(datagram) = Wire.receive(end - now)? else { continue }
+        let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
+        return .Some(Heard { address: source_of(datagram, incoming), incoming })
+    }
+}
+
+/// Where a datagram's sender is: the original source of a forwarded frame, else the datagram's own.
+priv fn source_of(datagram: Datagram, incoming: Incoming) -> std.sys.SocketAddr {
+    if incoming.forwarded_from is .Some(origin) { return origin }
+    datagram.from
+}

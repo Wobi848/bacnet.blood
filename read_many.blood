@@ -64,13 +64,6 @@ priv fn rejects_multiple(client: Client, device: Device) -> bool {
     is_known(client.without_multiple, device)
 }
 
-priv fn is_known(devices: Vec<Device>, device: Device) -> bool {
-    for known in devices {
-        if known.id == device.id && known.address == device.address { return true }
-    }
-    false
-}
-
 priv fn note_answered_multiple(mut client: Client, device: Device) {
     if !is_known(client.with_multiple, device) { client.with_multiple.push(device.clone()) }
 }

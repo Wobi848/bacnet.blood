@@ -154,8 +154,7 @@ priv fn Expected.is_cut_off(expected: Expected, frame: [u8]) -> bool {
 /// Sends `frame` to the BBMD and waits for what is `expected`, from the BBMD only, as often as `options` say.
 /// A refusal is an error.
 priv fn Client.ask_bbmd(client: Client, bbmd: std.sys.SocketAddr, frame: [u8], expected: Expected) -> Answer needs { Wire } fails { std.sys.IoError, Error } {
-    let attempts = if client.options.attempts == 0 { 1 } else { client.options.attempts }
-    for _ in 0..attempts {
+    for _ in 0..attempts_of(client) {
         Wire.send(bbmd, frame)?
         let end = Wire.now().saturating_add(client.options.timeout_ns)
         loop {

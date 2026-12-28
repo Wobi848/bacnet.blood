@@ -161,14 +161,11 @@ priv fn accept_answer(mut pending: Pending, options: Options, move answer: Answe
 /// segments, four Tseg for each next segment that comes in order, and `MAX_ANSWER_SEGMENTS` Tseg for all of them.
 priv fn Client.await_reply(mut client: Client, mut pending: Pending) -> Attempt needs { Wire } fails { std.sys.IoError } {
     loop {
-        let now = Wire.now()
-        if now >= pending.end { break }
-        let .Some(datagram) = Wire.receive(pending.end - now)? else { continue }
+        let .Some(heard) = next_heard(pending.end)? else { break }
         // the time counts from the arrival: the wait for this datagram may have been long
         let arrived = Wire.now()
-        let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
-        if !is_awaited_from(pending, source_of(datagram, incoming), incoming.station) { continue }
-        if accept_answer(mut pending, client.options, move incoming.answer, arrived)? is .Some(reply) { return .Replied(reply) }
+        if !is_awaited_from(pending, heard.address, heard.incoming.station) { continue }
+        if accept_answer(mut pending, client.options, move heard.incoming.answer, arrived)? is .Some(reply) { return .Replied(reply) }
     }
     silence_of(pending)
 }
