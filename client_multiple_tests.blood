@@ -43,7 +43,11 @@ priv fn lines_of(results: Vec<ObjectResult>) -> Vec<str> {
 }
 
 priv fn read_many_lines(mut client: Client, specs: Vec<ReadSpec>) -> Vec<str> needs { Wire } {
-    try { lines_of(client.read_many(plant_device_of_tests(), specs)?) } catch {
+    read_many_lines_of(mut client, plant_device_of_tests(), specs)
+}
+
+priv fn read_many_lines_of(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<str> needs { Wire } {
+    try { lines_of(client.read_many(device, specs)?) } catch {
         Error.NoAnswer => ["no answer"]
         Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } => ["refused"]
         std.sys.IoError { .. } => ["the network failed"]

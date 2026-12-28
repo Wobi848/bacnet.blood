@@ -38,7 +38,9 @@ pub enum Error {
     /// The segments of an answer contradict each other (a later one names another service).
     Segmented
     /// The answer is larger than `MAX_ANSWER_OCTETS`, or the device cannot send it in one piece and
-    /// cannot segment it (an Abort for a buffer overflow or for no segmentation).
+    /// cannot segment it (an Abort for a buffer overflow or for no segmentation). `Client.read_many`
+    /// also says it of a request that names `PROPERTY_ALL` and the like and more properties than one
+    /// APDU of the device holds: it is not sent.
     TooLarge
     /// The device's answer does not follow the encoding, or does not say what the request asked for.
     BadMessage { why: str }

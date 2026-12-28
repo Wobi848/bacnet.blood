@@ -248,6 +248,8 @@ priv fn Client.await_reply(mut client: Client, device: Device, request: Request,
         let now = Wire.now()
         if now >= end { break }
         let .Some(datagram) = Wire.receive(end - now)? else { continue }
+        // the time counts from the arrival: the wait for this datagram may have been long
+        let arrived = Wire.now()
         let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
         if source_of(datagram, incoming) != device.address { continue }
         if incoming.station != device.station { continue }
@@ -267,8 +269,8 @@ priv fn Client.await_reply(mut client: Client, device: Device, request: Request,
                 if !reaction.complete {
                     // only a segment that came in order gives the device more time
                     if assembly.count > taken {
-                        if taken == 0 { last_end = now.saturating_add(client.options.segment_timeout_ns.saturating_mul(MAX_ANSWER_SEGMENTS)) }
-                        end = now.saturating_add(client.options.segment_timeout_ns.saturating_mul(SEGMENT_TIMEOUTS_WAITED))
+                        if taken == 0 { last_end = arrived.saturating_add(client.options.segment_timeout_ns.saturating_mul(MAX_ANSWER_SEGMENTS)) }
+                        end = arrived.saturating_add(client.options.segment_timeout_ns.saturating_mul(SEGMENT_TIMEOUTS_WAITED))
                         if end > last_end { end = last_end }
                     }
                     continue
@@ -322,12 +324,20 @@ priv fn is_answer_to(specs: Vec<ReadSpec>, results: Vec<ObjectResult>) -> bool {
 /// ReadPropertyMultiple, or several when the device's maximum APDU (see `Device.max_apdu`) does not
 /// hold them all. When the device does not take the service, single reads; when its answer is too
 /// large for one APDU and it cannot segment (or it is more than `MAX_ANSWER_OCTETS`) the request
-/// halved again and again. A property that cannot be read fails alone, in its `Outcome`. It fails
+/// halved again and again. A property that cannot be read fails alone, in its `Outcome`; so do
+/// `PROPERTY_ALL`, `PROPERTY_REQUIRED` and `PROPERTY_OPTIONAL` when the device cannot answer them as
+/// ReadPropertyMultiple (they are never read by ReadProperty, which the standard forbids for them),
+/// with `Error.TooLarge` when the request or the answer is too large. It fails
 /// with `Error.NoAnswer` when the device stops answering, and with nothing else.
 pub fn Client.read_many(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
     if specs.is_empty() { return [] }
     let pieces: Vec<ObjectResult> = []
-    for group in split_requests(specs.view_of(), device.request_limit()) {
+    let limit = device.request_limit()
+    for group in split_requests(specs.view_of(), limit) {
+        if !fits_request(group.view_of(), limit) {
+            for spec in group { pieces.push(refused_result(spec, Error.TooLarge)) }
+            continue
+        }
         pieces.append_cloned(client.read_group(device, group.clone())?)
     }
     merge_pieces(specs.view_of(), pieces)
@@ -335,15 +345,18 @@ pub fn Client.read_many(mut client: Client, device: Device, specs: Vec<ReadSpec>
 
 /// One request, or the single reads and halves that stand in for it.
 priv fn Client.read_group(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
-    if client.rejects_multiple(device) { return client.read_each(device, specs)? }
+    if client.rejects_multiple(device) { return client.read_each(device, specs, Error.Rejected { reason: REJECT_REASON_UNRECOGNIZED_SERVICE })? }
     match move client.exchange(device, Request.Many(specs.clone()))? {
         .Many(results) => results
-        .Values(_) => client.read_each(device, specs)?
+        .Values(_) => client.read_each(device, specs, Error.BadMessage { why: "the answer does not say what was asked" })?
         .Failed(error) => {
             if error is .NoAnswer { fail Error.NoAnswer }
-            if error.is_too_large() && property_count(specs) > 1 { return client.read_in_halves(device, specs)? }
+            if error.is_too_large() {
+                if property_count(specs) > 1 { return client.read_in_halves(device, specs)? }
+                return client.read_each(device, specs, Error.TooLarge)?
+            }
             if is_unsupported_service(error) { client.without_multiple.push(device.clone()) }
-            client.read_each(device, specs)?
+            client.read_each(device, specs, error)?
         }
     }
 }
@@ -361,12 +374,18 @@ priv fn property_count(specs: Vec<ReadSpec>) -> u64 {
     count
 }
 
-/// Every property with a request of its own.
-priv fn Client.read_each(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
+/// Every property with a request of its own. The properties that stand for several (all, required,
+/// optional) cannot be read that way, and the standard allows no other: they fail with `why`, the
+/// reason the one request did not do.
+priv fn Client.read_each(mut client: Client, device: Device, specs: Vec<ReadSpec>, why: Error) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
     let all: Vec<ObjectResult> = []
     for spec in specs {
         let results: Vec<PropertyResult> = []
         for reference in spec.properties {
+            if is_many_property(reference.property) {
+                results.push(failed_property(reference, why))
+                continue
+            }
             let outcome: Outcome = match move ask_property(mut client, device, spec.object, reference.property, reference.index)? {
                 .Values(values) => .Values(values)
                 .Failed(error) => {

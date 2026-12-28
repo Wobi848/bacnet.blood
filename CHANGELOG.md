@@ -53,8 +53,11 @@ First version of the library.
   `Device` gains `max_apdu` (from the I-Am, 480 when unknown) and requests are split to fit it.
 - `Client.list_objects` falls back to index by index on any failure but a silent device;
   `EntryCursor` and `Client.read_next_entries` give entries batch by batch; ReadPropertyMultiple is
-  given up only for reject/abort/error "unrecognized service", other refusals halve the request;
-  `ReadSpec` with ALL/REQUIRED/OPTIONAL is supported; the object list's length is limited (`MAX_LISTED_OBJECTS`).
+  given up only for reject/abort/error "unrecognized service"; only an answer that is too large halves the
+  request, any other refusal makes `read_many` read the properties one by one;
+  `ReadSpec` with ALL/REQUIRED/OPTIONAL is supported, but is never read with ReadProperty (the standard
+  forbids it): when the device cannot answer it as ReadPropertyMultiple, or the request does not fit an APDU
+  or a frame, the property fails in its `Outcome` (`Error.TooLarge` when it is too large); the object list's length is limited (`MAX_LISTED_OBJECTS`).
 - Example: `read` shows lines as batches come, and has `--max-apdu N`.
 - Example: `read` needs a few requests instead of three per object (see the README for the numbers);
   `--batch N` and `--one-by-one`.

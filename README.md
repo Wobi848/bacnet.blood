@@ -133,8 +133,11 @@ fn read_name_and_value(mut client: bacnet.Client, device: bacnet.Device, object:
 `read_many` adapts to the device: when it rejects ReadPropertyMultiple (or refuses it as a service) the
 properties are read one by one, and the device is not asked for it again by this `Client`; when the answer
 does not fit in one APDU and the device cannot segment it (an Abort for a buffer overflow or for
-segmentation not supported), or is more than `MAX_ANSWER_OCTETS`, the request is halved again and again. It
-fails only with `NoAnswer` (or an `IoError`).
+segmentation not supported), or is more than `MAX_ANSWER_OCTETS`, the request is halved again and again; any
+other refusal makes it read the properties one by one. `PROPERTY_ALL`, `PROPERTY_REQUIRED` and
+`PROPERTY_OPTIONAL` are never read one by one (the standard allows only ReadPropertyMultiple for them): when
+that is not possible, they fail in their `Outcome`, with `TooLarge` when the answer is too large. It fails only
+with `NoAnswer` (or an `IoError`).
 
 For a device whose I-Am you do not receive, `client.identify(address)` asks it which device it is. To list a
 device, `client.list_objects(device)` reads the object list (whole, or index by index when the device
@@ -158,7 +161,7 @@ match on it:
 | `Device { class, code }` | the device understood and refused (Error PDU); `is_unknown_property()` tells a missing property |
 | `Rejected { reason }`, `Aborted { reason }` | Reject and Abort PDUs; `is_too_large()` tells the Aborts for a buffer overflow and for no segmentation |
 | `Segmented` | the segments of an answer contradict each other |
-| `TooLarge` | the answer is more than `MAX_ANSWER_OCTETS` |
+| `TooLarge` | the answer is more than `MAX_ANSWER_OCTETS`, or the device cannot send it; for a request that names `PROPERTY_ALL` and the like among more properties than one APDU holds |
 | `BadMessage { why }` | the answer cannot be read, or does not say what was asked |
 
 `error.show()` gives a sentence for a person. `parse` fails with `BadMessage` (a struct) for a frame that

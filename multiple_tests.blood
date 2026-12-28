@@ -124,3 +124,66 @@ test "random octets in a ReadPropertyMultiple answer never crash the parser" (se
     let _ = try parse(frame.view_of())
     assert frame.len() >= 9
 }
+
+priv fn spec_of_properties(instance: u32, count: u64) -> ReadSpec {
+    ReadSpec { object: object_of(0, instance), properties: [property_of(PROPERTY_PRESENT_VALUE) for _ in 0..count] }
+}
+
+/// The objects of each group, as "instance:properties" separated by commas, groups by "|".
+priv fn shape_of(groups: Vec<Vec<ReadSpec>>) -> str {
+    let texts: Vec<str> = []
+    for group in groups {
+        texts.push(std.text.join(["${spec.object.instance()}:${spec.properties.len()}" for spec in group], ","))
+    }
+    std.text.join(texts, "|")
+}
+
+test "requests are grouped to fit the APDU, in the order they were asked" {
+    // an object with 4 properties takes 7 + 4 * 2 = 15 octets; 4 octets of header; 50 - 4 holds 3 objects
+    let specs: Vec<ReadSpec> = [spec_of_properties(1, 4), spec_of_properties(2, 4), spec_of_properties(3, 4), spec_of_properties(4, 4)]
+    assert shape_of(split_requests(specs.view_of(), 50)) == "1:4,2:4,3:4|4:4"
+    assert shape_of(split_requests(specs.view_of(), 480)) == "1:4,2:4,3:4,4:4"
+}
+
+test "an object with more properties than a request holds is split, and its parts are put together again" {
+    // 50 - 4 - 7 leaves 39 octets for 2-octet properties: 19 in a part
+    let specs: Vec<ReadSpec> = [spec_of_properties(1, 45), spec_of_properties(2, 1)]
+    let groups = split_requests(specs.view_of(), 50)
+    assert shape_of(groups) == "1:19|1:19|1:7|2:1"
+    let pieces: Vec<ObjectResult> = []
+    for group in groups {
+        for spec in group {
+            pieces.push(ObjectResult { object: spec.object, results: [PropertyResult { property: reference.property, index: .None, outcome: .Failed(Error.NoAnswer) } for reference in spec.properties] })
+        }
+    }
+    let merged = merge_pieces(specs.view_of(), pieces)
+    assert merged.len() == 2
+    assert merged[0].object.instance() == 1 && merged[0].results.len() == 45
+    assert merged[1].object.instance() == 2 && merged[1].results.len() == 1
+}
+
+test "an object that names many properties is never split, and stands alone when it does not fit" {
+    let many: Vec<PropertyRef> = [property_of(PROPERTY_ALL)]
+    for _ in 0..40 { many.push(property_of(PROPERTY_PRESENT_VALUE)) }
+    let specs: Vec<ReadSpec> = [spec_of_properties(1, 1), ReadSpec { object: object_of(0, 2), properties: many }, spec_of_properties(3, 1)]
+    let groups = split_requests(specs.view_of(), 50)
+    assert shape_of(groups) == "1:1|2:41|3:1"
+    assert !fits_request(groups[1].view_of(), 50)
+    assert fits_request(groups[0].view_of(), 50)
+    // its answer is one piece, whatever number of results it has
+    let pieces: Vec<ObjectResult> = [
+        ObjectResult { object: object_of(0, 1), results: [PropertyResult { property: PROPERTY_PRESENT_VALUE, index: .None, outcome: .Failed(Error.NoAnswer) }] }
+        ObjectResult { object: object_of(0, 2), results: [PropertyResult { property: PROPERTY_ALL, index: .None, outcome: .Failed(Error.NoAnswer) }, PropertyResult { property: PROPERTY_OBJECT_NAME, index: .None, outcome: .Failed(Error.NoAnswer) }] }
+        ObjectResult { object: object_of(0, 3), results: [PropertyResult { property: PROPERTY_PRESENT_VALUE, index: .None, outcome: .Failed(Error.NoAnswer) }] }
+    ]
+    let merged = merge_pieces(specs.view_of(), pieces)
+    assert merged.len() == 3 && merged[1].results.len() == 2 && merged[2].object.instance() == 3
+}
+
+test "a request that no frame holds is refused with its size, never encoded" {
+    let properties: Vec<PropertyRef> = [property_of(PROPERTY_PRESENT_VALUE) for _ in 0..40_000]
+    let refused = try { read_property_multiple(.None, 1, [ReadSpec { object: object_of(0, 1), properties }])?.len() } catch {
+        RequestTooLarge { octets } => octets
+    }
+    assert refused == 7 + 2 * 40_000
+}

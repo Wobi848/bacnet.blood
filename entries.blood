@@ -161,7 +161,8 @@ pub fn EntryCursor.is_finished(cursor: EntryCursor) -> bool {
 /// The entries of the next `per_request` objects (at least one) after the cursor, and the cursor
 /// moved behind them; none when it is finished. Call it until `is_finished`, and show each batch as
 /// it comes: a device that stops answering in the middle has still given the entries before. A
-/// failure leaves the cursor where it was. The objects are asked for with ReadPropertyMultiple (see
+/// failure leaves the cursor where it was, and a batch is all or nothing: when the device stops
+/// answering in the middle of one, the entries of it that were read are not given. The objects are asked for with ReadPropertyMultiple (see
 /// `read_many` for what happens when a device cannot answer that many in one piece). A refusal is
 /// kept in the entry; only a missing answer or a broken socket fails.
 pub fn Client.read_next_entries(mut client: Client, device: Device, mut cursor: EntryCursor, per_request: u64) -> Vec<Entry> needs { Wire } fails { std.sys.IoError, Error } {

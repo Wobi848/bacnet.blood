@@ -154,18 +154,41 @@ priv fn reference_octets(reference: PropertyRef) -> u64 {
     spec_octets(ReadSpec { object: ObjectId.from_bits(0), properties: [reference] }) - SPEC_HEADER_OCTETS
 }
 
-/// True when a property of `spec` stands for several (all, required, optional): the answer then names
-/// the properties the device chose.
+/// True when a property stands for several (all, required, optional).
+priv fn is_many_property(property: u32) -> bool {
+    property == PROPERTY_ALL || property == PROPERTY_REQUIRED || property == PROPERTY_OPTIONAL
+}
+
+/// True when a property of `spec` stands for several: the answer then names the properties the
+/// device chose, and the standard allows no other way to read them than this service.
 priv fn names_many(spec: ReadSpec) -> bool {
     for reference in spec.properties {
-        if reference.property == PROPERTY_ALL || reference.property == PROPERTY_REQUIRED || reference.property == PROPERTY_OPTIONAL { return true }
+        if is_many_property(reference.property) { return true }
     }
     false
 }
 
+/// The result for a property that was not read, because of `error`.
+priv fn failed_property(reference: PropertyRef, error: Error) -> PropertyResult {
+    PropertyResult { property: reference.property, index: reference.index, outcome: .Failed(error.clone()) }
+}
+
+/// The result of an object none of whose properties was read, because of `error`.
+priv fn refused_result(spec: ReadSpec, error: Error) -> ObjectResult {
+    ObjectResult { object: spec.object, results: [failed_property(reference, error) for reference in spec.properties] }
+}
+
+/// True when a request for `specs` fits `max_apdu` octets of APDU.
+priv fn fits_request(specs: [ReadSpec], max_apdu: u64) -> bool {
+    let used = REQUEST_HEADER_OCTETS
+    for spec in specs { used += spec_octets(spec) }
+    used <= max_apdu
+}
+
 /// `specs` in groups, each of which makes a request of at most `max_apdu` octets of APDU, in the
 /// order of `specs`. An object with more properties than fit in one request is split over several
-/// groups; `merge_pieces` puts its results together again.
+/// groups; `merge_pieces` puts its results together again. A group is too large (see `fits_request`)
+/// only when it is one object that names many properties among more than fit.
 priv fn split_requests(specs: [ReadSpec], max_apdu: u64) -> Vec<Vec<ReadSpec>> {
     let budget = max_apdu.saturating_sub(REQUEST_HEADER_OCTETS)
     let groups: Vec<Vec<ReadSpec>> = []
@@ -173,10 +196,16 @@ priv fn split_requests(specs: [ReadSpec], max_apdu: u64) -> Vec<Vec<ReadSpec>> {
     let used: u64 = 0
     for spec in specs {
         let size = spec_octets(spec)
-        if size > budget && !names_many(spec) {
+        if size > budget {
             if !current.is_empty() { groups.push(current.clone()) }
             current = []
             used = 0
+            // a spec that names many properties is not split: its answer is one piece; it stays
+            // alone in a group that does not fit, and `Client.read_many` refuses that
+            if names_many(spec) {
+                groups.push([spec.clone()])
+                continue
+            }
             let pieces = pieces_of(spec, budget)
             for piece in pieces { groups.push([piece.clone()]) }
             continue

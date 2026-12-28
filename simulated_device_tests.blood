@@ -87,7 +87,13 @@ pub enum Scenario {
     /// same invoke ID as long as it is in that answer, and sends the rest of it when a request with
     /// another comes, before the new answer.
     SegmentsStall
+    /// ... and the first segment of its first answer arrives `SLOW_START_NS` after the request, late
+    /// for the next segment but not for the request.
+    SegmentsSlowStart
 }
+
+/// How long the first segment of a `SegmentsSlowStart` plant takes to arrive.
+pub const SLOW_START_NS: u64 = 10_000_000_000
 
 pub const PLANT_INSTANCE: u32 = 1001
 pub const PLANT_NAME: str = "AHU-01"
@@ -143,7 +149,7 @@ pub fn play(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8], 
         .WholeListResources => if is_whole_list(frame) { refuse(to, frame, error_ack(invoke_of(frame), 3, 18)) } else { plant_answers(to, frame) }
         .WholeListDropped => if is_whole_list(frame) { [] } else { plant_answers(to, frame) }
         .DiesAfterTwo => if sent >= 2 { [] } else { plant_answers(to, frame) }
-        .Segmented | .SegmentLost | .SegmentsWindowLost | .SegmentAckLost | .SegmentsTwice | .SegmentsEndless | .SegmentsEmpty | .SegmentsDrip | .SegmentsThenSilence | .SegmentsStall => segmenting(scenario, to, frame, mut pending)
+        .Segmented | .SegmentLost | .SegmentsWindowLost | .SegmentAckLost | .SegmentsTwice | .SegmentsEndless | .SegmentsEmpty | .SegmentsDrip | .SegmentsThenSilence | .SegmentsStall | .SegmentsSlowStart => segmenting(scenario, to, frame, mut pending)
     }
 }
 
