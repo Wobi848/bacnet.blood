@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Builds bacnet_reader and runs the checks against the simulated devices and the reference
+# implementations, in parts that run at the same time, each in a network namespace of its own:
+#
+#   tests/devices.sh   bacnetio's plant and controller and the server of bacnet-stack: scan and read,
+#                      compared with bacnetio, segments, broadcasts, the port not shared
+#   tests/subnets.sh   two subnets joined by a router: a search from the other subnet finds nothing,
+#                      a search as a foreign device through the BBMD of bacnet-stack finds the devices
+#
+# Each part writes a log of its own, shown in order when all are done; the run fails when a part does.
+# It takes well under a minute.
+#
+# Usage: tests/simulators.sh
+#   BACNET_SIMULATORS=DIR   the bacnetio simulators elsewhere
+#   BACNET_STACK=DIR        bacnet-stack elsewhere (its bin/bacserv is used)
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=tests/lib.sh
+. "$root/tests/lib.sh"
+
+export PATH="$HOME/.blood/bin:$PATH"
+(cd "$root" && blood build bacnet_reader.main -o bacnet_reader >/dev/null) || fail "blood build failed"
+export BACNET_READER=$root/bacnet_reader
+
+log_dir=$(mktemp -d "${TMPDIR:-/tmp}/bacnet-blood-parts.XXXXXX")
+part_pids=()
+stop_parts() {
+    [ "${#part_pids[@]}" -eq 0 ] || kill "${part_pids[@]}" 2>/dev/null || true
+    rm -rf "$log_dir"
+}
+trap stop_parts EXIT
+trap 'exit 130' INT TERM HUP
+
+parts=(devices subnets)
+for part in "${parts[@]}"; do
+    "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
+    part_pids+=("$!")
+done
+failed=""
+for index in "${!parts[@]}"; do
+    wait "${part_pids[$index]}" || failed="$failed ${parts[$index]}"
+done
+part_pids=()
+for part in "${parts[@]}"; do
+    cat "$log_dir/$part.log"
+done
+[ -z "$failed" ] || fail "these parts failed:$failed"
+echo "ok: all parts passed"

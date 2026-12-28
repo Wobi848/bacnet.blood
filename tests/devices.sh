@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds bacnet_reader, starts the simulated plant (device 1001 "AHU-01", port 47808) and the
+# The checks against the simulated devices: starts the simulated plant (device 1001 "AHU-01", port 47808) and the
 # simulated controller (device 21, port 47809) from bacnetio's examples, and checks that
 # `bacnet_reader scan` and `bacnet_reader read` show what `bacnetio` shows for the same devices.
 #
@@ -40,54 +40,41 @@
 # The devices have ports of their own, so the checks of one device run beside those of the others
 # (each group writes a log of its own, shown in order at the end). The whole run takes well under a minute.
 #
-# Usage: tests/simulators.sh
+# This is one part of tests/simulators.sh, which builds the example and runs the parts side by side,
+# each in a network namespace of its own. It can be run alone once `bacnet_reader` is built.
+#
+# Usage: tests/devices.sh
 #   BACNET_SIMULATORS=DIR   the bacnetio simulators elsewhere
 #   BACNET_STACK=DIR        bacnet-stack elsewhere (its bin/bacserv is used)
+#   BACNET_READER=FILE      the built example
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=tests/lib.sh
+. "$root/tests/lib.sh"
 simulators=${BACNET_SIMULATORS:-$HOME/.cache/bacnet-blood-simulators/debug}
 stack_server=${BACNET_STACK:-$HOME/.cache/bacnet-stack}/bin/bacserv
-reader=$root/bacnet_reader
+reader=${BACNET_READER:-$root/bacnet_reader}
 outer_ip=10.77.0.2
 inner_ip=10.77.0.1
 inner_broadcast=10.77.0.255
 value_drift=1.0
 
-fail() {
-    echo "tests/simulators.sh: FAILED: $*" >&2
-    exit 1
-}
-
 for program in examples/simulated_plant examples/simulated_controller bacnetio; do
     [ -x "$simulators/$program" ] || fail "$simulators/$program is missing; build the bacnetio simulators first (set BACNET_SIMULATORS to their folder)"
 done
 [ -x "$stack_server" ] || fail "$stack_server is missing; build bacnet-stack first (set BACNET_STACK to its folder)"
-for tool in unshare nsenter ip awk socat; do
-    command -v "$tool" >/dev/null || fail "$tool is needed and not installed"
-done
+require_tools unshare nsenter ip awk socat
+[ -x "$reader" ] || fail "$reader is missing; run tests/simulators.sh, which builds it"
+enter_namespace "$@"
 
-if [ -z "${BACNET_BLOOD_IN_NAMESPACE:-}" ]; then
-    export PATH="$HOME/.blood/bin:$PATH"
-    (cd "$root" && blood build bacnet_reader.main -o bacnet_reader >/dev/null) || fail "blood build failed"
-    exec unshare -Urn env BACNET_BLOOD_IN_NAMESPACE=1 "$0" "$@"
-fi
-
-work=$(mktemp -d "${TMPDIR:-/tmp}/bacnet-blood-sim.XXXXXX")
-pids=""
-cleanup() {
-    # shellcheck disable=SC2086
-    [ -z "$pids" ] || kill $pids 2>/dev/null || true
-    rm -rf "$work"
-}
-trap cleanup EXIT
-trap 'exit 130' INT TERM HUP
+start_work_dir
 
 # --- the two networks -------------------------------------------------------------------------
 ip link set lo up
 unshare -n sleep 300 &
 holder=$!
-pids="$holder"
+remember_pid "$holder"
 for _ in $(seq 50); do
     [ "$(readlink /proc/$holder/ns/net)" != "$(readlink /proc/$$/ns/net)" ] && break
     sleep 0.1
@@ -100,12 +87,12 @@ nsenter -t "$holder" -n sh -c "ip link set lo up; ip addr add $inner_ip/24 dev v
 
 # `timeout` ends a simulator that survives a failed cleanup, and passes our kill on to it.
 nsenter -t "$holder" -n timeout 120 "$simulators/examples/simulated_plant" "$inner_ip" 47808 >"$work/plant.log" 2>&1 &
-pids="$pids $!"
+remember_pid "$!"
 nsenter -t "$holder" -n timeout 120 "$simulators/examples/simulated_controller" "$inner_ip" 47809 >"$work/controller.log" 2>&1 &
-pids="$pids $!"
+remember_pid "$!"
 # the server of bacnet-stack takes its port and interface from the environment
 nsenter -t "$holder" -n env BACNET_IP_PORT=47811 BACNET_IFACE=veth1 timeout 120 "$stack_server" 3001 Stack-3001 >"$work/stack.log" 2>&1 &
-pids="$pids $!"
+remember_pid "$!"
 for _ in $(seq 50); do
     grep -q "Simulated device" "$work/plant.log" && grep -q "Simulated controller" "$work/controller.log" && break
     sleep 0.1
