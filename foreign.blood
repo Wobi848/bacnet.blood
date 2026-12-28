@@ -1,0 +1,157 @@
+/// Foreign device registration and the diagnosis of a BBMD (ASHRAE 135, annex J): a host on a subnet
+/// without a BBMD of its own registers with one elsewhere, and searches through it. Nothing here
+/// changes a device's objects or a BBMD's Broadcast Distribution Table; a registration is a request to
+/// the BBMD, made only when the caller asks for it.
+namespace bacnet
+
+
+/// A host that is registered with a BBMD, and until when. Made by `Client.register_foreign_device`.
+///
+/// **What happens when the renewal is missed:** the BBMD forgets the host once the time to live and its
+/// grace period of 30 seconds have passed. From then on it forwards no broadcast to the host and refuses
+/// to distribute one for it (`RESULT_DISTRIBUTE_REFUSED`). `search_through` does not wait for that: when the
+/// time to live has passed it fails with `Error.Expired` and sends nothing. Nothing renews a registration
+/// by itself (there is no thread); the caller calls `Client.keep_registered` between its other work,
+/// or `Client.register_foreign_device` again.
+@derive(Eq)
+pub struct Registration {
+    /// The BBMD the host is registered with.
+    pub bbmd: std.sys.SocketAddr
+    /// The address of this host as the BBMD sees it: the address of the entry in its table.
+    pub own: std.sys.SocketAddr
+    /// The time to live that was asked for, in seconds.
+    pub time_to_live: u16
+    /// The `Wire` clock when the request that was answered was first sent.
+    priv registered_at: u64
+}
+
+/// How long the registration lasts yet, in nanoseconds of the `Wire` clock; 0 once it has run out.
+/// It counts from the first sending of the request that was answered, so it is never too long.
+pub fn Registration.remaining_ns(registration: Registration) -> u64 needs { Wire } {
+    let lasts_until = registration.registered_at.saturating_add(registration.time_to_live.to_u64() * NANOS_PER_SECOND)
+    let now = Wire.now()
+    if now >= lasts_until { return 0 }
+    lasts_until - now
+}
+
+/// Whether half of the time to live has passed, which is when `Client.keep_registered` renews. A registration
+/// that has run out is due as well.
+pub fn Registration.is_due(registration: Registration) -> bool needs { Wire } {
+    registration.remaining_ns() <= registration.time_to_live.to_u64() * NANOS_PER_SECOND / 2
+}
+
+/// Registers this host as a foreign device with the BBMD at `bbmd` for `time_to_live` seconds (1 to 65,535),
+/// and waits for its answer as `Client.options` say. `own` is this host's address as the BBMD sees it
+/// (after a NAT, the address outside); it names the entry that `Client.unregister` deletes. It fails with
+/// `Error.OutOfRange` for a time to live of 0 or an `own` that is not IPv4 (nothing is sent), with
+/// `Error.BbmdRefused` when the BBMD says no (`RESULT_REGISTER_REFUSED`: it takes no foreign devices, or its
+/// table is full) and with `Error.NoAnswer` when it does not answer. A BVLC-Result counts only when it
+/// comes from `bbmd`.
+pub fn Client.register_foreign_device(mut client: Client, own: std.sys.SocketAddr, bbmd: std.sys.SocketAddr, time_to_live: u16) -> Registration needs { Wire } fails { std.sys.IoError, Error } {
+    if time_to_live == 0 || !own.is_v4() { fail Error.OutOfRange }
+    let registered_at = Wire.now()
+    let _ = client.ask_bbmd(bbmd, register_foreign_device(time_to_live).view_of(), .Registered)?
+    Registration { bbmd, own, time_to_live, registered_at }
+}
+
+/// The renewal step: registers again when the registration is due (`Registration.is_due`), and says
+/// whether it did. Call it between other work, at least as often as half of the time to live; it never waits
+/// for more than one request. When the registration has run out already it is made again here. A renewal
+/// that fails leaves `registration` as it was.
+pub fn Client.keep_registered(mut client: Client, mut registration: Registration) -> bool needs { Wire } fails { std.sys.IoError, Error } {
+    if !registration.is_due() { return false }
+    registration = client.register_foreign_device(registration.own, registration.bbmd, registration.time_to_live)?
+    true
+}
+
+/// Deletes this host's entry from the BBMD's Foreign Device Table (Delete-Foreign-Device-Table-Entry), for
+/// when the program is finished. It fails with `Error.BbmdRefused` (`RESULT_DELETE_ENTRY_REFUSED`) when the BBMD
+/// does not delete the entry, also when it has none (it ran out); after that no search through the BBMD works.
+pub fn Client.unregister(mut client: Client, registration: Registration) needs { Wire } fails { std.sys.IoError, Error } {
+    let _ = client.ask_bbmd(registration.bbmd, delete_foreign_entry(registration.own)?.view_of(), .Deleted)?
+}
+
+/// The Broadcast Distribution Table of the BBMD at `bbmd`, for diagnosis. It is only read; this library
+/// never writes it. A BBMD may keep its table to itself: `Error.BbmdRefused` with
+/// `RESULT_READ_BROADCAST_TABLE_REFUSED`.
+pub fn Client.read_broadcast_table(mut client: Client, bbmd: std.sys.SocketAddr) -> Vec<BroadcastEntry> needs { Wire } fails { std.sys.IoError, Error } {
+    match client.ask_bbmd(bbmd, read_broadcast_table().view_of(), .BroadcastTable)? {
+        .BroadcastTable { entries } => entries
+        _ => []
+    }
+}
+
+/// The Foreign Device Table of the BBMD at `bbmd`, for diagnosis (`Error.BbmdRefused` with
+/// `RESULT_READ_FOREIGN_TABLE_REFUSED` when the BBMD keeps it to itself).
+pub fn Client.read_foreign_table(mut client: Client, bbmd: std.sys.SocketAddr) -> Vec<ForeignEntry> needs { Wire } fails { std.sys.IoError, Error } {
+    match client.ask_bbmd(bbmd, read_foreign_table().view_of(), .ForeignTable)? {
+        .ForeignTable { entries } => entries
+        _ => []
+    }
+}
+
+/// Who-Is as a foreign device: Distribute-Broadcast-To-Network to the BBMD, which broadcasts it on its
+/// network and to the other BBMDs; the answers come back as Forwarded-NPDUs (or direct), and are
+/// collected for `wait_ns` like those of `search_for`. It fails with `Error.Expired` and sends nothing
+/// when the registration has run out, and with `Error.BbmdRefused` (`RESULT_DISTRIBUTE_REFUSED`) when the
+/// BBMD does not know the host. A result counts only when it comes from the BBMD of `registration`.
+pub fn search_through(registration: Registration, query: Query, wait_ns: u64) -> Vec<Device> needs { Wire } fails { std.sys.IoError, Error } {
+    if registration.remaining_ns() == 0 { fail Error.Expired }
+    Wire.send(registration.bbmd, distribute_who_is(query).view_of())?
+    let found = collect_devices(query, wait_ns, .Some(registration.bbmd))?
+    if found.refused is .Some(code) { fail Error.BbmdRefused { code } }
+    found.devices
+}
+
+/// What a request to a BBMD is waiting for.
+@derive(Copy)
+priv enum Expected {
+    /// The result of a registration.
+    Registered
+    /// The result of the deletion of an entry.
+    Deleted
+    BroadcastTable
+    ForeignTable
+}
+
+/// The code with which the BBMD refuses what was asked for.
+priv fn Expected.refusal(expected: Expected) -> u16 {
+    match expected {
+        .Registered => RESULT_REGISTER_REFUSED
+        .Deleted => RESULT_DELETE_ENTRY_REFUSED
+        .BroadcastTable => RESULT_READ_BROADCAST_TABLE_REFUSED
+        .ForeignTable => RESULT_READ_FOREIGN_TABLE_REFUSED
+    }
+}
+
+/// Whether `answer` is the answer to the request: its table, or a result that is a success or the refusal of
+/// that request. A result of another request (one that arrives late) is not.
+priv fn Expected.is_answered_by(expected: Expected, answer: Answer) -> bool {
+    match answer {
+        .BvlcResult { code } => code == RESULT_SUCCESS && (expected is .Registered || expected is .Deleted) || code == expected.refusal()
+        .BroadcastTable { .. } => expected is .BroadcastTable
+        .ForeignTable { .. } => expected is .ForeignTable
+        _ => false
+    }
+}
+
+/// Sends `frame` to the BBMD and waits for what is `expected`, from the BBMD only, as often as `options` say.
+/// A refusal is an error.
+priv fn Client.ask_bbmd(client: Client, bbmd: std.sys.SocketAddr, frame: [u8], expected: Expected) -> Answer needs { Wire } fails { std.sys.IoError, Error } {
+    let attempts = if client.options.attempts == 0 { 1 } else { client.options.attempts }
+    for _ in 0..attempts {
+        Wire.send(bbmd, frame)?
+        let end = Wire.now().saturating_add(client.options.timeout_ns)
+        loop {
+            let now = Wire.now()
+            if now >= end { break }
+            let .Some(datagram) = Wire.receive(end - now)? else { continue }
+            if datagram.from != bbmd { continue }
+            let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
+            if !expected.is_answered_by(incoming.answer) { continue }
+            if incoming.answer is .BvlcResult { code } && code != RESULT_SUCCESS { fail Error.BbmdRefused { code } }
+            return incoming.answer
+        }
+    }
+    fail Error.NoAnswer
+}

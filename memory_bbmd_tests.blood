@@ -1,0 +1,161 @@
+/// A BBMD in memory for the tests, on the network of `Wire.Memory`: what the client sends to the
+/// BBMD's address is answered by `bbmd_reply`; time is virtual and moves only while the client waits.
+/// Two devices sit behind it: 1001, which keeps to the range of a Who-Is, and 5000, which answers
+/// every Who-Is whatever its range, as a faulty device would.
+namespace bacnet
+
+/// What a BBMD keeps an entry longer than its time to live (annex J.5.2.3).
+const BBMD_GRACE_SECONDS: u64 = 30
+const CHATTY_INSTANCE: u32 = 5000
+
+/// What the BBMD in memory does.
+@derive(Copy)
+pub enum BbmdBehaviour {
+    /// Registers, gives its tables, distributes broadcasts for a registered host, forgets an entry after
+    /// its time to live and the grace period.
+    Accepts
+    /// Refuses everything with the NAK of the function (this is also what a BBMD whose table is full says).
+    Refuses
+    /// Never answers.
+    Silent
+    /// Says "success" to a registration but keeps no entry, as a BBMD that was restarted would.
+    Forgets
+    /// Answers every frame with a success, from an address that is not the BBMD's.
+    Impostor
+    /// Answers every frame with frames that are cut off or do not follow the encoding.
+    Garbles
+}
+
+pub fn bbmd_address() -> std.sys.SocketAddr { address(100) }
+
+/// The address of the host that is a foreign device in the tests.
+pub fn own_address() -> std.sys.SocketAddr { address(50) }
+
+priv struct BbmdState {
+    now: u64
+    inbox: Vec<Datagram>
+    read: u64
+    /// Until when the BBMD keeps the foreign device's entry; 0 for no entry.
+    registered_until: u64
+}
+
+pub layer Wire.MemoryBbmd(behaviour: BbmdBehaviour): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<BbmdState>> =
+        std.sync.Shared.new_mutex<BbmdState>(BbmdState { now: 0, inbox: [], read: 0, registered_until: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<BbmdState, ()>(state) { mut memory =>
+            if to != bbmd_address() { return }
+            let from = if behaviour is .Impostor { address(77) } else { bbmd_address() }
+            for reply in bbmd_reply(behaviour, memory.now, frame, mut memory.registered_until) {
+                memory.inbox.push(Datagram { from, frame: reply.clone() })
+            }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<BbmdState, Option<Datagram>>(state) { mut memory =>
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .Some(_) {
+                memory.read += 1
+                return next
+            }
+            memory.now += timeout_ns
+            .None
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<BbmdState, u64>(state) { mut memory => memory.now }
+    }
+}
+
+priv fn bbmd_reply(behaviour: BbmdBehaviour, now: u64, frame: [u8], mut registered_until: u64) -> Vec<Vec<u8>> {
+    if behaviour is .Silent || frame.len() < 4 { return [] }
+    if behaviour is .Impostor { return [result_frame(RESULT_SUCCESS)] }
+    if behaviour is .Garbles {
+        return [
+            b"\x81\x00\x00\x05\x00".to_vec()
+            b"\x81\x03\x00\x0d\x0a\x00\x00\x01\xba\xc0\xff\xff\xff".to_vec()
+            b"\x81\x07\x00\x0f\x0a\x00\x00\x09\xba\xc0\x00\x3c\x00\x2d\x00".to_vec()
+            b"\x81\x0b\x00\x40\x01".to_vec()
+        ]
+    }
+    let refuses = behaviour is .Refuses
+    let is_registered = registered_until > now
+    match frame[1] {
+        0x05 => {
+            if refuses { return [result_frame(RESULT_REGISTER_REFUSED)] }
+            if behaviour is .Accepts { registered_until = now + (number_at(frame, 4, 2) + BBMD_GRACE_SECONDS) * NANOS_PER_SECOND }
+            [result_frame(RESULT_SUCCESS)]
+        }
+        0x08 => {
+            if !is_registered { return [result_frame(RESULT_DELETE_ENTRY_REFUSED)] }
+            registered_until = 0
+            [result_frame(RESULT_SUCCESS)]
+        }
+        0x02 => if refuses { [result_frame(RESULT_READ_BROADCAST_TABLE_REFUSED)] } else { [b"\x81\x03\x00\x0e\x0a\x00\x00\x01\xba\xc0\xff\xff\xff\x00".to_vec()] }
+        0x06 => if refuses { [result_frame(RESULT_READ_FOREIGN_TABLE_REFUSED)] } else { [b"\x81\x07\x00\x0e\x0a\x00\x00\x32\xba\xc0\x00\x3c\x00\x2d".to_vec()] }
+        0x09 => if is_registered && !refuses { distributed_answers(frame) } else { [result_frame(RESULT_DISTRIBUTE_REFUSED)] }
+        _ => []
+    }
+}
+
+priv fn result_frame(code: u16) -> Vec<u8> {
+    let frame = std.bytes.Bytes.new()
+    frame.push_bytes(b"\x81\x00\x00\x06")
+    frame.push_u16_be(code)
+    frame.view_of().to_vec()
+}
+
+/// What the devices behind the BBMD answer to a Distribute-Broadcast-To-Network of a Who-Is: Forwarded-NPDUs
+/// of their I-Am, the original source being the device.
+priv fn distributed_answers(frame: [u8]) -> Vec<Vec<u8>> {
+    let answers: Vec<Vec<u8>> = []
+    let instance = PLANT_INSTANCE.to_u64()
+    let limits = limits_of(frame)
+    if instance >= limits.0 && instance <= limits.1 { answers.push(handed_on(address(5), i_am(PLANT_INSTANCE, .None))) }
+    answers.push(handed_on(address(6), i_am(CHATTY_INSTANCE, .None)))
+    answers
+}
+
+/// The limits of the Who-Is in a Distribute-Broadcast-To-Network, or all instances: the NPDU has 6 octets of
+/// header and the request 2 more, then the limits as context tags 0 and 1.
+priv fn limits_of(frame: [u8]) -> (u64, u64) {
+    let at: u64 = 12
+    if frame.len() <= at { return (0, MAX_OBJECT_INSTANCE.to_u64()) }
+    let low_length = (frame[at] & 7).to_u64()
+    let high_at = at + 1 + low_length
+    let high_length = (frame[high_at] & 7).to_u64()
+    (number_at(frame, at + 1, low_length), number_at(frame, high_at + 1, high_length))
+}
+
+/// A frame of a device as a BBMD hands it on (annex J.2.5): the header of a Forwarded-NPDU and the
+/// original source, then what the device sent from its NPDU on.
+priv fn handed_on(origin: std.sys.SocketAddr, frame: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x81\x04")
+    out.push_u16_be((frame.len() + 6).to_u16())
+    let .V4(ip) = origin.ip() else { return [] }
+    out.push_u32_be(ip.bits())
+    out.push_u16_be(origin.port())
+    out.push_bytes(frame[4..frame.len()])
+    out.view_of().to_vec()
+}
+
+/// What the BBMD in memory sent next, or `.Other` when it sent nothing.
+fn next_answer() -> Answer needs { Wire } fails { std.sys.IoError, BadMessage } {
+    let .Some(datagram) = Wire.receive(1)? else { return .Other }
+    parse(datagram.frame.view_of())?.answer
+}
+
+test "the BBMD in memory registers a host and distributes for it only while the entry lasts" {
+    provide { Wire.MemoryBbmd(.Accepts) } {
+        Wire.send(bbmd_address(), register_foreign_device(10).view_of())?
+        assert next_answer()? is .BvlcResult { code } && code == RESULT_SUCCESS
+        Wire.send(bbmd_address(), distribute_who_is(Query.everyone()).view_of())?
+        assert Wire.receive(1)? is .Some(_)
+        assert Wire.receive(1)? is .Some(_)
+        // 10 s and the grace period of 30 s
+        assert Wire.receive(41 * NANOS_PER_SECOND)? is .None
+        Wire.send(bbmd_address(), distribute_who_is(Query.everyone()).view_of())?
+        assert next_answer()? is .BvlcResult { code } && code == RESULT_DISTRIBUTE_REFUSED
+    }
+}

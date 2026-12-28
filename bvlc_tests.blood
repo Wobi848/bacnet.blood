@@ -94,6 +94,7 @@ test "an I-Am forwarded by a BBMD names the original source" {
 
 test "random octets after a management header never crash the parser" {
     let functions: [u8] = [0, 2, 3, 4, 5, 6, 7, 8, 9]
+    let tried: u64 = 0
     for function in functions {
         for length in 0..16 {
             let frame = std.bytes.Bytes.new()
@@ -102,6 +103,8 @@ test "random octets after a management header never crash the parser" {
             frame.push_u16_be((length + 4).to_u16())
             for i in 0..length { frame.push_byte((i * 37 + function.to_u64() * 11).to_u8()) }
             let _ = try parse(frame.view_of())
+            tried += 1
         }
     }
+    assert tried == 9 * 16
 }

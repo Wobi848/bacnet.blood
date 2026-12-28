@@ -35,7 +35,7 @@ pub const RESULT_DISTRIBUTE_REFUSED: u16 = 0x0060
 
 /// One entry of a BBMD's Broadcast Distribution Table (annex J.2.3): another BBMD, and the mask that
 /// says which of that BBMD's network is reached by a broadcast.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct BroadcastEntry {
     pub address: std.sys.SocketAddr
     pub mask: std.sys.Ipv4Addr
@@ -44,7 +44,7 @@ pub struct BroadcastEntry {
 /// One entry of a BBMD's Foreign Device Table (annex J.2.8): a foreign device that is registered, the
 /// time to live it asked for and the seconds the BBMD still keeps it (the BBMD adds a grace period of
 /// 30 seconds to the time to live, so `remaining` may be above `time_to_live`).
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct ForeignEntry {
     pub address: std.sys.SocketAddr
     pub time_to_live: u16
