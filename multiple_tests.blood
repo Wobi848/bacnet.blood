@@ -12,7 +12,7 @@ priv fn property_of(property: u32) -> PropertyRef {
 }
 
 test "ReadPropertyMultiple of one property of one object" {
-    let frame = read_property_multiple(.None, 3, [spec_of(0, 5, [property_of(PROPERTY_PRESENT_VALUE)])])
+    let frame = read_property_multiple(.None, 3, [spec_of(0, 5, [property_of(PROPERTY_PRESENT_VALUE)])])?
     assert frame.view_of().eq(b"\x81\x0a\x00\x13\x01\x04\x02\x65\x03\x0e\x0c\x00\x00\x00\x05\x1e\x09\x55\x1f")
 }
 
@@ -21,13 +21,13 @@ test "ReadPropertyMultiple of several properties of several objects, with an ind
         spec_of(0, 5, [property_of(PROPERTY_OBJECT_NAME), property_of(PROPERTY_PRESENT_VALUE)])
         spec_of(8, 1001, [PropertyRef { property: PROPERTY_OBJECT_LIST, index: .Some(0) }])
     ]
-    let frame = read_property_multiple(.None, 4, specs)
+    let frame = read_property_multiple(.None, 4, specs)?
     assert frame.view_of().eq(b"\x81\x0a\x00\x20\x01\x04\x02\x65\x04\x0e\x0c\x00\x00\x00\x05\x1e\x09\x4d\x09\x55\x1f\x0c\x02\x00\x03\xe9\x1e\x09\x4c\x19\x00\x1f")
 }
 
 test "ReadPropertyMultiple behind a router goes to the router with the station" {
     let station = Station { network: 42, address: [9] }
-    let frame = read_property_multiple(.Some(station), 1, [spec_of(0, 5, [property_of(PROPERTY_PRESENT_VALUE)])])
+    let frame = read_property_multiple(.Some(station), 1, [spec_of(0, 5, [property_of(PROPERTY_PRESENT_VALUE)])])?
     assert frame.view_of().eq(b"\x81\x0a\x00\x18\x01\x24\x00\x2a\x01\x09\xff\x02\x65\x01\x0e\x0c\x00\x00\x00\x05\x1e\x09\x55\x1f")
 }
 

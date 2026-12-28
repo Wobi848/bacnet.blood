@@ -9,10 +9,19 @@ pub const ERROR_CODE_UNKNOWN_PROPERTY: u64 = 32
 /// The error class "services": the device cannot do the service, as opposed to this one request.
 const ERROR_CLASS_SERVICES: u64 = 5
 
+/// The error code "service-request-denied" of the class services.
+const ERROR_CODE_SERVICE_REQUEST_DENIED: u64 = 29
+/// The Reject reason "unrecognized-service" (clause 18.9): the device does not know the service.
+const REJECT_REASON_UNRECOGNIZED_SERVICE: u64 = 9
+/// The Reject reason of a request that does not fit the device's buffer.
+const REJECT_REASON_BUFFER_OVERFLOW: u64 = 1
+
 /// The Abort reason of a device whose answer does not fit in one APDU.
 pub const ABORT_REASON_BUFFER_OVERFLOW: u64 = 1
 /// The Abort reason of a device that cannot send the answer in segments.
 pub const ABORT_REASON_SEGMENTATION_NOT_SUPPORTED: u64 = 4
+/// The Abort reason of a device whose answer would be longer than its APDU allows even in segments.
+pub const ABORT_REASON_APDU_TOO_LONG: u64 = 11
 
 /// What went wrong with one request. A broken socket is not in here: it fails as `std.sys.IoError`.
 @derive(Eq)
@@ -55,10 +64,21 @@ pub fn Error.is_unknown_property(error: Error) -> bool {
 }
 
 /// True when a device could not send an answer in one piece, so a smaller request may work: it
-/// aborted for a buffer overflow or for no segmentation (clause 18.8, reasons 1 and 4), or the
-/// answer is larger than this library takes.
+/// aborted for a buffer overflow, no segmentation or an APDU that is too long (clause 18.8, reasons
+/// 1, 4 and 11), rejected the request for a buffer overflow, or the answer is larger than this
+/// library takes.
 pub fn Error.is_too_large(error: Error) -> bool {
-    error is .TooLarge || (error is .Aborted { reason } && (reason == ABORT_REASON_BUFFER_OVERFLOW || reason == ABORT_REASON_SEGMENTATION_NOT_SUPPORTED))
+    if error is .Rejected { reason } { return reason == REJECT_REASON_BUFFER_OVERFLOW }
+    if error is .Aborted { reason } { return reason == ABORT_REASON_BUFFER_OVERFLOW || reason == ABORT_REASON_SEGMENTATION_NOT_SUPPORTED || reason == ABORT_REASON_APDU_TOO_LONG }
+    error is .TooLarge
+}
+
+/// True when a device says it does not do the service at all: it rejected it as an unrecognized
+/// service, or refused it with "service request denied" of the class services. Every other refusal
+/// is about the one request.
+priv fn is_unsupported_service(error: Error) -> bool {
+    if error is .Rejected { reason } { return reason == REJECT_REASON_UNRECOGNIZED_SERVICE }
+    error is .Device { class, code } && class == ERROR_CLASS_SERVICES && code == ERROR_CODE_SERVICE_REQUEST_DENIED
 }
 
 /// An error class and code as text, with the names that matter when reading.

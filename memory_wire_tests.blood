@@ -10,24 +10,39 @@ priv struct MemoryState {
     inbox: Vec<Datagram>
     read: u64
     /// What the devices keep between two calls of `play`.
-    pending: Vec<u8>
+    pending: Transaction
+    /// When the plant sends its window again, if no SegmentACK comes before.
+    repeat_at: u64
 }
 
 pub layer Wire.Memory(scenario: Scenario): Wire {
     let state: std.sync.Shared<std.sync.Mutex<MemoryState>> =
-        std.sync.Shared.new_mutex<MemoryState>(MemoryState { sent: 0, now: 0, inbox: [], read: 0, pending: [] })
+        std.sync.Shared.new_mutex<MemoryState>(MemoryState { sent: 0, now: 0, inbox: [], read: 0, pending: no_transaction(), repeat_at: 0 })
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
         std.sync.Shared.with_mutex<MemoryState, ()>(state) { mut memory =>
             let replies = play(scenario, memory.sent, to, frame, mut memory.pending)
             memory.sent += 1
             for reply in replies { memory.inbox.push(reply.clone()) }
+            if memory.pending.active { memory.repeat_at = memory.now + PLANT_SEGMENT_TIMEOUT_NS }
         }
     }
     fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
         std.sync.Shared.with_mutex<MemoryState, Option<Datagram>>(state) { mut memory =>
-            let next = memory.inbox.get_cloned(memory.read)
-            if next is .None { memory.now += timeout_ns } else { memory.read += 1 }
-            next
+            let deadline = memory.now + timeout_ns
+            loop {
+                let next = memory.inbox.get_cloned(memory.read)
+                if next is .Some(_) {
+                    memory.read += 1
+                    return next
+                }
+                // the plant may send a window again before the wait is over
+                if !memory.pending.active || memory.repeat_at > deadline { break }
+                if memory.repeat_at > memory.now { memory.now = memory.repeat_at }
+                for reply in plant_repeats(scenario, mut memory.pending) { memory.inbox.push(reply.clone()) }
+                memory.repeat_at = memory.now + PLANT_SEGMENT_TIMEOUT_NS
+            }
+            memory.now = deadline
+            .None
         }
     }
     fn now() -> u64 {

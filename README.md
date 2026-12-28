@@ -138,8 +138,11 @@ fails only with `NoAnswer` (or an `IoError`).
 
 For a device whose I-Am you do not receive, `client.identify(address)` asks it which device it is. To list a
 device, `client.list_objects(device)` reads the object list (whole, or index by index when the device
-cannot send it in one piece) and `client.read_entries(device, objects, per_request)` gives each object with
-its name and present value, `per_request` objects in a request (`OBJECTS_PER_REQUEST` is a good start); a
+cannot send it in one piece or fails otherwise) and `client.read_entries(device, objects, per_request)` gives each
+object with its name and present value, `per_request` objects in a request (`OBJECTS_PER_REQUEST` is a good
+start); `client.read_next_entries(device, mut cursor, per_request)` with an `EntryCursor` does it batch by batch, so a
+program can show lines as they come; requests are kept within the device's maximum APDU (`Device.max_apdu`, 480
+octets when unknown) and `Options.max_apdu` says how large an answer may be before the device segments it. A
 refusal of one object is kept in the entry's `problems` and the list goes on. `client.count_objects(device)`
 and `client.read_entry(device, index)` (index from 1) do the same one object at a time.
 `client.name_devices(devices)` names the result of a search.
@@ -202,7 +205,7 @@ blood build bacnet_reader.main -o bacnet_reader
 bacnet_reader scan [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S]
 
 # list the objects of one device: type and instance, name, present value
-bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one]
+bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
 ```
 
 - Output is tab-separated on stdout; counts and warnings go to stderr.
@@ -260,12 +263,14 @@ network is not listed, and that `read` works while another program holds the bro
 values are compared is written at the top of the script. It fails when the simulators are missing;
 `BACNET_SIMULATORS=DIR` points to another folder.
 
-None of the reference devices sends an answer in segments: the bacnet-stack server answers a request that does
-not fit one APDU with an Abort for "segmentation not supported", also when built with
-`make server-segmentation`, and the answers of the bacnetio simulators that were looked at came in one piece. So against them the reader
-meets the fallbacks (the request halved, the object list index by index, single reads); putting segments
-together is covered by the unit tests only (`segment_tests.blood`, and the in-memory plant of
-`simulated_multiple_tests.blood`, which segments, loses and repeats segments, never ends and falls silent).
+The bacnet-stack server does not send segments: it answers a request that does not fit one APDU with an Abort
+for "segmentation not supported", also when built with `make server-segmentation`, so against it the reader
+meets the fallbacks (the request halved, the object list index by index, single reads). The bacnetio plant
+(device 1001, Segmentation::BOTH) does send them, with a window of 1, as soon as an answer is larger than the maximum APDU
+the request names: the script reads it with `read --max-apdu 50`, compares the objects with the unsegmented
+read and checks on the interface that segments and SegmentACKs went to and fro. Losing, repeating and never
+ending segments is covered by the unit tests (`segment_tests.blood`, and the in-memory plant of
+`simulated_multiple_tests.blood`).
 
 ## Layout
 

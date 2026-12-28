@@ -4,12 +4,31 @@ namespace bacnet
 
 const DEFAULT_TIMEOUT_NS: u64 = 1_000_000_000
 const DEFAULT_ATTEMPTS: u64 = 3
+/// Tseg of clause 5.4: how long a device waits for an acknowledgement of a segment, two seconds unless
+/// the network says otherwise.
+const DEFAULT_SEGMENT_TIMEOUT_NS: u64 = 2_000_000_000
+/// How many times Tseg a client waits for the next segment of an answer (clause 5.4.5.2).
+const SEGMENT_TIMEOUTS_WAITED: u64 = 4
+/// What a request is limited to for a device whose maximum APDU is not known: every device of BACnet/IP
+/// takes this, and an APDU of a small device (MS/TP behind a router) that takes less says so in its I-Am.
+const UNKNOWN_DEVICE_APDU_OCTETS: u64 = 480
 
 /// A device as it can be reached: its object, its address, and its station when it sits behind a router.
 pub struct Device {
     pub id: ObjectId
     pub address: std.sys.SocketAddr
     pub station: Option<Station>
+    /// The largest APDU the device accepts, as its I-Am says; `.None` when that is not known.
+    /// A request to the device stays within it (480 octets when it is not known).
+    pub max_apdu: Option<u64>
+}
+
+/// The octets of APDU a request to `device` may have.
+priv fn Device.request_limit(device: Device) -> u64 {
+    let .Some(accepted) = device.max_apdu else { return UNKNOWN_DEVICE_APDU_OCTETS }
+    if accepted > MAX_APDU_OCTETS { return MAX_APDU_OCTETS }
+    if accepted < MIN_APDU_OCTETS { return MIN_APDU_OCTETS }
+    accepted
 }
 
 /// How long and how often a request is tried. The caller chooses; `Options.default()` is a sensible start.
@@ -19,11 +38,19 @@ pub struct Options {
     pub timeout_ns: u64
     /// How often a request is sent before it counts as unanswered; at least one attempt is made.
     pub attempts: u64
+    /// Tseg of ASHRAE 135, clause 5.4, in nanoseconds: while an answer comes in segments, the next
+    /// one is waited for four times this long, and the whole answer for at most `MAX_ANSWER_SEGMENTS`
+    /// times this long. A request whose answer stopped coming is sent again with a new invoke ID.
+    pub segment_timeout_ns: u64
+    /// The largest APDU, in octets, that answers may have: the device sends a longer answer in
+    /// segments. The largest of 50, 128, 206, 480, 1024 and 1476 that is not above this is what the
+    /// request says; below 50 it says 50. A small one makes devices segment more.
+    pub max_apdu: u64
 }
 
-/// One second per attempt, three attempts.
+/// One second per attempt, three attempts, two seconds for Tseg, answers of up to 1476 octets.
 pub fn Options.default() -> Options {
-    Options { timeout_ns: DEFAULT_TIMEOUT_NS, attempts: DEFAULT_ATTEMPTS }
+    Options { timeout_ns: DEFAULT_TIMEOUT_NS, attempts: DEFAULT_ATTEMPTS, segment_timeout_ns: DEFAULT_SEGMENT_TIMEOUT_NS, max_apdu: MAX_APDU_OCTETS }
 }
 
 /// What went wrong with one property of one object while a list was being read; the list goes on.
@@ -87,9 +114,9 @@ pub fn search(target: std.sys.SocketAddr, delivery: Delivery, wait_ns: u64) -> V
         let .Some(datagram) = Wire.receive(end - now)? else { continue }
         let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
         let address = source_of(datagram, incoming)
-        let .IAm { device, .. } = incoming.answer else { continue }
+        let .IAm { device, max_apdu, .. } = incoming.answer else { continue }
         if !is_listed(found, device, address) {
-            found.push(Device { id: device, address, station: incoming.station })
+            found.push(Device { id: device, address, station: incoming.station, max_apdu: .Some(max_apdu) })
         }
     }
     found.sort_by { a, b => a.id.instance().cmp(b.id.instance()) }
@@ -111,12 +138,22 @@ priv fn source_of(datagram: Datagram, incoming: Incoming) -> std.sys.SocketAddr 
 
 /// The device at `address`, found by asking it which device it is, for a device whose I-Am does not arrive.
 pub fn Client.identify(mut client: Client, address: std.sys.SocketAddr) -> Device needs { Wire } fails { std.sys.IoError, Error } {
-    let unknown = Device { id: ANY_DEVICE, address, station: .None }
+    let unknown = Device { id: ANY_DEVICE, address, station: .None, max_apdu: .None }
     let values = client.read(unknown, ANY_DEVICE, PROPERTY_OBJECT_IDENTIFIER, .None)?
     if values.len() == 1 && values[0] is .Object(id) && id.kind() == DEVICE_TYPE {
-        return Device { id, address, station: .None }
+        let device = Device { id, address, station: .None, max_apdu: .None }
+        return Device { id, address, station: .None, max_apdu: client.read_max_apdu(device)? }
     }
     fail Error.BadMessage { why: "the answer does not name a device" }
+}
+
+/// What the device says it accepts, or `.None` when it would not say; a silent device is not told apart here.
+priv fn Client.read_max_apdu(mut client: Client, device: Device) -> Option<u64> needs { Wire } fails { std.sys.IoError } {
+    match move ask_property(mut client, device, device.id, PROPERTY_MAX_APDU_LENGTH_ACCEPTED, .None)? {
+        .Values(values) => if values.len() == 1 && values[0] is .Unsigned(octets) { .Some(octets) } else { .None }
+        .Many(_) => .None
+        .Failed(_) => .None
+    }
 }
 
 /// What a request asks for, to check that an answer is about that and not about something else.
@@ -161,51 +198,88 @@ priv fn ask_property(mut client: Client, device: Device, object: ObjectId, prope
     client.exchange(device, Request.One(Question { object, property, index }))?
 }
 
-/// Sends the request and waits for its answer, as often as `options` say. Segments of an answer are
-/// put together and acknowledged; each one that comes in order gives the device a new timeout.
+/// What one attempt came to.
+priv enum Attempt {
+    Replied(Reply)
+    /// Nothing came: the request is sent again as it was.
+    Silent
+    /// The answer began in segments and stopped coming. The device may still be in that transaction,
+    /// which a request with the same invoke ID would only be taken for part of, so the next request
+    /// gets a new one.
+    Stalled
+}
+
+/// Sends the request and waits for its answer, as often as `options` say.
 priv fn Client.exchange(mut client: Client, device: Device, request: Request) -> Reply needs { Wire } fails { std.sys.IoError } {
-    let invoke = client.next_invoke
-    client.next_invoke = invoke.wrapping_add(1)
-    let frame = match request {
-        .One(question) => read_property(device.station, invoke, question.object, question.property, question.index)
-        .Many(specs) => read_property_multiple(device.station, invoke, specs)
-    }
+    let invoke = client.take_invoke()
     let attempts = if client.options.attempts == 0 { 1 } else { client.options.attempts }
     for _ in 0..attempts {
-        Wire.send(device.address, frame.view_of())?
-        let assembly = start_assembly()
-        let end = Wire.now().saturating_add(client.options.timeout_ns)
-        loop {
-            let now = Wire.now()
-            if now >= end { break }
-            let .Some(datagram) = Wire.receive(end - now)? else { continue }
-            let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
-            if source_of(datagram, incoming) != device.address { continue }
-            if incoming.station != device.station { continue }
-            let answer: Answer = match move incoming.answer {
-                .Segment { invoke: answered, sequence, window, more, service, data } if answered == invoke => {
-                    let reaction = match try accept_segment(mut assembly, sequence, window, more, service, data.view_of()) {
-                        .Ok(reaction) => reaction
-                        .Err(error) => {
-                            if error is .TooLarge { Wire.send(device.address, abort_too_large(device.station, invoke).view_of())? }
-                            return .Failed(error)
-                        }
-                    }
-                    if reaction.acknowledgement is .Some(acknowledgement) {
-                        Wire.send(device.address, segment_ack(device.station, invoke, acknowledgement.sequence, acknowledgement.window, acknowledgement.negative).view_of())?
-                    }
-                    if !reaction.complete {
-                        end = Wire.now().saturating_add(client.options.timeout_ns)
-                        continue
-                    }
-                    ack_of(invoke, assembly.service, assembly.data.view_of())
-                }
-                other => other
-            }
-            if request.reply_to(invoke, move answer) is .Some(reply) { return reply }
+        Wire.send(device.address, client.frame_of(device, request, invoke).view_of())?
+        match move client.await_reply(device, request, invoke)? {
+            .Replied(reply) => return reply
+            .Silent => {}
+            .Stalled => invoke = client.take_invoke()
         }
     }
     .Failed(Error.NoAnswer)
+}
+
+priv fn Client.take_invoke(mut client: Client) -> u8 {
+    let invoke = client.next_invoke
+    client.next_invoke = invoke.wrapping_add(1)
+    invoke
+}
+
+priv fn Client.frame_of(client: Client, device: Device, request: Request, invoke: u8) -> std.bytes.Bytes {
+    match request {
+        .One(question) => read_property_for(device.station, invoke, question.object, question.property, question.index, client.options.max_apdu)
+        .Many(specs) => multiple_request_for(device.station, invoke, specs.view_of(), client.options.max_apdu)
+    }
+}
+
+/// Waits for the answer to the request `invoke`: `options.timeout_ns` for it to begin, and, when it
+/// comes in segments, four Tseg for each next segment that comes in order, and `MAX_ANSWER_SEGMENTS`
+/// Tseg for all of them. The segments are put together and acknowledged.
+priv fn Client.await_reply(mut client: Client, device: Device, request: Request, invoke: u8) -> Attempt needs { Wire } fails { std.sys.IoError } {
+    let assembly = start_assembly()
+    let end = Wire.now().saturating_add(client.options.timeout_ns)
+    let last_end = end
+    loop {
+        let now = Wire.now()
+        if now >= end { break }
+        let .Some(datagram) = Wire.receive(end - now)? else { continue }
+        let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
+        if source_of(datagram, incoming) != device.address { continue }
+        if incoming.station != device.station { continue }
+        let answer: Answer = match move incoming.answer {
+            .Segment { invoke: answered, sequence, window, more, service, data } if answered == invoke => {
+                let taken = assembly.count
+                let reaction = match try accept_segment(mut assembly, sequence, window, more, service, data.view_of()) {
+                    .Ok(reaction) => reaction
+                    .Err(error) => {
+                        if error is .TooLarge { Wire.send(device.address, abort_too_large(device.station, invoke).view_of())? }
+                        return .Replied(.Failed(error))
+                    }
+                }
+                if reaction.acknowledgement is .Some(acknowledgement) {
+                    Wire.send(device.address, segment_ack(device.station, invoke, acknowledgement.sequence, acknowledgement.window, acknowledgement.negative).view_of())?
+                }
+                if !reaction.complete {
+                    // only a segment that came in order gives the device more time
+                    if assembly.count > taken {
+                        if taken == 0 { last_end = now.saturating_add(client.options.segment_timeout_ns.saturating_mul(MAX_ANSWER_SEGMENTS)) }
+                        end = now.saturating_add(client.options.segment_timeout_ns.saturating_mul(SEGMENT_TIMEOUTS_WAITED))
+                        if end > last_end { end = last_end }
+                    }
+                    continue
+                }
+                ack_of(invoke, assembly.service, assembly.data.view_of())
+            }
+            other => other
+        }
+        if request.reply_to(invoke, move answer) is .Some(reply) { return .Replied(reply) }
+    }
+    if assembly.count == 0 { .Silent } else { .Stalled }
 }
 
 /// What the answer means for this request, or `.None` when it is not the answer to it.
@@ -229,11 +303,14 @@ priv fn Request.asks_property(request: Request, object: ObjectId, property: u32,
     request is .One(question) && question.is_answered_by(object, property, index)
 }
 
-/// True when `results` name the objects and properties of `specs`, in the same order.
+/// True when `results` name the objects and properties of `specs`, in the same order. An object asked
+/// for with `PROPERTY_ALL` and the like is answered with the properties the device chose.
 priv fn is_answer_to(specs: Vec<ReadSpec>, results: Vec<ObjectResult>) -> bool {
     if specs.len() != results.len() { return false }
     for i in 0..specs.len() {
-        if specs[i].object != results[i].object || specs[i].properties.len() != results[i].results.len() { return false }
+        if specs[i].object != results[i].object { return false }
+        if names_many(specs[i]) { continue }
+        if specs[i].properties.len() != results[i].results.len() { return false }
         for j in 0..specs[i].properties.len() {
             if specs[i].properties[j].property != results[i].results[j].property || specs[i].properties[j].index != results[i].results[j].index { return false }
         }
@@ -242,12 +319,22 @@ priv fn is_answer_to(specs: Vec<ReadSpec>, results: Vec<ObjectResult>) -> bool {
 }
 
 /// Many properties of many objects, as `specs` say, in as few requests as the device allows: one
-/// ReadPropertyMultiple, or when the device does not take it single reads, or when its answer is too
+/// ReadPropertyMultiple, or several when the device's maximum APDU (see `Device.max_apdu`) does not
+/// hold them all. When the device does not take the service, single reads; when its answer is too
 /// large for one APDU and it cannot segment (or it is more than `MAX_ANSWER_OCTETS`) the request
 /// halved again and again. A property that cannot be read fails alone, in its `Outcome`. It fails
 /// with `Error.NoAnswer` when the device stops answering, and with nothing else.
 pub fn Client.read_many(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
     if specs.is_empty() { return [] }
+    let pieces: Vec<ObjectResult> = []
+    for group in split_requests(specs.view_of(), device.request_limit()) {
+        pieces.append_cloned(client.read_group(device, group.clone())?)
+    }
+    merge_pieces(specs.view_of(), pieces)
+}
+
+/// One request, or the single reads and halves that stand in for it.
+priv fn Client.read_group(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
     if client.rejects_multiple(device) { return client.read_each(device, specs)? }
     match move client.exchange(device, Request.Many(specs.clone()))? {
         .Many(results) => results
@@ -255,7 +342,7 @@ pub fn Client.read_many(mut client: Client, device: Device, specs: Vec<ReadSpec>
         .Failed(error) => {
             if error is .NoAnswer { fail Error.NoAnswer }
             if error.is_too_large() && property_count(specs) > 1 { return client.read_in_halves(device, specs)? }
-            if error is .Rejected { .. } || (error is .Device { class, .. } && class == ERROR_CLASS_SERVICES) { client.without_multiple.push(device.clone()) }
+            if is_unsupported_service(error) { client.without_multiple.push(device.clone()) }
             client.read_each(device, specs)?
         }
     }
@@ -299,16 +386,16 @@ priv fn Client.read_each(mut client: Client, device: Device, specs: Vec<ReadSpec
 priv fn Client.read_in_halves(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<ObjectResult> needs { Wire } fails { std.sys.IoError, Error } {
     if specs.len() > 1 {
         let middle = specs.len() / 2
-        let results = client.read_many(device, specs[0..middle].to_vec())?
-        results.append_cloned(client.read_many(device, specs[middle..specs.len()].to_vec())?)
+        let results = client.read_group(device, specs[0..middle].to_vec())?
+        results.append_cloned(client.read_group(device, specs[middle..specs.len()].to_vec())?)
         return results
     }
     let only = specs[0].clone()
     let middle = only.properties.len() / 2
     let first = ReadSpec { object: only.object, properties: only.properties[0..middle].to_vec() }
     let second = ReadSpec { object: only.object, properties: only.properties[middle..only.properties.len()].to_vec() }
-    let results = client.read_many(device, [first])?
-    let rest = client.read_many(device, [second])?
+    let results = client.read_group(device, [first])?
+    let rest = client.read_group(device, [second])?
     // one object, so the second half's single entry continues the first's
     results[0].results.append_cloned(rest[0].results.clone())
     results

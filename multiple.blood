@@ -36,22 +36,53 @@ pub struct ObjectResult {
     pub results: Vec<PropertyResult>
 }
 
+/// The request could not be built: its service octets or the station's address do not fit the
+/// length fields of a frame. A request for a device is far smaller, see `Client.read_many`.
+@derive(Eq)
+pub struct RequestTooLarge {
+    /// The octets of the service parameters.
+    pub octets: u64
+}
+
+/// The most service octets of a request `read_property_multiple` builds, far below what a frame's
+/// 16-bit length holds whatever the station's address is.
+pub const MAX_REQUEST_OCTETS: u64 = 65_000
+
+/// The longest address of a station: its length is one octet.
+const MAX_STATION_ADDRESS: u64 = 255
+
 /// ReadPropertyMultiple for the properties of `specs`: many properties of many objects in one request.
 /// `station` and `invoke` are as in `read_property`. A request must name at least one object, each
-/// with at least one property; the device's maximum APDU size limits how many fit.
-pub fn read_property_multiple(station: Option<Station>, invoke: u8, specs: Vec<ReadSpec>) -> std.bytes.Bytes {
+/// with at least one property. A device takes only requests that fit its maximum APDU size, which
+/// `Client.read_many` keeps to; this fails only for one that no frame holds (`MAX_REQUEST_OCTETS`).
+/// Besides properties, `PROPERTY_ALL`, `PROPERTY_REQUIRED` and `PROPERTY_OPTIONAL` may be named.
+pub fn read_property_multiple(station: Option<Station>, invoke: u8, specs: Vec<ReadSpec>) -> std.bytes.Bytes fails { RequestTooLarge } {
+    let parameters = multiple_parameters(specs.view_of())
+    let address_octets = if station is .Some(s) { s.address.len() } else { 0 }
+    if parameters.len() > MAX_REQUEST_OCTETS || address_octets > MAX_STATION_ADDRESS { fail RequestTooLarge { octets: parameters.len() } }
+    confirmed_request(station, invoke, READ_PROPERTY_MULTIPLE, parameters.view_of(), MAX_APDU_OCTETS)
+}
+
+/// ReadPropertyMultiple for a request that is known to fit a frame, answers accepted up to `max_apdu`.
+priv fn multiple_request_for(station: Option<Station>, invoke: u8, specs: [ReadSpec], max_apdu: u64) -> std.bytes.Bytes {
+    confirmed_request(station, invoke, READ_PROPERTY_MULTIPLE, multiple_parameters(specs).view_of(), max_apdu)
+}
+
+priv fn multiple_parameters(specs: [ReadSpec]) -> std.bytes.Bytes {
     let parameters = std.bytes.Bytes.new()
-    for spec in specs {
-        parameters.push_byte(0x0c)
-        parameters.push_u32_be(spec.object.bits())
-        parameters.push_byte(0x1e)
-        for reference in spec.properties {
-            push_context_number(mut parameters, 0, reference.property)
-            if reference.index is .Some(i) { push_context_number(mut parameters, 1, i) }
-        }
-        parameters.push_byte(0x1f)
+    for spec in specs { push_spec(mut parameters, spec) }
+    parameters
+}
+
+priv fn push_spec(mut parameters: std.bytes.Bytes, spec: ReadSpec) {
+    parameters.push_byte(0x0c)
+    parameters.push_u32_be(spec.object.bits())
+    parameters.push_byte(0x1e)
+    for reference in spec.properties {
+        push_context_number(mut parameters, 0, reference.property)
+        if reference.index is .Some(i) { push_context_number(mut parameters, 1, i) }
     }
-    confirmed_request(station, invoke, READ_PROPERTY_MULTIPLE, parameters.view_of())
+    parameters.push_byte(0x1f)
 }
 
 /// The objects of a ReadPropertyMultiple-ACK, from the octets of the service: for each object its
@@ -105,4 +136,99 @@ priv fn refusal_of_values(values: Vec<Value>) -> Error fails { BadMessage } {
         return Error.Device { class, code }
     }
     fail BadMessage { why: "an error of a result without its class and code" }
+}
+
+/// The octets that an APDU of a ReadPropertyMultiple request takes before its objects.
+const REQUEST_HEADER_OCTETS: u64 = 4
+
+/// The octets an object takes in a request besides its properties.
+const SPEC_HEADER_OCTETS: u64 = 7
+
+priv fn spec_octets(spec: ReadSpec) -> u64 {
+    let parameters = std.bytes.Bytes.new()
+    push_spec(mut parameters, spec)
+    parameters.len()
+}
+
+priv fn reference_octets(reference: PropertyRef) -> u64 {
+    spec_octets(ReadSpec { object: ObjectId.from_bits(0), properties: [reference] }) - SPEC_HEADER_OCTETS
+}
+
+/// True when a property of `spec` stands for several (all, required, optional): the answer then names
+/// the properties the device chose.
+priv fn names_many(spec: ReadSpec) -> bool {
+    for reference in spec.properties {
+        if reference.property == PROPERTY_ALL || reference.property == PROPERTY_REQUIRED || reference.property == PROPERTY_OPTIONAL { return true }
+    }
+    false
+}
+
+/// `specs` in groups, each of which makes a request of at most `max_apdu` octets of APDU, in the
+/// order of `specs`. An object with more properties than fit in one request is split over several
+/// groups; `merge_pieces` puts its results together again.
+priv fn split_requests(specs: [ReadSpec], max_apdu: u64) -> Vec<Vec<ReadSpec>> {
+    let budget = max_apdu.saturating_sub(REQUEST_HEADER_OCTETS)
+    let groups: Vec<Vec<ReadSpec>> = []
+    let current: Vec<ReadSpec> = []
+    let used: u64 = 0
+    for spec in specs {
+        let size = spec_octets(spec)
+        if size > budget && !names_many(spec) {
+            if !current.is_empty() { groups.push(current.clone()) }
+            current = []
+            used = 0
+            let pieces = pieces_of(spec, budget)
+            for piece in pieces { groups.push([piece.clone()]) }
+            continue
+        }
+        if used + size > budget && !current.is_empty() {
+            groups.push(current.clone())
+            current = []
+            used = 0
+        }
+        current.push(spec.clone())
+        used += size
+    }
+    if !current.is_empty() { groups.push(current) }
+    groups
+}
+
+/// The properties of one object in parts that each take at most `budget` octets.
+priv fn pieces_of(spec: ReadSpec, budget: u64) -> Vec<ReadSpec> {
+    let pieces: Vec<ReadSpec> = []
+    let properties: Vec<PropertyRef> = []
+    let used = SPEC_HEADER_OCTETS
+    for reference in spec.properties {
+        let size = reference_octets(reference)
+        if used + size > budget && !properties.is_empty() {
+            pieces.push(ReadSpec { object: spec.object, properties: properties.clone() })
+            properties = []
+            used = SPEC_HEADER_OCTETS
+        }
+        properties.push(reference)
+        used += size
+    }
+    pieces.push(ReadSpec { object: spec.object, properties })
+    pieces
+}
+
+/// The results of the parts that `split_requests` made, as one result for each of `specs`.
+priv fn merge_pieces(specs: [ReadSpec], pieces: Vec<ObjectResult>) -> Vec<ObjectResult> {
+    let merged: Vec<ObjectResult> = []
+    let next: u64 = 0
+    for spec in specs {
+        let joined = ObjectResult { object: spec.object, results: [] }
+        // an object that names many properties is never split, and has one result
+        let wanted = if names_many(spec) { 1 } else { spec.properties.len() }
+        let have: u64 = 0
+        let taken = false
+        while next < pieces.len() && (!taken || have < wanted) {
+            taken = true
+            have += if names_many(spec) { 1 } else { pieces[next].results.len() }
+            joined.results.append_cloned(pieces[next].results.clone())
+            next += 1
+        }
+        merged.push(joined)
+    }
+    merged
 }

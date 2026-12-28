@@ -51,7 +51,7 @@ priv fn read_many_lines(mut client: Client, specs: Vec<ReadSpec>) -> Vec<str> ne
 }
 
 priv fn plant_device_of_tests() -> Device {
-    Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None }
+    Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .None }
 }
 
 /// The failure of a read of the plant's object list, as text.

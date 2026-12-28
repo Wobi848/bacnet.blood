@@ -11,11 +11,19 @@ const READ_PROPERTY: u8 = 12
 const READ_PROPERTY_MULTIPLE: u8 = 14
 /// A request is a confirmed request (0x00) that accepts a segmented answer (0x02).
 const SEGMENTED_ANSWER_ACCEPTED: u8 = 0x02
-/// Up to 64 segments (6 in bits 6 to 4) of up to 1476 octets (5 in bits 3 to 0) each.
-const MAX_SEGMENTS_AND_APDU: u8 = 0x65
+/// Up to 64 segments (6 in bits 6 to 4, `MAX_ANSWER_SEGMENTS`) in the first octet after the flags;
+/// the size of one (bits 3 to 0) is `max_apdu_code`.
+const SEGMENTS_64: u8 = 0x60
+/// The sizes of an APDU a request can say it accepts (clause 20.1.2.5), by their codes 0 to 5.
+const APDU_SIZES: [u64; 6] = [50, 128, 206, 480, 1024, 1476]
+/// The smallest of them, which a device with less cannot take either.
+const MIN_APDU_OCTETS: u64 = 50
 const SEGMENT_ACK: u8 = 0x40
 const NEGATIVE_ACK: u8 = 0x02
 const ABORT: u8 = 0x70
+
+/// The largest APDU a client says it accepts, and the default of `Options.max_apdu`.
+pub const MAX_APDU_OCTETS: u64 = 1476
 
 /// The object type number of a device object.
 pub const DEVICE_TYPE: u32 = 8
@@ -28,6 +36,14 @@ pub const PROPERTY_OBJECT_LIST: u32 = 76
 pub const PROPERTY_OBJECT_NAME: u32 = 77
 /// See `PROPERTY_OBJECT_IDENTIFIER`.
 pub const PROPERTY_PRESENT_VALUE: u32 = 85
+/// The max APDU length accepted of a device object.
+pub const PROPERTY_MAX_APDU_LENGTH_ACCEPTED: u32 = 62
+/// In a ReadPropertyMultiple, every property of an object (clause 15.7.3.1.1).
+pub const PROPERTY_ALL: u32 = 8
+/// In a ReadPropertyMultiple, the properties the standard requires of the object, as `PROPERTY_ALL`.
+pub const PROPERTY_REQUIRED: u32 = 105
+/// In a ReadPropertyMultiple, the optional properties the object has, as `PROPERTY_ALL`.
+pub const PROPERTY_OPTIONAL: u32 = 80
 
 /// A device object's instance that every device answers as its own (clause 15.5.2).
 pub const ANY_DEVICE: ObjectId = ObjectId { bits: 8 << 22 | MAX_OBJECT_INSTANCE }
@@ -42,8 +58,8 @@ pub struct Station {
 
 /// What a message from a device says, as far as this library understands it.
 pub enum Answer {
-    /// A device announces itself; `vendor` is its vendor identifier.
-    IAm { device: ObjectId, vendor: u64 }
+    /// A device announces itself; `max_apdu` is the largest APDU it accepts, and `vendor` its vendor identifier.
+    IAm { device: ObjectId, max_apdu: u64, vendor: u64 }
     /// The answer to a ReadProperty, with what it answers: object, property and array index.
     Property { invoke: u8, object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value> }
     /// A confirmed answer with a known invoke ID whose body cannot be read; `why` says what was wrong.
@@ -94,19 +110,34 @@ pub fn who_is(delivery: Delivery) -> std.bytes.Bytes {
 /// `invoke` is the invoke ID; `Client` chooses it, so use this only to encode without a `Client`.
 /// The request accepts an answer in segments (`Client` puts them together).
 pub fn read_property(station: Option<Station>, invoke: u8, object: ObjectId, property: u32, index: Option<u32>) -> std.bytes.Bytes {
+    read_property_for(station, invoke, object, property, index, MAX_APDU_OCTETS)
+}
+
+/// `read_property`, saying that answers of up to `max_apdu` octets are accepted per segment.
+priv fn read_property_for(station: Option<Station>, invoke: u8, object: ObjectId, property: u32, index: Option<u32>, max_apdu: u64) -> std.bytes.Bytes {
     let parameters = std.bytes.Bytes.new()
     parameters.push_byte(0x0c)
     parameters.push_u32_be(object.bits())
     push_context_number(mut parameters, 1, property)
     if index is .Some(i) { push_context_number(mut parameters, 2, i) }
-    confirmed_request(station, invoke, READ_PROPERTY, parameters.view_of())
+    confirmed_request(station, invoke, READ_PROPERTY, parameters.view_of(), max_apdu)
 }
 
-/// A confirmed request that takes a segmented answer of up to 64 segments of 1476 octets.
-priv fn confirmed_request(station: Option<Station>, invoke: u8, service: u8, parameters: [u8]) -> std.bytes.Bytes {
+/// The code of the largest APDU size of clause 20.1.2.5 that is not above `octets`: the sizes are
+/// 50, 128, 206, 480, 1024 and 1476, and anything below 50 is taken as 50.
+priv fn max_apdu_code(octets: u64) -> u8 {
+    let code: u8 = 0
+    for size in 1..APDU_SIZES.len() {
+        if APDU_SIZES[size] <= octets { code = size.to_u8() }
+    }
+    code
+}
+
+/// A confirmed request that takes a segmented answer of up to 64 segments of `max_apdu` octets (see `max_apdu_code`).
+priv fn confirmed_request(station: Option<Station>, invoke: u8, service: u8, parameters: [u8], max_apdu: u64) -> std.bytes.Bytes {
     let body = network_header(station, true)
     body.push_byte(SEGMENTED_ANSWER_ACCEPTED)
-    body.push_byte(MAX_SEGMENTS_AND_APDU)
+    body.push_byte(SEGMENTS_64 | max_apdu_code(max_apdu))
     body.push_byte(invoke)
     body.push_byte(service)
     body.push_bytes(parameters)
@@ -269,9 +300,9 @@ priv fn take_unsigned(frame: [u8], mut at: u64) -> u64 fails { BadMessage } {
 priv fn take_i_am(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
     let .Object(device) = take_value(frame, mut at)? else { fail BadMessage { why: "an I-Am without its device" } }
     if device.kind() != DEVICE_TYPE { fail BadMessage { why: "an I-Am for an object that is not a device" } }
-    let _ = take_unsigned(frame, mut at)?
+    let max_apdu = take_unsigned(frame, mut at)?
     let _ = take_enumerated(frame, mut at)?
-    .IAm { device, vendor: take_unsigned(frame, mut at)? }
+    .IAm { device, max_apdu, vendor: take_unsigned(frame, mut at)? }
 }
 
 /// The object, property, array index and the values between the opening and the closing tag 3 of a

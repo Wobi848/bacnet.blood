@@ -32,7 +32,7 @@ test "the search example finds the devices of a broadcast in memory" {
 
 test "the read example reads a name and a present value in memory" {
     provide { Wire.Memory(.Healthy) } {
-        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None }
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .None }
         let client = Client.new()
         assert describe(mut client, device, object_of(0, 1))? == "Supply air temp = 21.5"
     }
@@ -40,7 +40,7 @@ test "the read example reads a name and a present value in memory" {
 
 test "the read_many example reads a name and a present value in one request in memory" {
     provide { Wire.Memory(.Healthy) } {
-        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None }
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .None }
         let client = Client.new()
         let results = read_name_and_value(mut client, device, object_of(0, 1))?
         assert results.len() == 1 && results[0].results.len() == 2

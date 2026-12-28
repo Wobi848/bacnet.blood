@@ -46,6 +46,16 @@ First version of the library.
   `Error.Aborted` for a buffer overflow or "segmentation not supported" is told by `is_too_large()`.
   `Client.count_objects` and `Client.read_entry` stay.
 - ReadProperty requests now accept a segmented answer, where before they said "not segmented".
+- Segments follow clause 5.4: segment 0 is acknowledged at once, a repeated one again, the window restarts after a
+  negative ACK, and the next segment is waited for 4 x Tseg (`Options.segment_timeout_ns`, 2 s); an answer that
+  stopped is asked for again with a new invoke ID; at most 64 segments and a time limit for the whole answer.
+- `Options` gains `segment_timeout_ns` and `max_apdu` (the largest answer in one piece: 50 to 1476, default 1476);
+  `Device` gains `max_apdu` (from the I-Am, 480 when unknown) and requests are split to fit it.
+- `Client.list_objects` falls back to index by index on any failure but a silent device;
+  `EntryCursor` and `Client.read_next_entries` give entries batch by batch; ReadPropertyMultiple is
+  given up only for reject/abort/error "unrecognized service", other refusals halve the request;
+  `ReadSpec` with ALL/REQUIRED/OPTIONAL is supported; the object list's length is limited (`MAX_LISTED_OBJECTS`).
+- Example: `read` shows lines as batches come, and has `--max-apdu N`.
 - Example: `read` needs a few requests instead of three per object (see the README for the numbers);
   `--batch N` and `--one-by-one`.
 - `tests/simulators.sh` also runs the server of bacnet-stack 1.8.0 (device 3001), compares `read` in all

@@ -28,7 +28,11 @@
 # port 47811): scan, read and ReadPropertyMultiple against it, compared with bacnetio. Its answer to
 # a request that does not fit one APDU is an Abort for "segmentation not supported", also in the build
 # that `make server-segmentation` makes, so it exercises the fallbacks (a smaller request, then one
-# property at a time) and not the putting together of segments, which only the unit tests cover.
+# property at a time) and not the putting together of segments, which the plant's checks and the unit tests cover.
+#
+# The plant (bacnetio's server of rusty-bacnet) sends segmented answers when `read --max-apdu 50` makes
+# its answers too big for one APDU, which proves the putting together of segments against code that is
+# not ours; the lists must equal the unsegmented read's, and the packets on the interface must show the segments.
 #
 # `read` is also run in each of its modes (--batch 1, --batch with more objects than fit one answer,
 # --one-by-one): the lists must be equal, and the number of requests is counted on the interface.
@@ -450,3 +454,33 @@ check_request_counts() {
 check_request_counts 1001 47808 26
 check_request_counts 21 47809 181
 check_request_counts 3001 47811 72
+
+# The plant (Segmentation::BOTH) sends an answer larger than the maximum APDU of the request in
+# segments, a window of 1: an independent proof of the segment code. The same objects must come as
+# in the unsegmented read, and the interface must show the segments: more packets from the plant,
+# and a SegmentACK from the reader for each, which the unsegmented read does not send.
+count_received() {
+    ip -s link show veth0 | awk '/RX:/ { getline; print $2 }'
+}
+
+check_segments_of_plant() {
+    local sent_before received_before sent_whole received_whole sent_segmented received_segmented
+    sent_before=$(count_requests)
+    received_before=$(count_received)
+    timeout 30 "$reader" read "$inner_ip" --bind "$outer_ip" --port 47808 >"$work/plant.whole" 2>/dev/null || fail "read of the plant failed"
+    sent_whole=$(($(count_requests) - sent_before))
+    received_whole=$(($(count_received) - received_before))
+    sent_before=$(count_requests)
+    received_before=$(count_received)
+    timeout 60 "$reader" read "$inner_ip" --bind "$outer_ip" --port 47808 --max-apdu 50 >"$work/plant.segmented" 2>"$work/plant.segmented.err" \
+        || fail "read --max-apdu 50 of the plant failed: $(cat "$work/plant.segmented.err")"
+    sent_segmented=$(($(count_requests) - sent_before))
+    received_segmented=$(($(count_received) - received_before))
+    diff -q "$work/plant.whole" "$work/plant.segmented" >/dev/null || fail "the plant's objects differ when its answers come in segments:
+$(diff "$work/plant.whole" "$work/plant.segmented" | head -10)"
+    [ "$received_segmented" -gt $((received_whole + 10)) ] || fail "no segments came from the plant: $received_segmented packets against $received_whole"
+    [ "$sent_segmented" -gt $((sent_whole + 10)) ] || fail "the reader sent no SegmentACKs: $sent_segmented packets against $sent_whole"
+    echo "ok: the plant's answers in segments (--max-apdu 50) give the same objects: $received_segmented packets came (against $received_whole), $sent_segmented went (against $sent_whole)"
+}
+
+check_segments_of_plant

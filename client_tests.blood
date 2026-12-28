@@ -25,6 +25,8 @@ test "a search of one address finds the device that answers" {
     provide { Wire.Memory(.Healthy) } {
         let devices = search(plant_address(), .Direct, WAIT_NS)?
         assert devices.len() == 1 && devices[0].id.instance() == PLANT_INSTANCE
+        // the I-Am says 1476
+        assert devices[0].max_apdu == .Some(1476)
     }
 }
 
@@ -34,6 +36,8 @@ test "a device is asked for its identifier when it sends no I-Am" {
         let device = client.identify(plant_address())?
         assert device.id.kind() == 8 && device.id.instance() == PLANT_INSTANCE
         assert device.address == plant_address() && device.station is .None
+        // the device object says 480
+        assert device.max_apdu == .Some(480)
     }
 }
 
@@ -66,7 +70,7 @@ test "a late answer to an earlier request is not taken for the answer to the nex
         let device = client.identify(plant_address())?
         // the object list's length, asked after identify, is not answered by identify's second answer
         assert client.count_objects(device)? == 5
-        assert client.next_invoke == 2
+        assert client.next_invoke == 3
     }
 }
 
@@ -167,7 +171,7 @@ test "no answer is retried three times, then reported" {
 test "the caller chooses the timeout and the attempts" {
     provide { Wire.Memory(.Silent) } {
         let client = Client.new()
-        client.options = Options { timeout_ns: 250_000_000, attempts: 5 }
+        client.options = Options { timeout_ns: 250_000_000, attempts: 5, ..Options.default() }
         assert client.read_failure(plant_id(), PROPERTY_OBJECT_NAME) == .NoAnswer
         assert Wire.now() == 5 * 250_000_000
     }
@@ -176,7 +180,7 @@ test "the caller chooses the timeout and the attempts" {
 test "a request is sent at least once, and a huge timeout does not overflow" {
     provide { Wire.Memory(.Healthy) } {
         let client = Client.new()
-        client.options = Options { timeout_ns: std.u64.MAX, attempts: 0 }
+        client.options = Options { timeout_ns: std.u64.MAX, attempts: 0, ..Options.default() }
         assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == PLANT_NAME
     }
 }
@@ -270,7 +274,7 @@ priv fn plant_id() -> ObjectId {
 }
 
 priv fn plant_device() -> Device {
-    Device { id: plant_id(), address: plant_address(), station: .None }
+    Device { id: plant_id(), address: plant_address(), station: .None, max_apdu: .None }
 }
 
 /// The values of one read as text, or the failure in words.

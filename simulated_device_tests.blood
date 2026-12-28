@@ -48,16 +48,45 @@ pub enum Scenario {
     /// The plant cannot segment and has a small buffer: a ReadPropertyMultiple answer of more than 40
     /// octets and a read of the whole object list are aborted ("segmentation not supported").
     SmallBuffer
-    /// The plant segments answers of more than 24 octets, a window of 2 segments at a time.
+    /// The plant takes an APDU of 50 octets at most: a ReadPropertyMultiple that is longer is not answered.
+    SmallApdu
+    /// The plant refuses the whole object list with an abort for "other", index by index it answers.
+    WholeListAborted
+    /// ... with a reject for "other".
+    WholeListRejected
+    /// ... with an error of the class "resources".
+    WholeListResources
+    /// ... by not answering.
+    WholeListDropped
+    /// The plant answers the first two requests and then says nothing.
+    DiesAfterTwo
+    /// Like `SmallBuffer`, but a ReadPropertyMultiple of more than 40 octets is rejected for a buffer overflow.
+    SmallBufferRejects
+    /// The plant refuses ReadPropertyMultiple with an error of the class "services" that is not "service request denied".
+    DeniesOther
+    /// The plant segments answers of more than 24 octets as clause 5.4 says: the first segment alone,
+    /// then windows of 2 segments, and it sends a window again when no SegmentACK comes.
     Segmented
-    /// ... but loses the second segment of the first answer, with a window of 3.
+    /// ... but loses the second segment of an answer once, with a window of 3.
     SegmentLost
+    /// ... but loses the first window after the first segment, and sends it again by itself.
+    SegmentsWindowLost
+    /// ... but loses the first SegmentACK of an answer, and sends the first segment again by itself.
+    SegmentAckLost
     /// ... and sends every segment twice.
     SegmentsTwice
     /// ... and never ends: every segment says that more follow.
     SegmentsEndless
-    /// ... and sends the first window only, then says nothing.
+    /// ... and never ends with segments that hold nothing.
+    SegmentsEmpty
+    /// ... and sends the first window only, then says nothing, and does not send it again.
     SegmentsThenSilence
+    /// ... and sends an empty segment by itself every second, without waiting for a SegmentACK.
+    SegmentsDrip
+    /// ... and falls silent after the first segment of its first answer, ignores a request with the
+    /// same invoke ID as long as it is in that answer, and sends the rest of it when a request with
+    /// another comes, before the new answer.
+    SegmentsStall
 }
 
 pub const PLANT_INSTANCE: u32 = 1001
@@ -82,7 +111,7 @@ priv fn plant_objects() -> Vec<ObjectId> {
 
 /// The devices' answers to what the client sent. `pending` is the devices' memory between calls:
 /// the answer that is being sent in segments.
-pub fn play(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8], mut pending: Vec<u8>) -> Vec<Datagram> {
+pub fn play(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8], mut pending: Transaction) -> Vec<Datagram> {
     if frame.len() < 10 { return [] }
     match scenario {
         .Silent => []
@@ -104,9 +133,17 @@ pub fn play(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8], 
         .OneDeaf => one_deaf(to, frame)
         .Forwarded => forwarded(to, frame)
         .NoMultiple => if is_read_multiple(frame) { refuse(to, frame, reject(invoke_of(frame))) } else { plant_answers(to, frame) }
-        .DeniesMultiple => if is_read_multiple(frame) { refuse(to, frame, error_ack(invoke_of(frame), 5, 9)) } else { plant_answers(to, frame) }
-        .SmallBuffer => small_buffer(to, frame)
-        .Segmented | .SegmentLost | .SegmentsTwice | .SegmentsEndless | .SegmentsThenSilence => segmenting(scenario, sent, to, frame, mut pending)
+        .DeniesMultiple => if is_read_multiple(frame) { refuse(to, frame, error_ack(invoke_of(frame), 5, 29)) } else { plant_answers(to, frame) }
+        .SmallBuffer => small_buffer(to, frame, abort_reply(invoke_of(frame), NOT_SEGMENTED))
+        .SmallBufferRejects => small_buffer(to, frame, reject_with(invoke_of(frame), 1))
+        .DeniesOther => if is_read_multiple(frame) { refuse(to, frame, error_ack(invoke_of(frame), 5, 9)) } else { plant_answers(to, frame) }
+        .SmallApdu => if is_read_multiple(frame) && frame.len() - apdu_start(frame) > 50 { [] } else { plant_answers(to, frame) }
+        .WholeListAborted => if is_whole_list(frame) { refuse(to, frame, abort_reply(invoke_of(frame), 0)) } else { plant_answers(to, frame) }
+        .WholeListRejected => if is_whole_list(frame) { refuse(to, frame, reject_with(invoke_of(frame), 0)) } else { plant_answers(to, frame) }
+        .WholeListResources => if is_whole_list(frame) { refuse(to, frame, error_ack(invoke_of(frame), 3, 18)) } else { plant_answers(to, frame) }
+        .WholeListDropped => if is_whole_list(frame) { [] } else { plant_answers(to, frame) }
+        .DiesAfterTwo => if sent >= 2 { [] } else { plant_answers(to, frame) }
+        .Segmented | .SegmentLost | .SegmentsWindowLost | .SegmentAckLost | .SegmentsTwice | .SegmentsEndless | .SegmentsEmpty | .SegmentsDrip | .SegmentsThenSilence | .SegmentsStall => segmenting(scenario, to, frame, mut pending)
     }
 }
 
@@ -133,6 +170,12 @@ priv fn is_request_for(frame: [u8], service: u8) -> bool {
 priv fn is_read_property(frame: [u8]) -> bool { is_request_for(frame, 12) }
 
 priv fn is_read_multiple(frame: [u8]) -> bool { is_request_for(frame, 14) }
+
+/// A ReadProperty of the whole object list: no array index follows the property.
+priv fn is_whole_list(frame: [u8]) -> bool {
+    let start = apdu_start(frame)
+    is_read_property(frame) && frame.len() == start + 11 && frame[start + 10] == PROPERTY_OBJECT_LIST.to_u8()
+}
 
 priv fn plant_answers(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
     answer_from(plant_address(), to, frame, .None)
@@ -283,6 +326,7 @@ priv fn read_of(asked: ObjectId, property: u8, index: Option<u64>) -> Reading {
     let objects = plant_objects()
     let object = resolved(asked)
     if property == PROPERTY_OBJECT_IDENTIFIER.to_u8() { return .Octets(application_object(plant)) }
+    if property == PROPERTY_MAX_APDU_LENGTH_ACCEPTED.to_u8() && object.kind() == DEVICE_TYPE { return .Octets(b"\x22\x01\xe0".to_vec()) }
     if property == PROPERTY_OBJECT_LIST.to_u8() {
         if index is .Some(0) { return .Octets(b"\x21\x05".to_vec()) }
         if index is .Some(i) && i <= objects.len() { return .Octets(application_object(objects[i - 1])) }
@@ -397,11 +441,24 @@ priv fn error_ack(invoke: u8, class: u8, code: u8) -> Vec<u8> {
     to_client(.None, apdu.view_of())
 }
 
+/// A Reject for an unrecognized service.
 priv fn reject(invoke: u8) -> Vec<u8> {
+    reject_with(invoke, 9)
+}
+
+priv fn reject_with(invoke: u8, reason: u8) -> Vec<u8> {
     let apdu = std.bytes.Bytes.new()
     apdu.push_bytes(b"\x60")
     apdu.push_byte(invoke)
-    apdu.push_byte(9)
+    apdu.push_byte(reason)
+    to_client(.None, apdu.view_of())
+}
+
+priv fn abort_reply(invoke: u8, reason: u8) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x71")
+    apdu.push_byte(invoke)
+    apdu.push_byte(reason)
     to_client(.None, apdu.view_of())
 }
 
