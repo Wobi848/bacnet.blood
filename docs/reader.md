@@ -1,0 +1,73 @@
+# The example program
+
+Part of the [README](../README.md).
+
+`examples/reader` is a workspace member that uses only the public functions:
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood build bacnet_reader.main -o bacnet_reader
+
+# find devices (Who-Is; broadcast by default), one line per device: instance, name, address, network
+bacnet_reader scan [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S]
+                   [--from N] [--to N] [--network N [--hops N]] [--bbmd ADDRESS [--ttl S]]
+
+# list the routers that answer, one line per router: address, the networks it reaches (a rejection is a line on stderr)
+bacnet_reader routers [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S] [--network N]
+
+# find the devices that have an object (Who-Has), one line per device: instance, address, network, object, name
+bacnet_reader find NAME|TYPE,INSTANCE [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S]
+                   [--from N] [--to N] [--network N [--hops N]]
+
+# show a BBMD's tables, one line per entry: "bdt" address mask, "fdt" address time-to-live seconds-left
+bacnet_reader bbmd ADDRESS [--bind IP] [--port N]
+
+# list the objects of one device: type and instance, name, present value
+bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
+```
+
+- Output is tab-separated on stdout; counts and warnings go to stderr.
+- `scan` ends with a column for the network number, empty unless the device sits behind a router.
+  With `--unicast` the Who-Is goes as a frame to one device (use it with `--target` set to a device's address).
+  Without `--bind` (0.0.0.0) the scan hears everything that reaches the port. With `--bind` it hears only
+  what is sent to the own address and broadcasts to 255.255.255.255 and to the address of `--broadcast`, which
+  is the subnet's broadcast address (never guessed) and also the default `--target`. Many real devices
+  answer to the subnet's broadcast address, so `scan --bind IP --broadcast IP` is the usual form; without
+  `--broadcast` the program says on stderr that those answers are not heard. `--target` only says where
+  the search goes (a device, or a directed broadcast into another subnet) and never changes what is heard;
+  `--unicast --broadcast` sends to one device and still hears broadcast answers. `--wait` is at most 3600 seconds.
+- `--from` and `--to` ask only the devices of that range of instances (the one left out is the end of all instances).
+  `--network N` directs the search at the network N behind a router (`--target` says where it goes: the router's
+  address with `--unicast`, or a broadcast address the router hears); `--hops` is how many routers it may cross.
+  `--bbmd ADDRESS` (or `ADDRESS:PORT`) searches as a foreign device: it registers with the BBMD, searches through it for
+  `--wait` seconds, and deletes its entry again. It needs `--bind` with this host's address as the BBMD sees it, and
+  hears nothing else; `--ttl` (60 s) only matters when the entry cannot be deleted. The search is one request, so
+  the registration is not renewed. `bbmd` prints a BBMD's tables; a table the BBMD does not give is said on stderr
+  and makes the exit code 1.
+- `routers` and `find` take the options of `scan` that say where the question goes and what is heard (`--target`, `--unicast`,
+  `--bind`, `--broadcast`, `--port`, `--wait`). `find` reads its argument as an object when it is `TYPE,INSTANCE` with a
+  type name (`analog-input,1`) or a number (`0,1`), else as a name. `routers --network N` asks for one network. A router
+  that refuses is said on stderr in words. `scan` names the devices of its search many at a time.
+- A device that answers the search but not the read of its name is listed with an empty name and a
+  warning on stderr; the others follow. Control characters in names from devices are shown as spaces.
+- `read` asks device instance 4194303 for its object identifier, reads the object list (index by index
+  if the device cannot send it whole), then asks for the names and present values 20 objects at a time
+  with ReadPropertyMultiple (`--batch N` for another number). An object without a present value shows an
+  empty field. `--one-by-one` reads as the first version did: the length, each index, and each
+  property in a request of its own. `--max-apdu N` is the largest answer in octets that the device may send
+  in one piece (`Options.max_apdu`, default 1476); a device with more to say sends segments. `--bind` and
+  `--port` are as for `scan`.
+- Requests for one read of the same device (counted as packets sent, in `tests/simulators.sh`):
+
+  | Device | Objects | `read` | `read --one-by-one` |
+  |---|---|---|---|
+  | bacnetio plant | 26 | 4 | 80 |
+  | bacnetio controller | 181 | 12 | 545 |
+  | bacnet-stack server | 72 | 6 | 218 |
+
+  Each count includes the request that asks the device which one it is.
+- `read` does not reach devices behind a router yet: it needs the device's own IP address.
+- A request without an answer is sent three times, a second apart; then the program says so and exits
+  with code 1. A port in use is reported in plain words, also with code 1.
+- Values are shown as the device sends them: binary and multi-state values are numbers, reals as
+  `21.5` or `35.0`, no units.

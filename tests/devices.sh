@@ -52,19 +52,17 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=tests/lib.sh
 . "$root/tests/lib.sh"
-simulators=${BACNET_SIMULATORS:-$HOME/.cache/bacnet-blood-simulators/debug}
-stack_server=${BACNET_STACK:-$HOME/.cache/bacnet-stack}/bin/bacserv
 reader=${BACNET_READER:-$root/bacnet_reader}
 outer_ip=10.77.0.2
 inner_ip=10.77.0.1
 inner_broadcast=10.77.0.255
 value_drift=1.0
 
-for program in examples/simulated_plant examples/simulated_controller bacnetio; do
+for program in $simulator_programs; do
     [ -x "$simulators/$program" ] || fail "$simulators/$program is missing; build the bacnetio simulators first (set BACNET_SIMULATORS to their folder)"
 done
 [ -x "$stack_server" ] || fail "$stack_server is missing; build bacnet-stack first (set BACNET_STACK to its folder)"
-require_tools unshare nsenter ip awk socat
+require_tools unshare nsenter ip awk socat ss
 [ -x "$reader" ] || fail "$reader is missing; run tests/simulators.sh, which builds it"
 enter_namespace "$@"
 

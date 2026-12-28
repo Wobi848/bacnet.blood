@@ -4,6 +4,12 @@
 # network and the parts do not disturb each other: the broadcast listeners and the interface
 # counters of one part are not seen by another. A part stops only the processes it started itself.
 
+# The programs of other projects that the parts run. The environment says where they are; the folders
+# below are where the maintainer has them (see docs/testing.md for how to get them).
+simulators=${BACNET_SIMULATORS:-$HOME/.cache/bacnet-blood-simulators/debug}
+stack_server=${BACNET_STACK:-$HOME/.cache/bacnet-stack}/bin/bacserv
+simulator_programs="examples/simulated_plant examples/simulated_controller bacnetio"
+
 fail() {
     echo "${0##*/}: FAILED: $*" >&2
     exit 1
@@ -14,6 +20,19 @@ require_tools() {
     for tool in "$@"; do
         command -v "$tool" >/dev/null || fail "$tool is needed and not installed"
     done
+}
+
+# missing_requirements: prints what the parts need and does not find, one line each, and nothing when all is there.
+missing_requirements() {
+    local tool program
+    for tool in blood unshare nsenter ip socat ss awk od timeout mktemp; do
+        command -v "$tool" >/dev/null || echo "the program $tool is not installed (or not on PATH)"
+    done
+    for program in $simulator_programs; do
+        [ -x "$simulators/$program" ] || echo "$simulators/$program: the bacnetio simulators are not built there (set BACNET_SIMULATORS to their folder)"
+    done
+    [ -x "$stack_server" ] || echo "$stack_server: bacnet-stack 1.8.0 is not built there (set BACNET_STACK to its folder)"
+    unshare -Urn true 2>/dev/null || echo "unshare -Urn does not work: user and network namespaces are not allowed for you here"
 }
 
 # enter_namespace "$@": runs the script again in a namespace of its own, unless it is in one.

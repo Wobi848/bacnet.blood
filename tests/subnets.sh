@@ -23,7 +23,6 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=tests/lib.sh
 . "$root/tests/lib.sh"
-stack_server=${BACNET_STACK:-$HOME/.cache/bacnet-stack}/bin/bacserv
 reader=${BACNET_READER:-$root/bacnet_reader}
 host_ip=10.30.1.2
 host_broadcast=10.30.1.255
@@ -31,7 +30,7 @@ bbmd_ip=10.30.2.2
 device_ip=10.30.2.3
 
 [ -x "$stack_server" ] || fail "$stack_server is missing; build bacnet-stack first (set BACNET_STACK to its folder)"
-require_tools unshare nsenter ip socat od
+require_tools unshare nsenter ip socat od ss
 [ -x "$reader" ] || fail "$reader is missing; run tests/simulators.sh, which builds it"
 enter_namespace "$@"
 start_work_dir
