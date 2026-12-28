@@ -49,9 +49,9 @@ README names what it can and cannot do, and a review found nothing open.
 | 2 Library | package `bacnet`, deliberate public interface, typed errors, docs, licence | done |
 | 3 Reading well | all value types, constructed values, ReadPropertyMultiple, segmented answers, second reference device | done |
 | 4 Whole networks | BBMD and foreign device, Who-Is ranges, Who-Has, routers, several requests at once | done |
-| 5 A simulated device for your tests | `bacnet.Fake`: a public simulated device (and network) that users put under their own tests | next |
-| 6 Living data | COV subscriptions, alarms and events, ReadRange for trend logs, schedules | after that |
-| 7 Writing | WriteProperty with priority and release, only by an explicit decision, simulators only | open |
+| 5 Writing | WriteProperty with priority, and release (Null); only what the caller asks for, never by itself | next |
+| 6 A simulated device for your tests | `bacnet.Fake`: a public simulated device (and network) that users put under their own tests | after that |
+| 7 Living data | COV subscriptions, alarms and events, ReadRange for trend logs, schedules | later |
 | Open | MS/TP (serial port, exact timing); BACnet/SC (Blood's TLS has no client certificates) | - |
 
 Milestones 1 to 4 are in version 0.1.0. The controller of bacnetio and the server of bacnet-stack answer
@@ -77,7 +77,3 @@ is a task for whoever has the build.
   suspicious result is reduced to a small example and noted in the README.
 - **Simulators are more polite than real controllers.** A try with a real device, reading only,
   needs the explicit OK of the person responsible for the device.
-
-## Open questions
-
-1. Does writing belong into the library at all, or into a package of its own that has to be added on purpose?

@@ -38,7 +38,7 @@ the tests cut, repeat and change valid frames of every kind.
 
 Known limits:
 
-- No writing, by design. No COV, alarms, trend logs or schedules yet.
+- No writing yet (it comes next), and no COV, alarms, trend logs or schedules.
 - Only BACnet/IP over IPv4: no BACnet/SC, MS/TP or IPv6.
 - Not a BBMD or a router, and nothing that changes one.
 - Requests are never segmented; character sets other than UTF-8, ISO 8859-1, UCS-2 and UCS-4 are shown as `Value.Unsupported`.

@@ -3,8 +3,8 @@
 Thank you for helping. bacnet.blood is a BACnet/IP client library written in
 [Blood](https://github.com/anomalyco/blood) 0.0.26. Both Blood and this library are pre-alpha, and the
 library has been tried only against simulators and bacnet-stack, not on real equipment. Building automation
-equipment runs buildings, so one thing comes before everything else: the library only reads, and nothing in
-it may change a device.
+equipment runs buildings, so care comes before speed: the library only reads so far, and writing comes next, on
+purpose and well tested.
 
 You do not need to know both BACnet and Blood. People who know BACnet and not Blood are welcome, and so are
 Blood programmers who have never met BACnet. [docs/first-issues.md](docs/first-issues.md) has ideas for a start.
@@ -39,9 +39,9 @@ for every pull request.
 
 ## Rules for a change
 
-- **Read only.** No WriteProperty and no other service that changes a device or a router. The library's own
-  registration at a BBMD as a foreign device is the only entry it makes anywhere. A pull request that adds a
-  writing service will be declined.
+- **Writing needs an issue first.** So far nothing changes a device or a router; the library's own registration at a
+  BBMD as a foreign device is the only entry it makes anywhere. Writing is planned: agree on the way in an issue
+  before you write code for it. Nothing may ever write without the caller asking for exactly that.
 - **No `ffi`.** The package needs only the capabilities `Net` and `Clock`, and no `SO_REUSEADDR`.
 - **Every new BACnet service gets a file and a test file of its own**, like `multiple.blood` and
   `multiple_tests.blood`, and a line in the layer lists of `tests/structure.sh`.

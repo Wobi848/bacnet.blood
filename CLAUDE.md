@@ -23,7 +23,7 @@ One line each; the flat layout is deliberate (as Blood's own `redis` and `pg`), 
 - A new test has been seen failing before it passes (break the code, or write it first).
 - Docs short: README at most about 250 lines, details in `docs/`; every statement true of the code; every Blood block (marked `rust`) of a page is in `readme_tests.blood`.
 - Errors are values (`bacnet.Error`), never ready-made texts. Do not rename or remove public names without a deprecation (see the global rules for published packages).
-- Read only: never add a service that writes to a device (WriteProperty and the like).
+- Writing is wanted (maintainer's decision) and is the next milestone. Nothing is ever written that the caller did not ask for; tests write only to simulators, never to a real device.
 - Never send to a real network, not even a search. Try things only against the simulators, on
   loopback or in a network namespace (`unshare -Urn`).
 - No `ffi` and no `SO_REUSEADDR`: the broadcast listener is bound to broadcast addresses, named by the caller, never guessed from an address.

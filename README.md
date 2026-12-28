@@ -44,7 +44,7 @@ BACnet is the language in which the controllers of a building (air handlers, boi
 measurements and settings to anyone on the network. bacnet is a library for the [Blood](https://github.com/anomalyco/blood)
 programming language that asks them: it searches for devices and reads from them, written entirely in Blood.
 
-- **Reads only.** There is no WriteProperty and no message that changes a device.
+- **Reads, for now.** Writing (WriteProperty with priority and release) comes next; this version has no message that changes a device.
 - **Finds devices** on this network, behind routers, and through a BBMD from another subnet.
 - **Gentle on weak controllers.** One open request per device, and at most eight devices at once (you can change that).
 - **Copes with difficult devices.** Answers in segments, no ReadPropertyMultiple, a small maximum APDU.
@@ -159,11 +159,10 @@ fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAdd
 More: [reading](docs/reading.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
 [all features](docs/features.md).
 
-## Why reading only
+## Reading first, then writing
 
-A wrong write moves real dampers and valves, and a controller does not ask whether you meant it. A library that
-cannot write cannot do that by mistake, so there is no WriteProperty and no message that changes a device or a
-router. A search is still a broadcast that every device has to read: try things on simulators or a test bench.
+A wrong read is a wrong number; a wrong write moves real dampers and valves. So reading came first, and writing is
+the next step on the [roadmap](docs/roadmap.md). This version sends nothing that changes a device or a router. A search is still a broadcast that every device has to read: try things on simulators or a test bench.
 
 ## Test without a network
 

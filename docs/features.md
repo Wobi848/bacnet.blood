@@ -30,7 +30,7 @@ Part of the [README](../README.md); the short list of limits is there, the full 
 
 Shown as such (never guessed), or ignored:
 
-- **Anything that writes.** There is no WriteProperty and no message that changes a device.
+- **Anything that writes, yet.** Writing comes next; there is no WriteProperty so far and no message that changes a device.
 - **Sending segments.** Requests are never segmented; an answer in segments is put together.
 - **Character sets** other than UTF-8, ISO 8859-1, UCS-2 and UCS-4 (IBM/Microsoft DBCS, JIS X 0208)
   are `Value.Unsupported`, and so is an application tag number this library does not know.

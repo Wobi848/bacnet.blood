@@ -51,7 +51,7 @@ Push only `main` and the version tag. Other branches and tags stay local.
 
 ```sh
 gh repo create Wobi848/bacnet.blood --public \
-  --description "BACnet/IP client library for Blood: search for devices and read from them. Pre-alpha, read only."
+  --description "BACnet/IP client library for Blood: search for devices and read from them. Pre-alpha."
 git remote add origin https://github.com/Wobi848/bacnet.blood.git
 git tag -a VERSION -m "VERSION" main
 git push origin main
@@ -112,6 +112,6 @@ Open the issues of [first-issues.md](first-issues.md) that you want, with the la
 
 - [ ] Add the project to the awesome-blood list (the list of Blood projects; find its repository from the Blood
   project's page and follow its rules for a pull request). One line: name, link, what it is, "pre-alpha".
-- [ ] Say where it stands, in plain words: pre-alpha, reads only, tried against simulators and bacnet-stack,
+- [ ] Say where it stands, in plain words: pre-alpha, only reads so far, tried against simulators and bacnet-stack,
   **not** on real equipment; and ask for device reports.
 - [ ] Do not announce it as ready for plants.
