@@ -16,6 +16,10 @@ pub enum Mood {
     Silent
     /// Answers a ReadProperty like `Prompt` and drops every ReadPropertyMultiple without a word.
     DropsMultiple
+    /// Answers a ReadProperty like `Prompt`, refuses a ReadPropertyMultiple with an Error.
+    RefusesMultiple
+    /// Answers a ReadProperty like `Prompt`, rejects a ReadPropertyMultiple as an unrecognized service.
+    RejectsMultiple
     /// Every read is refused with "unknown object".
     Refuses
     /// Like `Prompt`, but each answer is preceded by garbage, an answer of the right invoke ID from an address
@@ -124,6 +128,8 @@ priv fn answer_of(member: Member, frame: [u8]) -> Vec<u8> {
     let start = apdu_start(frame)
     let invoke = invoke_of(frame)
     if member.mood == .Refuses { return error_ack(invoke, 1, 31) }
+    if member.mood == .RefusesMultiple && is_read_multiple(frame) { return error_ack(invoke, 5, 9) }
+    if member.mood == .RejectsMultiple && is_read_multiple(frame) { return reject(invoke) }
     if is_read_multiple(frame) { return multiple_ack(invoke, wanted_in(frame), member.station.clone()) }
     let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
     complex_ack(invoke, resolved(object), frame[start + 10], .None, character_string(member.name).view_of(), member.station.clone())
