@@ -14,6 +14,8 @@ pub enum Mood {
     Slow
     /// Never.
     Silent
+    /// Answers a ReadProperty like `Prompt` and drops every ReadPropertyMultiple without a word.
+    DropsMultiple
     /// Every read is refused with "unknown object".
     Refuses
     /// Like `Prompt`, but each answer is preceded by garbage, an answer of the right invoke ID from an address
@@ -45,7 +47,7 @@ priv struct Waiting {
 
 /// What the client did, for a test to look at.
 pub struct CrowdFacts {
-    /// The most members that answer that had a request open at the same time.
+    /// The most members that had a request open at the same time; a silent one has it open for as long as it is asked.
     pub most_open: u64
     /// Requests of a new invoke ID sent to a member while its request of another invoke ID was open.
     pub doubled: u64
@@ -55,12 +57,26 @@ pub struct CrowdFacts {
     pub answered_at: Vec<(u32, u64)>
 }
 
+/// A request that a member has not answered: it stays open until it answers, or, for a member that never does,
+/// for as long as a client with the default options keeps asking.
+priv struct Open {
+    instance: u32
+    invoke: u8
+    /// `.None` while the member is to answer.
+    expires: Option<u64>
+}
+
+/// How long a client with the default options keeps a request to a silent member open.
+priv fn silent_open_ns() -> u64 {
+    Options.default().timeout_ns * Options.default().attempts
+}
+
 pub struct CrowdState {
     now: u64
     order: u64
     waiting: Vec<Waiting>
-    /// The members with a request open, and its invoke ID.
-    open: Vec<(u32, u8)>
+    /// The members with a request open.
+    open: Vec<Open>
     facts: CrowdFacts
 }
 
@@ -122,17 +138,22 @@ priv fn CrowdState.queue(mut state: CrowdState, delay: u64, move datagram: Datag
 priv fn CrowdState.deliver(mut state: CrowdState, member: Member, frame: [u8]) {
     let invoke = invoke_of(frame)
     state.facts.requests += 1
-    // a silent member keeps its request open for ever, so it is not counted among those that are open
-    if member.mood == .Silent { return }
+    let now = state.now
+    state.open.retain { entry => entry.expires.is_none() || entry.expires.unwrap_or(0) > now }
+    let silent = member.mood == .Silent || (member.mood == .DropsMultiple && is_read_multiple(frame))
     let known = false
     for entry in mut state.open {
-        if entry.0 != member.instance { continue }
+        if entry.instance != member.instance { continue }
         known = true
-        if entry.1 != invoke { state.facts.doubled += 1 }
-        entry.1 = invoke
+        // the same invoke ID is a new attempt of the open request, not a second request
+        if entry.invoke != invoke {
+            state.facts.doubled += 1
+            entry.invoke = invoke
+        }
     }
-    if !known { state.open.push((member.instance, invoke)) }
+    if !known { state.open.push(Open { instance: member.instance, invoke, expires: if silent { .Some(now + silent_open_ns()) } else { .None } }) }
     if state.open.len() > state.facts.most_open { state.facts.most_open = state.open.len() }
+    if silent { return }
     let real = Datagram { from: member.address, frame: answer_of(member, frame) }
     match member.mood {
         .Slow => state.queue(SLOW_ANSWER_NS, real, .Some(member.instance))
@@ -164,7 +185,7 @@ priv fn CrowdState.next(mut state: CrowdState, timeout_ns: u64) -> Option<Datagr
     let .Some(arrived) = state.waiting.try_remove(index) else { return .None }
     if arrived.at > state.now { state.now = arrived.at }
     if arrived.closes is .Some(instance) {
-        state.open.retain { entry => entry.0 != instance }
+        state.open.retain { entry => entry.instance != instance }
         state.facts.answered_at.push((instance, state.now))
     }
     .Some(arrived.datagram)

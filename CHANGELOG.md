@@ -36,7 +36,8 @@ Whole networks.
   `DeviceEntries`, `Client.devices_at_once`); `Client.name_devices` uses it.
 - New: the object list and the entries can be read step by step (`ListCursor`, `read_next_objects`, `read_entry_batch`).
 - Changed: `Client.read_many` asks for one property with ReadProperty when a device does not answer
-  ReadPropertyMultiple, and reads a device that drops the service one by one.
+  ReadPropertyMultiple, and reads a device that drops the service one by one; so does
+  `read_next_entries_at_once`, with its probes of the silent devices beside each other.
 - Changed, for exhaustive matches: `Error` has the new variants `OutOfRange`, `BbmdRefused { code }` and `Expired`;
   `Answer` has `BvlcResult`, `BroadcastTable`, `ForeignTable`, `RouterTo`, `RouterRejected` and `IHave`; `parse` reads
   the management functions of a BBMD and the network layer messages, and fails with `BadMessage` for a wrong length.

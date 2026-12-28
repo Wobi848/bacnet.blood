@@ -36,10 +36,12 @@ fn read_entries_of_many_devices(mut client: bacnet.Client, mut jobs: Vec<bacnet.
 
 `read_at_once(reads)` gives the `Outcome` of each `DeviceRead` in order. `read_next_entries_at_once(mut jobs, per_request)` is one step: it
 asks every unfinished `DeviceEntries` for its next `per_request` objects with one ReadPropertyMultiple, and adds the
-entries to the job, so the caller can show them as they come and stop between steps. A device that stays silent is
-`interrupted` with `Error.NoAnswer`; one that refuses, is known to take no ReadPropertyMultiple, or whose request does not
-fit its APDU is read by `read_entry_batch` after the others have been asked. That fallback is one device after the other, and the
-one-device functions are also the ones that find out whether a silent device merely drops ReadPropertyMultiple.
+entries to the job, so the caller can show them as they come and stop between steps. A device that does not answer is asked
+for one property by ReadProperty (one attempt), together with the other silent ones: when it answers it drops
+ReadPropertyMultiple and is read one by one, as `read_entries` does it; when it is silent again it is `interrupted` with
+`Error.NoAnswer`, and so is one that answered ReadPropertyMultiple before. A silent device thus costs its attempts and
+one more wait, beside the others. One that refuses, is known to take no ReadPropertyMultiple, or whose request does not
+fit its APDU is read by `read_entry_batch` after the others have been asked, one device after the other.
 
 **Why this design.** There is no thread and no task: one loop in the caller's call holds the open requests (at most the
 limit), waits for the next datagram or for the nearest end of an attempt, and hands the datagram to the request that waits for
