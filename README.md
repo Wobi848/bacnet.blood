@@ -153,6 +153,21 @@ program can show lines as they come; requests are kept within the device's maxim
 octets when unknown) and `Options.max_apdu` says how large an answer may be before the device segments it. A
 refusal of one object is kept in the entry's `problems` and the list goes on. `client.count_objects(device)`
 and `client.read_entry(device, index)` (index from 1) do the same one object at a time.
+
+Reading that shows its progress and can be stopped: `list_objects` and `read_entries` are loops over steps that
+a program can run itself. `client.read_next_objects(device, mut cursor)` with a `ListCursor` does the next piece of
+the object list: first the whole list in one request, and when the device cannot give that, the length and then
+32 indexes at a time with ReadPropertyMultiple (one index at a time when the device does not take it), so a long
+list takes few requests. After each step `cursor.objects` holds the objects known so far, `cursor.total` the length
+once the device has told it, and `cursor.problems` the refused indexes, each with its index. A program stops by not
+calling again; when a call fails, the cursor keeps what it has, and calling again goes on from there. For the
+entries, `client.read_entry_batch(device, mut cursor, per_request)` gives an `EntryBatch`: the entries read and,
+when the device stopped answering in the middle of the batch, `interrupted` (the entries before it are in
+`entries`, the cursor stands behind them, and the next call goes on without a gap or a repeat). A device without
+ReadPropertyMultiple is read one object at a time after the first batch, so a program can stop after each object.
+A step is one request, apart from the first one for a device that turns out not to take ReadPropertyMultiple (up
+to 32 single reads of indexes, or `per_request` objects with two reads each, once) and the second try of the
+length for a silent device. The example `read` shows the progress of the list on stderr.
 `client.name_devices(devices)` names the result of a search.
 
 ## Errors
