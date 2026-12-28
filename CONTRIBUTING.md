@@ -1,7 +1,7 @@
 # Contributing to bacnet.blood
 
 Thank you for helping. bacnet.blood is a BACnet/IP client library written in
-[Blood](https://github.com/anomalyco/blood) 0.0.25. Both Blood and this library are pre-alpha, and the
+[Blood](https://github.com/anomalyco/blood) 0.0.26. Both Blood and this library are pre-alpha, and the
 library has been tried only against simulators and bacnet-stack, not on real equipment. Building automation
 equipment runs buildings, so one thing comes before everything else: the library only reads, and nothing in
 it may change a device.
@@ -26,7 +26,7 @@ post. Use `192.168.10.x` and names like `AHU-01`.
 
 ## Build and test
 
-You need only Blood 0.0.25 (other versions are not tried):
+You need only Blood 0.0.26 (other versions are not tried):
 
 ```sh
 blood check && blood lint && blood test && tests/structure.sh

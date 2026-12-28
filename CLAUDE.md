@@ -1,6 +1,6 @@
 # bacnet.blood
 
-A BACnet/IP client library for [Blood](https://github.com/anomalyco/blood) 0.0.25 (pre-alpha),
+A BACnet/IP client library for [Blood](https://github.com/anomalyco/blood) 0.0.26 (pre-alpha),
 written entirely in Blood. Repository `bacnet.blood` (the local folder is still `blood-bacnet`), package and
 namespace `bacnet`, MIT. **The library is the main thing**; `examples/reader` is a small command line
 program on top of it, and a trial of whether Blood carries a tool like bacnetio (Rust, its own repository),

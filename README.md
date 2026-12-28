@@ -1,6 +1,6 @@
 # bacnet.blood
 
-A BACnet/IP client library for [Blood](https://github.com/anomalyco/blood) 0.0.25, written entirely in
+A BACnet/IP client library for [Blood](https://github.com/anomalyco/blood) 0.0.26, written entirely in
 Blood. Package and namespace: `bacnet`. It searches for devices and reads from them; it does not write.
 `examples/reader` is a small command line program built on it.
 
@@ -8,7 +8,7 @@ Blood. Package and namespace: `bacnet`. It searches for devices and reads from t
 
 **State: pre-alpha, not for real plants.** Blood itself is pre-alpha and changes without
 backward compatibility; the library is checked only against simulators (bacnetio's, in a network
-namespace). Do not point it at a building you depend on. The version is pinned to Blood 0.0.25.
+namespace). Do not point it at a building you depend on. The version is pinned to Blood 0.0.26.
 
 ## What it can do
 
@@ -75,9 +75,9 @@ Only a local Git repository was tried (with an earlier version of this library, 
 `BLOOD_PKG_ALLOW_LOCAL=1`), never the `github:` form or a repository on a server: the package is found at the
 repository root, `blood check` and `blood build` work, and the capabilities are enforced: an app whose own
 `caps` lack `.Clock` is refused with "cannot grant 'bacnet' capability .Clock: exceeds own caps ceiling".
-The dependant needs `.Net` and `.Clock`; `std.sys.Poll` is not a capability. The compiler pin (`toolchain: "0.0.25"`)
+The dependant needs `.Net` and `.Clock`; `std.sys.Poll` is not a capability. The compiler pin (`toolchain: "0.0.26"`)
 is in this repository's `workspace.blood`, which only applies when you work in this repository: a dependant
-chooses its own compiler, and nothing makes it use 0.0.25. Only 0.0.25 was tried, so on another version the
+chooses its own compiler, and nothing makes it use 0.0.26. Only 0.0.26 was tried, so on another version the
 library may not compile. The workspace's example `bacnet_reader` is not built by the dependant; whether it
 is fetched along with the dependency was not looked at.
 
