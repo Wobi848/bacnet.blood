@@ -88,7 +88,7 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
-    /// Write a value to a property of an object (read first: the value takes the type of what is there); sends only with --yes
+    /// Write a value to a property of an object (read first: the value takes the type of what is there); writes only with --yes
     Write {
         @cli.Command(positional: true, help: "IP address of the device")
         address: str
@@ -96,18 +96,18 @@ pub enum Command {
         object: str
         @cli.Command(positional: true, help: "The value: a number for a real, a double, an unsigned, a signed or an enumerated property, true or false for a boolean, any text for a text")
         value: str
-        @cli.Command(help: "Priority 1 (highest) to 16, for an object with a priority array; leave it out for one without")
+        @cli.Command(help: "Priority 1 (highest) to 16, for an object with a priority array; leave it out for one without (an object with one takes that as priority 16)")
         priority: Option<u8>
         @cli.Command(help: "The property: a number, or present-value", default: "present-value")
         property: str
-        @cli.Command(help: "Really write. Without it nothing is sent: the command reads and says what it would write")
+        @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
         yes: bool
         @cli.Command(help: "Own address to send from", default: "0.0.0.0")
         bind: str
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
-    /// Take back a value written to the present value at a priority (writes Null there); sends only with --yes
+    /// Take back a value written to the present value at a priority (writes Null there); writes only with --yes
     Release {
         @cli.Command(positional: true, help: "IP address of the device")
         address: str
@@ -115,7 +115,7 @@ pub enum Command {
         object: str
         @cli.Command(help: "The priority to release, 1 to 16: always named, never guessed")
         priority: Option<u8>
-        @cli.Command(help: "Really write. Without it nothing is sent: the command says what it would write")
+        @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
         yes: bool
         @cli.Command(help: "Own address to send from", default: "0.0.0.0")
         bind: str

@@ -77,10 +77,10 @@ values are compared is written at the top of that script. It stops before anythi
 
 `tests/writes.sh` writes, and only to the two simulated devices in its own namespace: the plant of bacnetio and the server of
 bacnet-stack 1.8.0. On the analog output 1 of each (it has a priority array in both) it checks that `write` without `--yes`
-sends nothing, that a write at priority 8 is accepted and that `bacnetio read` (the independent reader) shows it, that a write at
+writes nothing, that a write at priority 8 is accepted and that `bacnetio read` (the independent reader) shows it, that a write at
 priority 12 stays hidden behind it, and that releasing 8 and then 12 brings the old value back; on the plant's analog value 1 the
 same. A write to the present value of an analog input must come back with the device's own error (write-access-denied), and a
-value that does not fit, a priority of 17, a release without a priority and the wildcard device must send nothing. The
+value that does not fit, a priority of 17, a release without a priority and the wildcard device must write nothing. The
 analog value of bacnet-stack has no priority array, so it is not used for the release.
 
 `tests/subnets.sh` builds three subnets joined by a router (`ip_forward`, which does not forward broadcasts) and runs

@@ -12,7 +12,7 @@ Writing, on purpose and only when the caller asks:
   A refusal of the device is `Error.Device`, `Error.Rejected` or `Error.Aborted` as for reads.
 - Values are written as the standard encodes them: null, boolean, unsigned, signed, real, double, octet string, UTF-8 text,
   bit string, enumerated, date, time and object identifier. What cannot be written as it is (a context-tagged, constructed
-  or unsupported value, impossible bits, a date or time that does not exist, no value) fails as the new `Error.Unwritable { what }`
+  or unsupported value, impossible bits, a date or time that does not exist, a number that is not finite, no value) fails as the new `Error.Unwritable { what }`
   (`Unwritable`) before anything is sent. A priority outside 1 to 16, the wildcard device as the object and a broadcast, a
   multicast or whole-network device fail as `Error.OutOfRange`; a request that does not fit the device's APDU fails as
   `Error.TooLarge`. Nothing is segmented, nothing is a broadcast.

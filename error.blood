@@ -94,6 +94,7 @@ pub fn Unwritable.show(what: Unwritable) -> str {
         .Unsupported => "a value this library does not interpret"
         .BitString => "a bit string with more than 7 unused bits, or with unused bits and no octets"
         .Date => "a date with a month, a day or a weekday that does not exist"
+        .NotFinite => "a number that is not a number or is infinite"
         .Time => "a time with an hour, a minute, a second or a hundredth that does not exist"
     }
 }

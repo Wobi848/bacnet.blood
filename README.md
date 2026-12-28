@@ -177,7 +177,7 @@ fn give_the_valve_back(mut client: bacnet.Client, device: bacnet.Device, valve: 
 }
 ```
 
-[Writing](docs/writing.md) has the rest. The example program shows what it would write and sends nothing without `--yes`.
+[Writing](docs/writing.md) has the rest. The example program shows what it would write and writes nothing without `--yes`.
 A search is still a broadcast that every device has to read: try things on simulators or a test bench.
 
 ## Test without a network

@@ -104,12 +104,6 @@ test "what the reader of values reads is what was written" {
     }
 }
 
-test "a real that is not a number is written as it is" {
-    let octets = encoded(.Real(std.f32.NAN))?
-    assert octets.len() == 5 && octets[0] == 0x44
-    assert decoded(octets)? is .Real(x) && x != x
-}
-
 test "what cannot be written faithfully is refused, and says why" {
     assert (try encoded(.Tagged { number: 1, octets: [1] })) is .Err(Error.Unwritable { what: Unwritable.ContextTagged })
     assert (try encoded(.Constructed { number: 1, values: [] })) is .Err(Error.Unwritable { what: Unwritable.Constructed })
@@ -122,4 +116,18 @@ test "what cannot be written faithfully is refused, and says why" {
     assert (try encoded(.Time { hour: 24, minute: 0, second: 0, hundredth: 0 })) is .Err(Error.Unwritable { what: Unwritable.Time })
     assert (try encoded(.Time { hour: 0, minute: 60, second: 0, hundredth: 0 })) is .Err(Error.Unwritable { what: Unwritable.Time })
     assert (try encoded(.Time { hour: 0, minute: 0, second: 0, hundredth: 100 })) is .Err(Error.Unwritable { what: Unwritable.Time })
+}
+
+test "a real or a double that is not finite is not written" {
+    let numbers: Vec<Value> = [
+        .Real(std.f32.from_bits(0x7fc0_0000)),
+        .Real(std.f32.from_bits(0x7f80_0000)),
+        .Real(std.f32.from_bits(0xff80_0000)),
+        .Double(std.f64.from_bits(0x7ff8_0000_0000_0000)),
+        .Double(std.f64.from_bits(0x7ff0_0000_0000_0000)),
+        .Double(std.f64.from_bits(0xfff0_0000_0000_0000))
+    ]
+    for number in numbers {
+        assert (try encoded(number)) is .Err(Error.Unwritable { what: Unwritable.NotFinite })
+    }
 }

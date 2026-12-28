@@ -25,7 +25,7 @@ bacnet_reader bbmd ADDRESS [--bind IP] [--port N]
 # list the objects of one device: type and instance, name, present value
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
 
-# write one value (read first; sends only with --yes) and take it back at a priority (writes Null; the priority is always named)
+# write one value (read first; writes only with --yes) and take it back at a priority (writes Null; the priority is always named)
 bacnet_reader write ADDRESS TYPE,INSTANCE VALUE [--priority N] [--property P] [--yes] [--bind IP] [--port N]
 bacnet_reader release ADDRESS TYPE,INSTANCE --priority N [--yes] [--bind IP] [--port N]
 ```
@@ -80,14 +80,14 @@ bacnet_reader release ADDRESS TYPE,INSTANCE --priority N [--yes] [--bind IP] [--
 ## Writing
 
 `write` and `release` change a device, so they ask first. Without `--yes` they read the property, print one line
-`will write`, the object, the property, the value and the priority, say on stderr that nothing was sent, and stop.
+`will write`, the object, the property, the value and the priority, say on stderr that nothing was written, and stop.
 With `--yes` they write, then print `before`, `accepted` and `after` (the value read again after the write), one line each.
 
 - The value takes the type of what the property holds now (the command reads it first): `42.5` for a real or a double, a
   whole number for an unsigned or an enumerated value, a whole number with a sign for a signed one, `true` or `false` for a
   boolean, any text for a text. A value that does not fit is refused and nothing is written, and so is a property that holds
   anything else (a date, a time, an octet or bit string, a list, a structure): write those with the library.
-- `--priority` is 1 to 16; leave it out for an object without a priority array. `release` needs it: it is never guessed.
+- `--priority` is 1 to 16; leave it out for an object without a priority array (an object with one takes that as priority 16). `release` needs it: it is never guessed.
 - `--property` is a number or `present-value`, which is the default.
 - The wildcard device (instance 4194303) is refused as the object, and the address is one device, never a broadcast.
 - When the device does not answer, the write is not known to have failed: the command says so, shows what the property

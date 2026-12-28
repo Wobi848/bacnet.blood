@@ -11,7 +11,8 @@ fn hold_the_valve_at_half(mut client: bacnet.Client, device: bacnet.Device, valv
 
 `Client.write(device, object, property, index, values, priority)` is WriteProperty (ASHRAE 135, clause 15.9). `index` is
 the element of an array property, `.None` for the property as a whole. `priority` is `.Some(1)` to `.Some(16)`, 1 the
-highest, for an object that has a priority array, and `.None` for one that has not. `Client.release(device, object,
+highest, for an object that has a priority array, and `.None` for one that has not. A write with `.None` to an
+object that does have one is taken by the device as priority 16, the lowest. `Client.release(device, object,
 priority)` writes Null to the present value at that priority, which takes it back: the device uses the next priority
 that holds a value, or the relinquish default. The priority of a release has no default and is not optional.
 
@@ -21,8 +22,8 @@ Null, boolean, unsigned, signed, real, double, octet string, character string (a
 date, time and object identifier: the application types that `Value` reads, in the form the standard gives them, with as
 few octets as a number needs. `Value.Tagged`, `Value.Constructed` and `Value.Unsupported` are refused (`Error.Unwritable`):
 a context tag says nothing of its type, and what this library does not interpret it does not write. A bit string with more than
-7 unused bits, a date with a month, a day or a weekday that does not exist, a time with an hour of 24 or more and an empty
-list of values are refused too. An octet of a date or time may be 255, "unspecified", and a month 13 or 14 and a day 32, 33 or 34
+7 unused bits, a date with a month, a day or a weekday that does not exist, a time with an hour of 24 or more an empty
+list of values and a real or double that is not a number or is infinite are refused too. An octet of a date or time may be 255, "unspecified", and a month 13 or 14 and a day 32, 33 or 34
 are the standard's "odd", "even" and "last". Nothing is rounded or cut: a `Real` is written as the 32 bits it is.
 
 ## What is refused before anything is sent

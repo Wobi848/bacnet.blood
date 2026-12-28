@@ -1,5 +1,5 @@
 /// The `write` and `release` commands: one property of one object of one device, written only with `--yes`.
-/// Without it they read, say what they would write and send nothing.
+/// Without it they read, say what they would write and write nothing.
 namespace bacnet_reader
 
 /// The property a write goes to when `--property` is not given: the present value.
@@ -140,7 +140,7 @@ priv fn carry_out(plan: Plan, address: str, yes: bool, bind: str, port: u16) -> 
         let priority = if plan.priority is .Some(level) { "priority $level" } else { "no priority" }
         write_row(["will write", plan.object.show(), property_text(plan.property), value.show(), priority])?
         if !yes {
-            std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to write it")
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
             return 0
         }
         write_row(["before", before.show()])?

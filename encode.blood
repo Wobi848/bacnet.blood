@@ -19,6 +19,8 @@ pub enum Unwritable {
     Date
     /// A time with an hour, a minute, a second or a hundredth that is out of range and not unspecified.
     Time
+    /// A real or a double that is not a number, or infinite.
+    NotFinite
 }
 
 /// The longest tag of an application type without an octet of its own for the length.
@@ -115,10 +117,12 @@ priv fn push_value(mut out: std.bytes.Bytes, value: Value) fails { Error } {
             push_octets(mut out, number.cast_unsigned(), length)
         }
         .Real(number) => {
+            if !number.is_finite() { fail Error.Unwritable { what: Unwritable.NotFinite } }
             push_tag(mut out, 4, 4)
             out.push_u32_be(std.f32.to_bits(number))
         }
         .Double(number) => {
+            if !number.is_finite() { fail Error.Unwritable { what: Unwritable.NotFinite } }
             push_tag(mut out, 5, 8)
             out.push_u64_be(std.f64.to_bits(number))
         }

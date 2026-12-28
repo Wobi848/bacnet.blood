@@ -4,12 +4,12 @@
 # device holds is read by `bacnetio read`, an independent implementation, so the library does not vouch for itself.
 #
 # For each device, on its analog output 1 (it has a priority array in both):
-#   - `write` without --yes sends nothing: the value stays;
+#   - `write` without --yes writes nothing: the value stays;
 #   - a write at priority 8 is accepted and bacnetio reads the new value;
 #   - a write at priority 12 does not show, because priority 8 is stronger;
 #   - a release of priority 8 shows the value of priority 12, a release of 12 brings the old value back;
 #   - a write to a property that cannot be written (the present value of an analog input) is refused with the device's error;
-#   - a value that does not fit the type of the property and a release without a priority send nothing.
+#   - a value that does not fit the type of the property and a release without a priority write nothing.
 # On the plant's analog value 1 (which is commandable there) the same write and release.
 #
 # Everything runs in a network namespace of its own (`unshare -Urn`), in two: see tests/devices.sh. Only the simulators
@@ -95,11 +95,11 @@ check_cycle() {
     local id=$1 port=$2 kind=$3 object=$4 instance=$5 old=$6 label="$1 $4"
     expect_held "$id" "$port" "$kind" "$instance" "$old" "before anything is written"
 
-    # without --yes nothing is sent, and what would be written is said
+    # without --yes nothing is written, and what would be written is said
     run_reader "$port" write "$object" 99 --priority 8
     [ "$code" -eq 0 ] || fail "write without --yes failed for $label: $(cat "$work/err-$port")"
     grep -q "^will write	.*	99.0	priority 8" "$work/out-$port" || fail "write without --yes does not say what it would write: $(cat "$work/out-$port") / $(cat "$work/err-$port") / code $code"
-    grep -q "nothing was sent" "$work/err-$port" || fail "write without --yes does not say that nothing was sent"
+    grep -q "nothing was written" "$work/err-$port" || fail "write without --yes does not say that nothing was written"
     expect_held "$id" "$port" "$kind" "$instance" "$old" "after a write without --yes"
     run_reader "$port" release "$object" --priority 8
     expect_held "$id" "$port" "$kind" "$instance" "$old" "after a release without --yes"
@@ -130,7 +130,7 @@ check_refusals() {
     run_reader "$port" write analog-input,1 5 --yes
     [ "$code" -eq 1 ] || fail "a write to an analog input of device $id gave exit code $code"
     grep -q "the device refused: error class property, code write-access-denied" "$work/err-$port" || fail "a write to an analog input of device $id: '$(cat "$work/err-$port")'"
-    # a value that is no number, and a priority out of range, send nothing
+    # a value that is no number, and a priority out of range, write nothing
     run_reader "$port" write analog-output,1 abc --priority 8 --yes
     [ "$code" -eq 1 ] && grep -q "does not fit" "$work/err-$port" || fail "a text for a real was not refused for device $id: '$(cat "$work/err-$port")'"
     run_reader "$port" write analog-output,1 5 --priority 17 --yes
@@ -139,7 +139,7 @@ check_refusals() {
     [ "$code" -eq 1 ] && grep -q "priority" "$work/err-$port" || fail "a release without a priority was not refused for device $id: '$(cat "$work/err-$port")'"
     run_reader "$port" write device,4194303 5 --priority 8 --yes
     [ "$code" -eq 1 ] && grep -q "wildcard" "$work/err-$port" || fail "the wildcard device was not refused for device $id: '$(cat "$work/err-$port")'"
-    echo "ok: device $id: a refused property gives the device's error; a value that does not fit, a priority of 17, a release without a priority and the wildcard device send nothing"
+    echo "ok: device $id: a refused property gives the device's error; a value that does not fit, a priority of 17, a release without a priority and the wildcard device write nothing"
 }
 
 group() {
