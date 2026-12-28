@@ -6,9 +6,12 @@ Blood. Package and namespace: `bacnet`. It searches for devices and reads from t
 
 > Not published yet: the repository `Wobi848/bacnet.blood` named below does not exist until the first release. <!-- remove this line at the release -->
 
-**State: pre-alpha, not for real plants.** Blood itself is pre-alpha and changes without
-backward compatibility; the library is checked only against simulators (bacnetio's, in a network
-namespace). Do not point it at a building you depend on. The version is pinned to Blood 0.0.26.
+> [!WARNING]
+> **Not for production yet.** Blood is early pre-alpha and changes without backward compatibility, and so may this
+> library. It has been checked only against simulators and bacnet-stack, **never on real equipment**. Do not point
+> it at a building you depend on.
+>
+> Built and tested with Blood 0.0.26, which the repository pins.
 
 ## What it can do
 
