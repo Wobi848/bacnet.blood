@@ -98,7 +98,7 @@ pub enum Command {
         port: u16
         @cli.Command(help: "Objects to ask about in one request (the library chooses a number that suits most devices); a device with a small buffer may need fewer, a request is halved when the answer is too big")
         batch: Option<u64>
-        @cli.Command(help: "Read the object list index by index and each property with a request of its own, as the first version did; far more requests")
+        @cli.Command(help: "Read the object list index by index and each property with a request of its own; far more requests")
         one_by_one: bool
         @cli.Command(help: "The largest answer in octets that the device may send in one piece (50, 128, 206, 480, 1024 or 1476; default 1476); a device that has more to say sends it in segments")
         max_apdu: Option<u64>
