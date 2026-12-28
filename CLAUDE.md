@@ -16,9 +16,11 @@ reference for correct answers. The concept and roadmap are in `docs/roadmap.md`.
 - `wire.blood`: the `Wire` service (send, receive, clock) and its UDP layer `Wire.Udp(bind, port, broadcasts)`
 - `client.blood`: `Client` (owns the invoke IDs), `Options`, `search`, identify, read, read_many;
   `foreign.blood`: foreign device `Registration`, `search_through`, the BBMD tables;
-  `entries.blood`: the object list and the entries
+  `entries.blood`: the object list and the entries; `router.blood`: routers (Who-Is-Router-To-Network and its answers);
+  `who_has.blood`: Who-Has and I-Have; `several.blood`: reading from several devices at once (one loop, no threads)
 - `*_tests.blood`: unit tests beside each file; `memory_wire_tests.blood` is the in-memory `Wire`, `memory_bbmd_tests.blood` a BBMD in memory,
-  `simulated_device_tests.blood` and `simulated_multiple_tests.blood` the devices on it (`Scenario`), `long_device_tests.blood` the device with a long list (`LongDevice`) for `stepwise_tests.blood`, `readme_tests.blood` the README's code
+  `simulated_device_tests.blood` and `simulated_multiple_tests.blood` the devices on it (`Scenario`), `long_device_tests.blood` the device with a long list (`LongDevice`) for `stepwise_tests.blood`,
+  `memory_crowd_tests.blood` many devices in their own time with a record of what the client did (for `several_tests.blood`), `memory_heard_tests.blood` a fixed list of answers, `readme_tests.blood` the README's code
   (a test checks that every ```` ```blood ```` block of `README.md` is in it word for word)
 - `tests/simulators.sh` builds the example and runs the parts side by side, each in a network namespace of its own
   (`tests/lib.sh` is what they share). `tests/devices.sh` starts the bacnetio simulators and the bacnet-stack server
@@ -26,7 +28,7 @@ reference for correct answers. The concept and roadmap are in `docs/roadmap.md`.
   `bacnetio`, sends a real broadcast I-Am with `socat`, and checks that the port is not shared, a device of another
   network is not listed, and `read` needs no broadcast listener. `tests/subnets.sh`: two subnets joined by a router,
   `bacserv` as a BBMD (it is one when started with `BACNET_IFACE` of a real interface), a search as a foreign device
-- `README.md` is for users of the library and keeps the facts about Blood; `CHANGELOG.md` has "Unreleased"
+- `README.md` is for users of the library and keeps the facts about Blood; `CHANGELOG.md` has the section of the next version ("0.3.0 - not published")
 
 ## Rules
 - The public interface is deliberate: `pub` only for what a user needs, a doc comment on every public item, names by `blood guide naming`.

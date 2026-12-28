@@ -44,7 +44,7 @@ README names what it can and cannot do, and a review found nothing open.
 | 1 Core | Who-Is, I-Am, ReadProperty, simple values, devices behind routers | - |
 | 2 Library | package `bacnet`, deliberate public interface, typed errors, docs, licence | 0.1.0 |
 | 3 Reading well (done) | all value types, constructed values, ReadPropertyMultiple, segmented answers, second reference device | 0.2.0 |
-| 4 Whole networks | BBMD and foreign device, Who-Is ranges, Who-Has, routers, several requests at once | 0.3.0 |
+| 4 Whole networks (done) | BBMD and foreign device, Who-Is ranges, Who-Has, routers, several requests at once | 0.3.0 |
 | 5 Living data | COV subscriptions, alarms and events, ReadRange for trend logs, schedules | 0.4.0 |
 | 6 Writing | WriteProperty with priority and release, simulators only | 0.5.0 |
 | Open | MS/TP (serial port, exact timing); BACnet/SC (Blood's TLS has no client certificates) | - |
@@ -53,8 +53,12 @@ After milestone 3 we stop and decide whether Blood is good enough to go on. Deci
 maintainer said to go on. Version 0.3.0 begins with reading that shows its progress and can be stopped (object list
 and batches step by step). Its second step is finding devices in other subnets: Who-Is with a range and for one remote
 network, foreign device registration with a BBMD (renewal as a step the caller calls) and reading a BBMD's tables, checked
-against the BBMD of bacnet-stack in a network namespace with two subnets and a router. Not yet done in milestone 4: Who-Has,
-routers (Who-Is-Router-To-Network and the like; no independent router is at hand to test against) and several requests at once.
+against the BBMD of bacnet-stack in a network namespace with two subnets and a router. Its third step finished milestone 4: Who-Is-Router-To-Network and I-Am-Router-To-Network (a refusal of a router is a result), Who-Has and
+I-Have, and reading from several devices at once (a loop that holds one open request per device, no threads; the design and why are in the
+README). The controller of bacnetio and the server of bacnet-stack answer Who-Has, as independent checks. No independent router
+was at hand: the installed bacnet-stack 1.8.0 has only its server built, so the reader's `routers` is checked against a router made
+of `socat` and a shell script, and the standard's bytes in the unit tests. Building the router program of bacnet-stack (run only, its
+source not read) is a task for whoever has the build.
 
 ## Tests
 
