@@ -157,6 +157,37 @@ test "the foreign device example finds the device inside the range through a BBM
     }
 }
 
+fn hold_the_valve_at_half(mut client: bacnet.Client, device: bacnet.Device, valve: bacnet.ObjectId) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.write(device, valve, bacnet.PROPERTY_PRESENT_VALUE, .None, [bacnet.Value.Real(50.0)], .Some(8))?
+}
+
+fn give_the_valve_back(mut client: bacnet.Client, device: bacnet.Device, valve: bacnet.ObjectId) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.release(device, valve, 8)?
+}
+
+fn set_and_check(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId, setpoint: f32) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    match client.write(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None, [bacnet.Value.Real(setpoint)], .Some(8))? {
+        .Accepted => "accepted"
+        .Unconfirmed => "no answer; the property holds ${bacnet.Value.show_list(client.read(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None)?)}"
+    }
+}
+
+test "the writing examples are accepted by a device that takes writes, and say what a silent one holds" {
+    let outcomes = ""
+    provide { Wire.Memory(.WriteAccepts) } {
+        let client = Client.new()
+        let device = Device { id: plant_id(), address: plant_address(), station: .None, max_apdu: .None }
+        let object = object_of(2, 5)
+        outcomes = "${hold_the_valve_at_half(mut client, device, object)? == WriteOutcome.Accepted} ${give_the_valve_back(mut client, device, object)? == WriteOutcome.Accepted} ${set_and_check(mut client, device, object, 21.5)?}"
+    }
+    assert outcomes == "true true accepted"
+    provide { Wire.Memory(.Healthy) } {
+        let client = Client.new()
+        let device = Device { id: plant_id(), address: plant_address(), station: .None, max_apdu: .None }
+        assert set_and_check(mut client, device, object_of(2, 5), 21.5)? == "no answer; the property holds 7.0"
+    }
+}
+
 /// The pages that may hold a Blood block: the README and every page of docs/ (`tests/structure.sh` sees to it that none is missing).
 priv fn documents() -> Vec<str> {
     [
@@ -177,6 +208,7 @@ priv fn documents() -> Vec<str> {
         "docs/roadmap.md"
         "docs/several-devices.md"
         "docs/testing.md"
+        "docs/writing.md"
     ]
 }
 
@@ -200,8 +232,8 @@ test "every Blood block of the README and of the pages of docs is in this file" 
                 blocks += 1
             }
         }
-        // the README has 6 blocks, the pages 9 more
-        assert blocks >= 14
+        // the README has 7 blocks, the pages 10 more
+        assert blocks >= 17
     }
 }
 

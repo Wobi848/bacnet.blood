@@ -4,7 +4,27 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
-Nothing yet.
+Writing, on purpose and only when the caller asks:
+
+- `Client.write` (WriteProperty, with an optional priority of 1 to 16, one property or one element of an array, one or more
+  values) and `Client.release` (Null to the present value at a priority that has to be named). The result is a
+  `WriteOutcome`: `Accepted` for a SimpleACK, `Unconfirmed` when nothing came, which is **not** known to be a failure.
+  A refusal of the device is `Error.Device`, `Error.Rejected` or `Error.Aborted` as for reads.
+- Values are written as the standard encodes them: null, boolean, unsigned, signed, real, double, octet string, UTF-8 text,
+  bit string, enumerated, date, time and object identifier. What cannot be written as it is (a context-tagged, constructed
+  or unsupported value, impossible bits, a date or time that does not exist, no value) fails as the new `Error.Unwritable { what }`
+  (`Unwritable`) before anything is sent. A priority outside 1 to 16, the wildcard device as the object and a broadcast, a
+  multicast or whole-network device fail as `Error.OutOfRange`; a request that does not fit the device's APDU fails as
+  `Error.TooLarge`. Nothing is segmented, nothing is a broadcast.
+- `Options.write_attempts` (default 1): a write is sent once unless you say more, because a repeated write can undo what another
+  writer set in between; the attempts keep the invoke ID.
+- `Answer.SimpleAck { invoke, service }` is read by `parse`. A SimpleACK was `Answer.Other` before.
+- `bacnet_reader write` and `release`: they read first, say what they would write, and send only with `--yes`; then they read the
+  value again. The example's `read` code moved to `examples/reader/objects.blood`.
+- `tests/writes.sh`: writes to bacnetio's plant and to the server of bacnet-stack in network namespaces and reads the result with `bacnetio`.
+
+For users of the library: `Error` and `Answer` have a new variant each (`Unwritable`, `SimpleAck`), so a `match` or `catch`
+that names every variant needs one more arm. Whoever matched on `Answer.Other` for a SimpleACK now gets `SimpleAck`.
 
 ## 0.1.0 - first public release
 

@@ -7,7 +7,7 @@
 
 # bacnet.blood
 
-**A BACnet/IP client library for Blood. Find the devices of a building and read their values.**
+**A BACnet/IP client library for Blood. Find the devices of a building, read their values, and write one when you say so.**
 
 [Documentation](docs/) · [Get started](#get-started) · [Examples](#examples) · [Limits](#limits) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
@@ -42,9 +42,9 @@ analog-value 1    Supply air setpoint   20.0
 
 BACnet is the language in which the controllers of a building (air handlers, boilers, room units) tell their
 measurements and settings to anyone on the network. bacnet is a library for the [Blood](https://github.com/anomalyco/blood)
-programming language that asks them: it searches for devices and reads from them, written entirely in Blood.
+programming language that asks them: it searches for devices, reads from them and writes to them, written entirely in Blood.
 
-- **Reads, for now.** Writing (WriteProperty with priority and release) comes next; this version has no message that changes a device.
+- **Writes only when told.** `Client.write` (WriteProperty, with a priority) and `Client.release` change one property of one device, only when you call them; nothing else in the library changes a device.
 - **Finds devices** on this network, behind routers, and through a BBMD from another subnet.
 - **Gentle on weak controllers.** One open request per device, and at most eight devices at once (you can change that).
 - **Copes with difficult devices.** Answers in segments, no ReadPropertyMultiple, a small maximum APDU.
@@ -156,13 +156,31 @@ fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAdd
 }
 ```
 
-More: [reading](docs/reading.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
+More: [reading](docs/reading.md), [writing](docs/writing.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
 [all features](docs/features.md).
 
 ## Reading first, then writing
 
 A wrong read is a wrong number; a wrong write moves real dampers and valves. So reading came first, and writing is
-the next step on the [roadmap](docs/roadmap.md). This version sends nothing that changes a device or a router. A search is still a broadcast that every device has to read: try things on simulators or a test bench.
+careful. Nothing is written unless you call `Client.write` or `Client.release`, and then only to the one device and
+the one object you name: never a broadcast, never the wildcard device, never a request that has to be segmented.
+A priority is 1 to 16 and a release names the one it takes back; a value that cannot be written as it is (a bit string
+with impossible bits, a date that does not exist, a value this library does not interpret) is refused before anything
+is sent. A write that gets no answer is `WriteOutcome.Unconfirmed`: it is **not** known to have failed, so read the
+value back before you write again. A write is sent once unless you set `Options.write_attempts`.
+
+```rust
+fn hold_the_valve_at_half(mut client: bacnet.Client, device: bacnet.Device, valve: bacnet.ObjectId) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.write(device, valve, bacnet.PROPERTY_PRESENT_VALUE, .None, [bacnet.Value.Real(50.0)], .Some(8))?
+}
+
+fn give_the_valve_back(mut client: bacnet.Client, device: bacnet.Device, valve: bacnet.ObjectId) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.release(device, valve, 8)?
+}
+```
+
+[Writing](docs/writing.md) has the rest. The example program shows what it would write and sends nothing without `--yes`.
+A search is still a broadcast that every device has to read: try things on simulators or a test bench.
 
 ## Test without a network
 
@@ -185,12 +203,13 @@ you can `match` on them; `error.show()` gives a sentence for a person. The list 
 
 ## Limits
 
-- **No writing**, as above. No COV, alarms, trend logs or schedules yet.
+- **Writing is one property of one device at a time**: no WritePropertyMultiple, no other service that changes a device, no
+  write of a structure (a value with context tags). No COV, alarms, trend logs or schedules yet.
 - **No BACnet/SC, MS/TP or IPv6.** Only BACnet/IP over IPv4.
 - **No independent router has answered it yet.** Routers were checked as bytes, in memory, and against a router made of `socat`
   and a shell script; the bacnet-stack 1.8.0 that was tried has no router program.
-- **Not a BBMD or a router**, and nothing that changes one; a BBMD's tables are only read.
-- **Requests are never segmented**; answers in segments are put together. Character sets other than UTF-8, ISO 8859-1, UCS-2
+- **Not a BBMD or a router**, and nothing that changes one; a BBMD's tables are only read, and writing goes to devices only.
+- **Requests are never segmented** (a write that does not fit the device's APDU is refused); answers in segments are put together. Character sets other than UTF-8, ISO 8859-1, UCS-2
   and UCS-4 are shown as `Value.Unsupported`.
 - **Never tried on real equipment**, as the warning says.
 

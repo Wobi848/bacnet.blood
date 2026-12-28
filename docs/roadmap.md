@@ -20,7 +20,7 @@ plants while Blood is pre-alpha.
 | Checked against two independent implementations | agreeing with both is better evidence than either alone |
 | Encoding knows no network | every message can be tested as bytes in, values out |
 | Network only through Blood's services | users and our tests replace it with one in memory |
-| Reading first, writing last | a wrong read is a wrong number, a wrong write moves a plant |
+| Reading first, writing last | a wrong read is a wrong number, a wrong write moves a plant; so writing came after reading was done, and only on the caller's call |
 | Whatever is not supported says so | never a guessed value |
 
 ## Layers
@@ -49,12 +49,12 @@ README names what it can and cannot do, and a review found nothing open.
 | 2 Library | package `bacnet`, deliberate public interface, typed errors, docs, licence | done |
 | 3 Reading well | all value types, constructed values, ReadPropertyMultiple, segmented answers, second reference device | done |
 | 4 Whole networks | BBMD and foreign device, Who-Is ranges, Who-Has, routers, several requests at once | done |
-| 5 Writing | WriteProperty with priority, and release (Null); only what the caller asks for, never by itself | next |
-| 6 A simulated device for your tests | `bacnet.Fake`: a public simulated device (and network) that users put under their own tests | after that |
+| 5 Writing | WriteProperty with priority, and release (Null); only what the caller asks for, never by itself | done |
+| 6 A simulated device for your tests | `bacnet.Fake`: a public simulated device (and network) that users put under their own tests | next |
 | 7 Living data | COV subscriptions, alarms and events, ReadRange for trend logs, schedules | later |
 | Open | MS/TP (serial port, exact timing); BACnet/SC (Blood's TLS has no client certificates) | - |
 
-Milestones 1 to 4 are in version 0.1.0. The controller of bacnetio and the server of bacnet-stack answer
+Milestones 1 to 4 are in version 0.1.0; milestone 5 is in the next one. The controller of bacnetio and the server of bacnet-stack answer
 Who-Has as independent checks. No independent router was at hand: the installed bacnet-stack 1.8.0 has only its
 server built, so the reader's `routers` is checked against a router made of `socat` and a shell script, and the
 standard's bytes in the unit tests. Building the router program of bacnet-stack (run only, its source not read)
