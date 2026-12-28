@@ -1,0 +1,125 @@
+/// What a search asks for: a range of device instances and one remote network (Who-Is, clause 16.10,
+/// with the network header of clause 6.2). It knows no network.
+namespace bacnet
+
+const ALL_NETWORKS: u16 = 0xffff
+const LOWEST_NETWORK: u16 = 1
+const HIGHEST_NETWORK: u16 = 0xfffe
+const LOW_LIMIT_TAG: u8 = 0
+const HIGH_LIMIT_TAG: u8 = 1
+
+/// The hop count of a search that says nothing else: a router drops the message when it is used up,
+/// and 255 is the standard's start value for a message that has to cross routers.
+pub const DEFAULT_HOPS: u8 = 255
+
+/// A range of device instances, both limits included. Only devices inside it are to answer a
+/// search, and `search_for` lists only those.
+@derive(Copy, Eq)
+pub struct InstanceRange {
+    priv low: u32
+    priv high: u32
+}
+
+/// The range from `low` to `high`. It fails with `Error.OutOfRange` when `low` is above `high`
+/// or a limit is above `MAX_OBJECT_INSTANCE` (4,194,303).
+pub fn InstanceRange.new(low: u32, high: u32) -> InstanceRange fails { Error } {
+    if low > high || high > MAX_OBJECT_INSTANCE { fail Error.OutOfRange }
+    InstanceRange { low, high }
+}
+
+/// The lowest instance of the range.
+pub fn InstanceRange.low(range: InstanceRange) -> u32 { range.low }
+
+/// The highest instance of the range.
+pub fn InstanceRange.high(range: InstanceRange) -> u32 { range.high }
+
+/// One network other than the own, to be searched by a directed search: the devices behind a
+/// router answer it, and the router adds the network to their answer.
+@derive(Copy, Eq)
+pub struct RemoteNetwork {
+    priv number: u16
+    priv hops: u8
+}
+
+/// The network `number` (1 to 65,534; 0 is no network and 65,535 means every network, which is what
+/// a search without a network asks for), reached across at most `hops` routers (`DEFAULT_HOPS` is
+/// the usual). It fails with `Error.OutOfRange` for a number or a hop count of 0 that cannot be used.
+pub fn RemoteNetwork.new(number: u16, hops: u8) -> RemoteNetwork fails { Error } {
+    if number < LOWEST_NETWORK || number > HIGHEST_NETWORK || hops == 0 { fail Error.OutOfRange }
+    RemoteNetwork { number, hops }
+}
+
+/// The network's number.
+pub fn RemoteNetwork.number(network: RemoteNetwork) -> u16 { network.number }
+
+/// How many routers the search may cross.
+pub fn RemoteNetwork.hops(network: RemoteNetwork) -> u8 { network.hops }
+
+/// What a Who-Is asks: which devices, and on which network. `Query.everyone()` is the search of every
+/// device on every network.
+@derive(Copy, Eq)
+pub struct Query {
+    priv range: Option<InstanceRange>
+    priv network: Option<RemoteNetwork>
+}
+
+/// Every device, on this network and behind routers.
+pub fn Query.everyone() -> Query {
+    Query { range: .None, network: .None }
+}
+
+/// The same query, asking only the devices whose instance is in `range`.
+pub fn Query.in_range(query: Query, range: InstanceRange) -> Query {
+    Query { range: .Some(range), network: query.network }
+}
+
+/// The same query, directed at one remote `network` and not at every network.
+pub fn Query.in_network(query: Query, network: RemoteNetwork) -> Query {
+    Query { range: query.range, network: .Some(network) }
+}
+
+/// Whether the device `instance` is one the query asks for. A device is to stay silent when it is not,
+/// but one that answers all the same is not listed.
+pub fn Query.accepts(query: Query, instance: u32) -> bool {
+    let .Some(range) = query.range else { return true }
+    instance >= range.low && instance <= range.high
+}
+
+/// Whether a device at `station` (`.None` for one on the own network) is on the network the query asks for. A
+/// query for every network accepts all; one for a network accepts only the devices a router reports on it. `search_for`
+/// lists only such devices.
+pub fn Query.accepts_station(query: Query, station: Option<Station>) -> bool {
+    let .Some(network) = query.network else { return true }
+    let .Some(source) = station else { return false }
+    source.network == network.number
+}
+
+/// Who-Is as `query` says, sent as `delivery` says. See `who_is` for the search of everyone.
+pub fn who_is_for(delivery: Delivery, query: Query) -> std.bytes.Bytes {
+    framed(if delivery is .Broadcast { BROADCAST } else { UNICAST }, who_is_npdu(query).view_of())
+}
+
+/// The network header and the Who-Is of a query: a destination (a broadcast on the network, DLEN 0)
+/// and the hop count, then the request with its two optional limits.
+priv fn who_is_npdu(query: Query) -> std.bytes.Bytes {
+    let npdu = std.bytes.Bytes.new()
+    npdu.push_byte(1)
+    // 0x20: a destination follows
+    npdu.push_byte(0x20)
+    if query.network is .Some(network) {
+        npdu.push_u16_be(network.number)
+        npdu.push_byte(0)
+        npdu.push_byte(network.hops)
+    } else {
+        npdu.push_u16_be(ALL_NETWORKS)
+        npdu.push_byte(0)
+        npdu.push_byte(DEFAULT_HOPS)
+    }
+    // unconfirmed request, Who-Is
+    npdu.push_bytes(b"\x10\x08")
+    if query.range is .Some(range) {
+        push_context_number(mut npdu, LOW_LIMIT_TAG, range.low)
+        push_context_number(mut npdu, HIGH_LIMIT_TAG, range.high)
+    }
+    npdu
+}

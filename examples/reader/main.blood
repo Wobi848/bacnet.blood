@@ -22,6 +22,27 @@ pub enum Command {
         port: u16
         @cli.Command(help: "Seconds to wait for answers", default: "3")
         wait: u64
+        @cli.Command(help: "Ask only the devices from this instance on (0 to 4194303; with --to the range of a Who-Is)")
+        from: Option<u32>
+        @cli.Command(help: "Ask only the devices up to this instance (0 to 4194303)")
+        to: Option<u32>
+        @cli.Command(help: "Search one remote network (1 to 65534) behind a router, not every network; --target says where the search goes")
+        network: Option<u16>
+        @cli.Command(help: "Routers a search of --network may cross (1 to 255)", default: "255")
+        hops: u8
+        @cli.Command(help: "Search as a foreign device through the BBMD at this address (ADDRESS or ADDRESS:PORT): registers, searches, deletes the entry. Needs --bind with this host's address as the BBMD sees it")
+        bbmd: Option<str>
+        @cli.Command(help: "Seconds the BBMD keeps the registration of --bbmd, if the entry cannot be deleted at the end (1 to 65535)", default: "60")
+        ttl: u16
+    }
+    /// Show the broadcast distribution table and the foreign device table of a BBMD, for diagnosis
+    Bbmd {
+        @cli.Command(positional: true, help: "Address of the BBMD (ADDRESS or ADDRESS:PORT)")
+        address: str
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
     }
     /// List the objects of the device at an address, with name and present value
     Read {
@@ -43,10 +64,12 @@ pub enum Command {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         match cli.parse<Command>(std.os.args())? {
-            .Scan { target, unicast, bind, broadcast, port, wait } => {
+            .Scan { target, unicast, bind, broadcast, port, wait, from, to, network, hops, bbmd, ttl } => {
                 if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
-                scan(target, unicast, bind, broadcast, port, wait)?
+                let query = query_of(from, to, network, hops)?
+                if bbmd is .Some(address) { scan_through_bbmd(address, bind, port, wait, query, ttl)? } else { scan(target, unicast, bind, broadcast, port, wait, query)? }
             }
+            .Bbmd { address, bind, port } => return show_bbmd_tables(address, bind, port)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
         }
         0
@@ -59,6 +82,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         bacnet.Error.Aborted { reason } => complain(refusal(bacnet.Error.Aborted { reason }))
         bacnet.Error.Segmented => complain(refusal(bacnet.Error.Segmented))
         bacnet.Error.TooLarge => complain(refusal(bacnet.Error.TooLarge))
+        bacnet.Error.OutOfRange => complain("out of range: --from and --to are 0 to 4194303 and --from is not above --to; --network is 1 to 65534; --hops is 1 to 255; --ttl is 1 to 65535; --bbmd needs an IPv4 address and --bind this host's IPv4 address")
+        bacnet.Error.BbmdRefused { code } => complain(bacnet.Error.BbmdRefused { code }.show())
+        bacnet.Error.Expired => complain(bacnet.Error.Expired.show())
         bacnet.Error.BadMessage { why } => complain("the device's answer cannot be used: ${why.clone()}")
         usage => cli.report(usage)
     }
@@ -85,7 +111,18 @@ priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn scan(target: Option<str>, unicast: bool, bind: str, subnet_broadcast: Option<str>, port: u16, wait: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+/// What a search asks: a range when `from` or `to` is given (the one left out is the end of all instances), and
+/// one network when `network` is.
+priv fn query_of(from: Option<u32>, to: Option<u32>, network: Option<u16>, hops: u8) -> bacnet.Query fails { bacnet.Error } {
+    let query = bacnet.Query.everyone()
+    if from is .Some(_) || to is .Some(_) {
+        query = query.in_range(bacnet.InstanceRange.new(from ?? 0, to ?? bacnet.MAX_OBJECT_INSTANCE)?)
+    }
+    if network is .Some(number) { query = query.in_network(bacnet.RemoteNetwork.new(number, hops)?) }
+    query
+}
+
+priv fn scan(target: Option<str>, unicast: bool, bind: str, subnet_broadcast: Option<str>, port: u16, wait: u64, query: bacnet.Query) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let own = std.sys.Ipv4Addr.parse(bind)?
     let subnet: Option<std.sys.Ipv4Addr> = if subnet_broadcast is .Some(text) { .Some(std.sys.Ipv4Addr.parse(text)?) } else { .None }
     let target_ip = if target is .Some(text) { std.sys.Ipv4Addr.parse(text)? } else { subnet ?? bacnet.LIMITED_BROADCAST }
@@ -98,14 +135,92 @@ priv fn scan(target: Option<str>, unicast: bool, bind: str, subnet_broadcast: Op
     }
     provide { bacnet.Wire.Udp(own, port, broadcasts) } {
         let client = bacnet.Client.new()
-        let devices = bacnet.search(std.sys.SocketAddr.v4(target_ip, port), delivery, wait * NANOS_PER_SECOND)?
-        for listed in client.name_devices(devices)? {
-            report_problems(listed.problems)
-            let network = if listed.device.station is .Some(station) { "${station.network}" } else { "" }
-            write_row(["${listed.device.id.instance()}", (listed.name ?? "").clone(), listed.device.address.ip().text(), network])?
-        }
-        std.sys.Stdio.eprintln("${devices.len()} device(s)")
+        let devices = bacnet.search_for(std.sys.SocketAddr.v4(target_ip, port), delivery, query, wait * NANOS_PER_SECOND)?
+        report_devices(mut client, devices)?
     }
+}
+
+/// A search as a foreign device: registers with the BBMD, searches through it, and deletes the entry
+/// again right after the search, also when the search fails, so that naming the devices or writing the
+/// output cannot let it run out. The search is one request, so the registration is not renewed; `ttl` is only for
+/// the case that the entry cannot be deleted.
+priv fn scan_through_bbmd(bbmd: str, bind: str, port: u16, wait: u64, query: bacnet.Query, ttl: u16) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    if own == std.sys.Ipv4Addr.UNSPECIFIED { fail bacnet.Error.OutOfRange }
+    let bbmd_address = socket_address(bbmd, port)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let registration = client.register_foreign_device(std.sys.SocketAddr.v4(own, port), bbmd_address, ttl)?
+        errdefer { delete_entry(mut client, registration) }
+        let devices = bacnet.search_through(mut registration, query, wait * NANOS_PER_SECOND)?
+        delete_entry(mut client, registration)
+        report_devices(mut client, devices)?
+    }
+}
+
+/// Deletes the entry of this host at the BBMD. A BBMD that does not is a remark on stderr and not a failure: the
+/// entry ends by itself after its time to live, and the search has its result or its own error.
+priv fn delete_entry(mut client: bacnet.Client, registration: bacnet.Registration) needs { std.sys.Stdio, bacnet.Wire } {
+    try {
+        client.unregister(registration)?
+    } catch {
+        std.sys.IoError { path, kind } => report_entry_left(network_problem(kind, path), registration)
+        error => report_entry_left(error.show(), registration)
+    }
+}
+
+priv fn report_entry_left(problem: str, registration: bacnet.Registration) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bacnet_reader: the entry at the BBMD was not deleted ($problem); it ends by itself after ${registration.time_to_live} seconds, plus the BBMD's grace period")
+}
+
+/// `ADDRESS` with the default port, or `ADDRESS:PORT`.
+priv fn socket_address(text: str, port: u16) -> std.sys.SocketAddr fails { std.Malformed } {
+    if std.text.contains(text, ":") { return std.sys.SocketAddr.parse(text)? }
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(text)?, port)
+}
+
+priv fn report_devices(mut client: bacnet.Client, devices: Vec<bacnet.Device>) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError } {
+    for listed in client.name_devices(devices)? {
+        report_problems(listed.problems)
+        let network = if listed.device.station is .Some(station) { "${station.network}" } else { "" }
+        write_row(["${listed.device.id.instance()}", (listed.name ?? "").clone(), listed.device.address.ip().text(), network])?
+    }
+    std.sys.Stdio.eprintln("${devices.len()} device(s)")
+}
+
+/// The two tables of a BBMD, one tab-separated line for each entry. A table the BBMD does not give is
+/// said on stderr and makes the exit code 1; the other is still shown.
+priv fn show_bbmd_tables(address: str, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let bbmd = socket_address(address, port)?
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let failures: u8 = 0
+        try {
+            for entry in client.read_broadcast_table(bbmd)? {
+                write_row(["bdt", entry.address.text(), entry.mask.text()])?
+            }
+        } catch {
+            bacnet.Error.BbmdRefused { code } => failures += report_table_problem("broadcast distribution table", bacnet.Error.BbmdRefused { code })
+            bacnet.Error.NoAnswer => failures += report_table_problem("broadcast distribution table", bacnet.Error.NoAnswer)
+            _ => ?
+        }
+        try {
+            for entry in client.read_foreign_table(bbmd)? {
+                write_row(["fdt", entry.address.text(), "${entry.time_to_live}", "${entry.remaining}"])?
+            }
+        } catch {
+            bacnet.Error.BbmdRefused { code } => failures += report_table_problem("foreign device table", bacnet.Error.BbmdRefused { code })
+            bacnet.Error.NoAnswer => failures += report_table_problem("foreign device table", bacnet.Error.NoAnswer)
+            _ => ?
+        }
+        if failures > 0 { 1 } else { 0 }
+    }
+}
+
+priv fn report_table_problem(table: str, error: bacnet.Error) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bacnet_reader: the $table cannot be read: ${error.show()}")
+    1
 }
 
 priv fn list_objects(address: str, bind: str, port: u16, batch: Option<u64>, one_by_one: bool, max_apdu: Option<u64>) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {

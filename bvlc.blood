@@ -1,0 +1,142 @@
+/// The BACnet/IP functions that manage a BBMD and a foreign device (ASHRAE 135, annex J.2 to J.5), as
+/// bytes. It knows no network. There is no function that writes a Broadcast Distribution Table.
+namespace bacnet
+
+const RESULT: u8 = 0x00
+const READ_BROADCAST_TABLE: u8 = 0x02
+const READ_BROADCAST_TABLE_ACK: u8 = 0x03
+const REGISTER_FOREIGN_DEVICE: u8 = 0x05
+const READ_FOREIGN_TABLE: u8 = 0x06
+const READ_FOREIGN_TABLE_ACK: u8 = 0x07
+const DELETE_FOREIGN_ENTRY: u8 = 0x08
+const DISTRIBUTE_BROADCAST: u8 = 0x09
+/// The octets of the header every BVLC frame starts with: type, function, length.
+const BVLC_HEADER_OCTETS: u64 = 4
+/// The octets of a BVLC-Result (header and result code).
+const RESULT_OCTETS: u64 = 6
+/// One entry of either table: an IPv4 address and a port (6 octets) and 4 octets more.
+const TABLE_ENTRY_OCTETS: u64 = 10
+
+/// The result code of a BVLC-Result that says the BBMD did what was asked.
+pub const RESULT_SUCCESS: u16 = 0x0000
+/// The BBMD refuses to write its Broadcast Distribution Table. This library never asks for it.
+pub const RESULT_WRITE_BROADCAST_TABLE_REFUSED: u16 = 0x0010
+/// The BBMD refuses to give its Broadcast Distribution Table.
+pub const RESULT_READ_BROADCAST_TABLE_REFUSED: u16 = 0x0020
+/// The BBMD refuses a registration as a foreign device: it does not take any, or its table is full.
+pub const RESULT_REGISTER_REFUSED: u16 = 0x0030
+/// The BBMD refuses to give its Foreign Device Table.
+pub const RESULT_READ_FOREIGN_TABLE_REFUSED: u16 = 0x0040
+/// The BBMD refuses to delete the entry of the Foreign Device Table.
+pub const RESULT_DELETE_ENTRY_REFUSED: u16 = 0x0050
+/// The BBMD refuses to distribute a broadcast: the sender is not registered as a foreign device
+/// (or not any longer, because its time to live has run out).
+pub const RESULT_DISTRIBUTE_REFUSED: u16 = 0x0060
+
+/// One entry of a BBMD's Broadcast Distribution Table (annex J.2.3): another BBMD, and the mask that
+/// says which of that BBMD's network is reached by a broadcast.
+@derive(Copy, Eq)
+pub struct BroadcastEntry {
+    pub address: std.sys.SocketAddr
+    pub mask: std.sys.Ipv4Addr
+}
+
+/// One entry of a BBMD's Foreign Device Table (annex J.2.8): a foreign device that is registered, the
+/// time to live it asked for and the seconds the BBMD still keeps it (the BBMD adds a grace period of
+/// 30 seconds to the time to live, so `remaining` may be above `time_to_live`).
+@derive(Copy, Eq)
+pub struct ForeignEntry {
+    pub address: std.sys.SocketAddr
+    pub time_to_live: u16
+    pub remaining: u16
+}
+
+/// Register-Foreign-Device (annex J.5.2): asks the BBMD to forward its broadcasts to the sender for
+/// `time_to_live` seconds.
+pub fn register_foreign_device(time_to_live: u16) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    body.push_u16_be(time_to_live)
+    framed(REGISTER_FOREIGN_DEVICE, body.view_of())
+}
+
+/// Read-Broadcast-Distribution-Table (annex J.2.2).
+pub fn read_broadcast_table() -> std.bytes.Bytes {
+    framed(READ_BROADCAST_TABLE, b"")
+}
+
+/// Read-Foreign-Device-Table (annex J.2.6).
+pub fn read_foreign_table() -> std.bytes.Bytes {
+    framed(READ_FOREIGN_TABLE, b"")
+}
+
+/// Delete-Foreign-Device-Table-Entry (annex J.2.9) for the entry of `address`. It fails with
+/// `Error.OutOfRange` for an address that is not IPv4.
+pub fn delete_foreign_entry(address: std.sys.SocketAddr) -> std.bytes.Bytes fails { Error } {
+    let body = std.bytes.Bytes.new()
+    let .V4(ip) = address.ip() else { fail Error.OutOfRange }
+    body.push_u32_be(ip.bits())
+    body.push_u16_be(address.port())
+    framed(DELETE_FOREIGN_ENTRY, body.view_of())
+}
+
+/// Distribute-Broadcast-To-Network (annex J.5.5) of a Who-Is: the BBMD sends it as a broadcast on its
+/// own network and to the other BBMDs, as if the sender stood there. Only a registered foreign
+/// device may ask.
+pub fn distribute_who_is(query: Query) -> std.bytes.Bytes {
+    framed(DISTRIBUTE_BROADCAST, who_is_npdu(query).view_of())
+}
+
+/// What a BVLC function of annex J that is not a message says, or `.Other` for a function this library
+/// only sends or does not know. `frame` has been checked for its type and length.
+priv fn take_management(frame: [u8], function: u64) -> Answer fails { BadMessage } {
+    if function == RESULT.to_u64() {
+        if frame.len() != RESULT_OCTETS { fail BadMessage { why: "a BVLC-Result that is not 6 octets" } }
+        let at: u64 = BVLC_HEADER_OCTETS
+        return .BvlcResult { code: take_number(frame, mut at, 2)?.to_u16() }
+    }
+    if function == READ_BROADCAST_TABLE_ACK.to_u64() {
+        let entries: Vec<BroadcastEntry> = []
+        for entry in table_entries(frame)? {
+            let at: u64 = 0
+            let address = take_origin(entry.view_of(), mut at)?
+            entries.push(BroadcastEntry { address, mask: std.sys.Ipv4Addr.from_bits(take_number(entry.view_of(), mut at, 4)?.to_u32()) })
+        }
+        return .BroadcastTable { entries }
+    }
+    if function == READ_FOREIGN_TABLE_ACK.to_u64() {
+        let entries: Vec<ForeignEntry> = []
+        for entry in table_entries(frame)? {
+            let at: u64 = 0
+            let address = take_origin(entry.view_of(), mut at)?
+            let time_to_live = take_number(entry.view_of(), mut at, 2)?.to_u16()
+            entries.push(ForeignEntry { address, time_to_live, remaining: take_number(entry.view_of(), mut at, 2)?.to_u16() })
+        }
+        return .ForeignTable { entries }
+    }
+    .Other
+}
+
+/// The entries of a table's Ack, each of 10 octets, with nothing left over.
+priv fn table_entries(frame: [u8]) -> Vec<Vec<u8>> fails { BadMessage } {
+    let body = frame.len() - BVLC_HEADER_OCTETS
+    if body % TABLE_ENTRY_OCTETS != 0 { fail BadMessage { why: "a table that does not hold whole entries" } }
+    let entries: Vec<Vec<u8>> = []
+    for index in 0..body / TABLE_ENTRY_OCTETS {
+        let start = BVLC_HEADER_OCTETS + index * TABLE_ENTRY_OCTETS
+        entries.push(frame[start..start + TABLE_ENTRY_OCTETS].to_vec())
+    }
+    entries
+}
+
+/// A result code in words, for `Error.show`.
+priv fn bvlc_result_text(code: u16) -> str {
+    match code {
+        RESULT_WRITE_BROADCAST_TABLE_REFUSED => "writing the broadcast distribution table is not allowed"
+        RESULT_READ_BROADCAST_TABLE_REFUSED => "it does not give its broadcast distribution table"
+        RESULT_REGISTER_REFUSED => "it does not register foreign devices (or its table is full)"
+        RESULT_READ_FOREIGN_TABLE_REFUSED => "it does not give its foreign device table"
+        RESULT_DELETE_ENTRY_REFUSED => "it does not delete the entry"
+        RESULT_DISTRIBUTE_REFUSED => "it does not distribute broadcasts (this host is not registered, or no longer)"
+        other => "result code $other"
+    }
+}

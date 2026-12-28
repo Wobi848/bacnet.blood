@@ -1,0 +1,64 @@
+namespace bacnet
+
+// The byte sequences are written out from ASHRAE 135: Who-Is is an unconfirmed request, service
+// choice 8, with the optional context tags 0 (device instance range low limit) and 1 (high
+// limit), both or none (clause 16.10, 20.2.4 for the tag lengths); the network header with a
+// destination is clause 6.2.2 (DNET two octets, DLEN one octet, 0 meaning a broadcast on that
+// network, the hop count last).
+
+test "Who-Is with a range of instances" {
+    let range = InstanceRange.new(1000, 2000)?
+    let query = Query.everyone().in_range(range)
+    assert who_is_for(.Broadcast, query).view_of().eq(b"\x81\x0b\x00\x12\x01\x20\xff\xff\x00\xff\x10\x08\x0a\x03\xe8\x1a\x07\xd0")
+}
+
+test "the limits of a range take as few octets as they need" {
+    let range = InstanceRange.new(0, MAX_OBJECT_INSTANCE)?
+    let frame = who_is_for(.Direct, Query.everyone().in_range(range))
+    assert frame.view_of().eq(b"\x81\x0a\x00\x12\x01\x20\xff\xff\x00\xff\x10\x08\x09\x00\x1b\x3f\xff\xff")
+}
+
+test "a range of one instance" {
+    let range = InstanceRange.new(5, 5)?
+    assert who_is_for(.Broadcast, Query.everyone().in_range(range)).view_of().eq(b"\x81\x0b\x00\x10\x01\x20\xff\xff\x00\xff\x10\x08\x09\x05\x19\x05")
+}
+
+test "Who-Is to one remote network" {
+    let network = RemoteNetwork.new(42, 255)?
+    assert who_is_for(.Broadcast, Query.everyone().in_network(network)).view_of().eq(b"\x81\x0b\x00\x0c\x01\x20\x00\x2a\x00\xff\x10\x08")
+}
+
+test "Who-Is to a remote network with fewer hops and a range" {
+    let network = RemoteNetwork.new(1000, 3)?
+    let range = InstanceRange.new(7, 300)?
+    let frame = who_is_for(.Direct, Query.everyone().in_network(network).in_range(range))
+    assert frame.view_of().eq(b"\x81\x0a\x00\x11\x01\x20\x03\xe8\x00\x03\x10\x08\x09\x07\x1a\x01\x2c")
+}
+
+test "the search of today is the search of everyone" {
+    assert who_is_for(.Broadcast, Query.everyone()).view_of().eq(who_is(.Broadcast).view_of())
+    assert who_is_for(.Direct, Query.everyone()).view_of().eq(who_is(.Direct).view_of())
+}
+
+test "a range is checked" {
+    assert (try InstanceRange.new(0, 0)).is_ok()
+    assert (try InstanceRange.new(1, MAX_OBJECT_INSTANCE)).is_ok()
+    assert (try InstanceRange.new(5, 4)) is .Err(Error.OutOfRange)
+    assert (try InstanceRange.new(0, MAX_OBJECT_INSTANCE + 1)) is .Err(Error.OutOfRange)
+    assert (try InstanceRange.new(MAX_OBJECT_INSTANCE + 1, MAX_OBJECT_INSTANCE + 1)) is .Err(Error.OutOfRange)
+}
+
+test "a remote network is checked: 0 is none and 65535 is every network" {
+    assert (try RemoteNetwork.new(1, 1)).is_ok()
+    assert (try RemoteNetwork.new(65534, 255)).is_ok()
+    assert (try RemoteNetwork.new(0, 255)) is .Err(Error.OutOfRange)
+    assert (try RemoteNetwork.new(65535, 255)) is .Err(Error.OutOfRange)
+    assert (try RemoteNetwork.new(42, 0)) is .Err(Error.OutOfRange)
+}
+
+test "a query accepts only the instances of its range" {
+    let query = Query.everyone().in_range(InstanceRange.new(10, 20)?)
+    assert query.accepts(10) && query.accepts(20) && query.accepts(15)
+    assert !query.accepts(9) && !query.accepts(21)
+    assert Query.everyone().accepts(MAX_OBJECT_INSTANCE)
+}

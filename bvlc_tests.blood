@@ -1,0 +1,110 @@
+namespace bacnet
+
+// The byte sequences are written out from ASHRAE 135, annex J (BACnet/IP): the BVLC function
+// numbers of J.2 (Result 0x00, Read-Broadcast-Distribution-Table 0x02 and its Ack 0x03,
+// Forwarded-NPDU 0x04, Register-Foreign-Device 0x05, Read-Foreign-Device-Table 0x06 and its Ack
+// 0x07, Delete-Foreign-Device-Table-Entry 0x08, Distribute-Broadcast-To-Network 0x09), the result
+// codes of J.2.1 (0x0000 success; NAK 0x0020 read BDT, 0x0030 register, 0x0040 read FDT, 0x0050
+// delete FDT entry, 0x0060 distribute broadcast), a BDT entry of J.2.3 (address, port, mask: 10
+// octets) and an FDT entry of J.2.8 (address, port, time to live, seconds remaining: 10 octets).
+// 47808 is 0xbac0.
+
+fn ten(last: u8) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([10, 0, 0, last]), 47808)
+}
+
+test "Register-Foreign-Device with a time to live of 60 seconds" {
+    assert register_foreign_device(60).view_of().eq(b"\x81\x05\x00\x06\x00\x3c")
+    assert register_foreign_device(65535).view_of().eq(b"\x81\x05\x00\x06\xff\xff")
+}
+
+test "the requests for the two tables have no body" {
+    assert read_broadcast_table().view_of().eq(b"\x81\x02\x00\x04")
+    assert read_foreign_table().view_of().eq(b"\x81\x06\x00\x04")
+}
+
+test "Delete-Foreign-Device-Table-Entry names the entry by address and port" {
+    assert delete_foreign_entry(ten(9))?.view_of().eq(b"\x81\x08\x00\x0a\x0a\x00\x00\x09\xba\xc0")
+}
+
+test "an entry that is not an IPv4 address cannot be named" {
+    assert (try delete_foreign_entry(std.sys.SocketAddr.localhost_v6(47808))) is .Err(Error.OutOfRange)
+}
+
+test "Distribute-Broadcast-To-Network carries the NPDU of a Who-Is" {
+    let frame = distribute_who_is(Query.everyone())
+    assert frame.view_of().eq(b"\x81\x09\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")
+}
+
+test "a BVLC-Result of success and of a refusal" {
+    let success = parse(b"\x81\x00\x00\x06\x00\x00")?
+    assert success.answer is .BvlcResult { code } && code == 0
+    let refused = parse(b"\x81\x00\x00\x06\x00\x30")?
+    assert refused.answer is .BvlcResult { code } && code == RESULT_REGISTER_REFUSED
+    assert refused.forwarded_from is .None && refused.station is .None
+}
+
+test "a Read-BDT-Ack with two entries" {
+    let incoming = parse(b"\x81\x03\x00\x18\x0a\x00\x00\x01\xba\xc0\xff\xff\xff\x00\x0a\x00\x01\x01\xba\xc1\xff\xff\xff\xff")?
+    let .BroadcastTable { entries } = incoming.answer else { return assert false }
+    assert entries.len() == 2
+    assert entries[0].address == ten(1) && entries[0].mask == std.sys.Ipv4Addr.from_octets([255, 255, 255, 0])
+    assert entries[1].address == std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([10, 0, 1, 1]), 47809)
+    assert entries[1].mask == std.sys.Ipv4Addr.from_octets([255, 255, 255, 255])
+}
+
+test "an empty Read-BDT-Ack" {
+    let incoming = parse(b"\x81\x03\x00\x04")?
+    assert incoming.answer is .BroadcastTable { entries } && entries.len() == 0
+}
+
+test "a Read-FDT-Ack with one entry" {
+    let incoming = parse(b"\x81\x07\x00\x0e\x0a\x00\x00\x09\xba\xc0\x00\x3c\x00\x2d")?
+    let .ForeignTable { entries } = incoming.answer else { return assert false }
+    assert entries.len() == 1
+    assert entries[0].address == ten(9) && entries[0].time_to_live == 60 && entries[0].remaining == 45
+}
+
+test "frames of the management functions with a wrong size are refused" {
+    // a result of 5 and of 7 octets
+    assert (try parse(b"\x81\x00\x00\x05\x00")).is_err()
+    assert (try parse(b"\x81\x00\x00\x07\x00\x00\x00")).is_err()
+    // an entry cut off after nine octets, and a table with a stray octet
+    assert (try parse(b"\x81\x03\x00\x0d\x0a\x00\x00\x01\xba\xc0\xff\xff\xff")).is_err()
+    assert (try parse(b"\x81\x07\x00\x0f\x0a\x00\x00\x09\xba\xc0\x00\x3c\x00\x2d\x00")).is_err()
+    // the length field says more than the frame holds, and less
+    assert (try parse(b"\x81\x07\x00\x1e\x0a\x00\x00\x09\xba\xc0\x00\x3c\x00\x2d")).is_err()
+    assert (try parse(b"\x81\x07\x00\x04\x0a\x00\x00\x09\xba\xc0\x00\x3c\x00\x2d")).is_err()
+}
+
+test "management functions this library only sends are not answers" {
+    // Register-Foreign-Device, Read-BDT, Delete-FDT-Entry and Distribute-Broadcast-To-Network received
+    assert parse(b"\x81\x05\x00\x06\x00\x3c")?.answer is .Other
+    assert parse(b"\x81\x02\x00\x04")?.answer is .Other
+    assert parse(b"\x81\x08\x00\x0a\x0a\x00\x00\x09\xba\xc0")?.answer is .Other
+    assert parse(b"\x81\x09\x00\x0c\x01\x20\xff\xff\x00\xff\x10\x08")?.answer is .Other
+}
+
+test "an I-Am forwarded by a BBMD names the original source" {
+    // Forwarded-NPDU: the original source (10.0.0.9:47808) before the NPDU of an I-Am
+    let incoming = parse(b"\x81\x04\x00\x1a\x0a\x00\x00\x09\xba\xc0\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f")?
+    assert incoming.forwarded_from is .Some(origin) && origin == ten(9)
+    assert incoming.answer is .IAm { device, .. } && device.instance() == 1001
+}
+
+test "random octets after a management header never crash the parser" {
+    let functions: [u8] = [0, 2, 3, 4, 5, 6, 7, 8, 9]
+    let tried: u64 = 0
+    for function in functions {
+        for length in 0..16 {
+            let frame = std.bytes.Bytes.new()
+            frame.push_bytes(b"\x81")
+            frame.push_byte(function)
+            frame.push_u16_be((length + 4).to_u16())
+            for i in 0..length { frame.push_byte((i * 37 + function.to_u64() * 11).to_u8()) }
+            let _ = try parse(frame.view_of())
+            tried += 1
+        }
+    }
+    assert tried == 9 * 16
+}
