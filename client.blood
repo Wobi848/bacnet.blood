@@ -1,9 +1,9 @@
-/// Asks devices over UDP. It can only search and read: there is no message that writes.
+/// Searches for devices and reads from them, over any `Wire`. It can only search and read: there is
+/// no message that writes.
 namespace bacnet_blood
 
-const MAX_FRAME: u64 = 1500
 const ATTEMPTS: u64 = 3
-const ANSWER_WAIT_NS: u64 = 1_000_000_000
+pub const ANSWER_WAIT_NS: u64 = 1_000_000_000
 
 /// A device as it can be reached: its address, and its station when it sits behind a router.
 pub struct Device {
@@ -13,60 +13,91 @@ pub struct Device {
 }
 
 pub enum ReadError {
+    /// Every attempt went unanswered.
     NoAnswer
+    /// The device says it has no such property (an object may lack a present value).
+    NoProperty
+    /// The device refused; the text is ready to be shown.
     Declined(str)
 }
 
 pub fn ReadError.show(error: ReadError) -> str {
     match error {
         .NoAnswer => "no answer"
+        .NoProperty => "the object does not have this property"
         .Declined(reason) => reason.clone()
     }
 }
 
-pub fn open_socket(bind: std.sys.Ipv4Addr, port: u16) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
-    let socket = std.sys.bind_udp(std.sys.SocketAddr.v4(bind, port))?
-    errdefer std.sys.Net.close_quiet(move socket)
-    std.sys.Net.set_broadcast(socket, true)?
-    socket
+/// A device and the invoke ID its next request carries; the ID tells an answer from a stray one.
+pub struct Session {
+    device: Device
+    next_invoke: u8
 }
 
-/// Sends Who-Is to `target` and collects the devices that answer within `wait_ns`, by ID.
-pub fn search(socket: std.os.Fd, target: std.sys.SocketAddr, wait_ns: u64) -> Vec<Device> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let _ = std.sys.Net.send_to(socket, target, who_is().view_of())?
+pub fn Session.open(move device: Device) -> Session {
+    Session { device, next_invoke: 0 }
+}
+
+/// Sends Who-Is to `target` and collects the devices that answer within `wait_ns`, by instance.
+pub fn search(target: std.sys.SocketAddr, wait_ns: u64) -> Vec<Device> needs { Wire } fails { std.sys.IoError } {
+    Wire.send(target, who_is(is_broadcast(target)).view_of())?
     let found: Vec<Device> = []
-    let deadline = std.sys.Clock.now() + wait_ns
-    while receive(socket, deadline)? is .Some((sender, incoming)) {
-        if incoming.answer is .IAm { device, .. } {
-            let is_known = false
-            for known in found {
-                if known.id == device && known.address == sender { is_known = true }
-            }
-            if !is_known { found.push(Device { id: device, address: sender, station: incoming.station.clone() }) }
+    let end = Wire.now() + wait_ns
+    loop {
+        let now = Wire.now()
+        if now >= end { break }
+        let .Some(datagram) = Wire.receive(end - now)? else { continue }
+        let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
+        let .IAm { device, .. } = incoming.answer else { continue }
+        if !is_listed(found, device, datagram.from) {
+            found.push(Device { id: device, address: datagram.from, station: incoming.station })
         }
     }
     found.sort_by { a, b => a.id.instance.cmp(b.id.instance) }
     found
 }
 
-/// Asks the device at `address` who it is, for devices whose I-Am does not arrive.
-pub fn identify(socket: std.os.Fd, address: std.sys.SocketAddr) -> Device needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, ReadError } {
-    let device = Device { id: ANY_DEVICE, address, station: .None }
-    let values = read(socket, device, 0, ANY_DEVICE, PROPERTY_OBJECT_IDENTIFIER, .None)?
-    if values.len() == 1 && values[0] is .Object(id) { return Device { id, ..device } }
-    fail ReadError.Declined("the answer names no device")
+/// Whether the broadcast address of a network: its last octet is all ones.
+priv fn is_broadcast(target: std.sys.SocketAddr) -> bool {
+    let .V4 { ip, .. } = target else { return false }
+    ip.octets()[3] == 255
 }
 
-/// One property of one object; `invoke` tells this request's answer from others.
-pub fn read(socket: std.os.Fd, device: Device, invoke: u8, object: ObjectId, property: u32, index: Option<u32>) -> Vec<Value> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, ReadError } {
-    let request = read_property(device.station, invoke, object, property, index)
+priv fn is_listed(found: Vec<Device>, id: ObjectId, address: std.sys.SocketAddr) -> bool {
+    for known in found {
+        if known.id == id && known.address == address { return true }
+    }
+    false
+}
+
+/// Asks the device at `address` which device it is, for a device whose I-Am does not arrive.
+pub fn identify(address: std.sys.SocketAddr) -> Device needs { Wire } fails { std.sys.IoError, ReadError } {
+    let session = Session.open(Device { id: ANY_DEVICE, address, station: .None })
+    let values = read(mut session, ANY_DEVICE, PROPERTY_OBJECT_IDENTIFIER, .None)?
+    if values.len() == 1 && values[0] is .Object(id) { return Device { id, ..session.device } }
+    fail ReadError.Declined("the answer does not name a device")
+}
+
+/// One property of one object, as the values the device answers with.
+pub fn read(mut session: Session, object: ObjectId, property: u32, index: Option<u32>) -> Vec<Value> needs { Wire } fails { std.sys.IoError, ReadError } {
+    let invoke = session.next_invoke
+    session.next_invoke = invoke.wrapping_add(1)
+    let device = session.device
+    let request = read_property(device.station.clone(), invoke, object, property, index)
     for _ in 0..ATTEMPTS {
-        let _ = std.sys.Net.send_to(socket, device.address, request.view_of())?
-        let deadline = std.sys.Clock.now() + ANSWER_WAIT_NS
-        while receive(socket, deadline)? is .Some((sender, incoming)) {
-            if sender != device.address || incoming.station != device.station { continue }
+        Wire.send(device.address, request.view_of())?
+        let end = Wire.now() + ANSWER_WAIT_NS
+        loop {
+            let now = Wire.now()
+            if now >= end { break }
+            let .Some(datagram) = Wire.receive(end - now)? else { continue }
+            if datagram.from != device.address { continue }
+            let .Ok(incoming) = try parse(datagram.frame.view_of()) else { continue }
+            if incoming.station != device.station { continue }
             match move incoming.answer {
                 .Property { invoke: answered, values } if answered == invoke => return values
+                .Error { invoke: answered, class, code } if answered == invoke => fail refusal(class, code)
                 .Refused { invoke: answered, reason } if answered == invoke => fail ReadError.Declined(reason)
                 _ => {}
             }
@@ -75,19 +106,85 @@ pub fn read(socket: std.os.Fd, device: Device, invoke: u8, object: ObjectId, pro
     fail ReadError.NoAnswer
 }
 
-/// The next BACnet message before `deadline`; what is not BACnet is skipped.
-priv fn receive(socket: std.os.Fd, deadline: u64) -> Option<(std.sys.SocketAddr, Incoming)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let poller = std.sys.Poll.open()?
-    defer { std.sys.Poll.close(mut poller) ?? () }
-    std.sys.Poll.register(mut poller, socket.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
-    let events: Vec<std.sys.PollEvent> = []
-    while true {
-        let now = std.sys.Clock.now()
-        if now >= deadline { return .None }
-        if std.sys.Poll.wait(mut poller, mut events, .Some(deadline - now))? == 0 { continue }
-        let frame = std.bytes.Bytes.with_capacity(MAX_FRAME)
-        let sender = std.sys.Net.recv_from(socket, mut frame, MAX_FRAME)?.addr
-        if (try parse(frame.view_of())).ok() is .Some(incoming) { return .Some((sender, incoming)) }
+priv fn refusal(class: u64, code: u64) -> ReadError {
+    if class == ERROR_CLASS_PROPERTY && code == ERROR_CODE_UNKNOWN_PROPERTY { return ReadError.NoProperty }
+    ReadError.Declined(error_text(class, code))
+}
+
+/// What a device answered to a read, apart from the failures that end the whole run.
+priv enum Fetched {
+    Values(Vec<Value>)
+    /// The object has no such property, which is nothing to complain about.
+    Missing
+    /// The device refused; the text says why.
+    Refused(str)
+}
+
+/// A read whose refusal by the device is data; a missing answer and a broken socket still fail.
+priv fn fetch(mut session: Session, object: ObjectId, property: u32, index: Option<u32>) -> Fetched needs { Wire } fails { std.sys.IoError, ReadError } {
+    try {
+        Fetched.Values(read(mut session, object, property, index)?)
+    } catch {
+        ReadError.NoProperty => Fetched.Missing
+        ReadError.Declined(reason) => Fetched.Refused(reason.clone())
+        _ => ?
     }
-    .None
+}
+
+/// The values as one text, or an empty one; a refusal is noted in `problems` under `what`.
+priv fn text_or_note(fetched: Fetched, what: str, mut problems: Vec<str>) -> str {
+    match fetched {
+        .Values(values) => std.text.join([value.show() for value in values], ", ")
+        .Missing => ""
+        .Refused(reason) => {
+            problems.push("$what: $reason")
+            ""
+        }
+    }
+}
+
+/// The name of an object, or an empty text with the reason in `problems`.
+pub fn read_name(mut session: Session, object: ObjectId, mut problems: Vec<str>) -> str needs { Wire } fails { std.sys.IoError, ReadError } {
+    text_or_note(fetch(mut session, object, PROPERTY_OBJECT_NAME, .None)?, "${object.show()}: name", mut problems)
+}
+
+/// One line of an object list.
+pub struct Entry {
+    /// `.None` when the device would not say which object this is.
+    object: Option<ObjectId>
+    name: str
+    /// Empty when the object has no present value.
+    value: str
+    /// What the device refused, to be shown without ending the list.
+    problems: Vec<str>
+}
+
+/// The number of objects in the device's object list.
+pub fn count_objects(mut session: Session) -> u64 needs { Wire } fails { std.sys.IoError, ReadError } {
+    let values = read(mut session, session.device.id, PROPERTY_OBJECT_LIST, .Some(0))?
+    if values.len() == 1 && values[0] is .Unsigned(count) { return count }
+    fail ReadError.Declined("the object list has no length")
+}
+
+/// The object at `index` (counting from 1) of the object list, with its name and present value.
+/// A refusal of one object is kept in the entry; only a missing answer or a broken socket fails.
+pub fn read_entry(mut session: Session, index: u32) -> Entry needs { Wire } fails { std.sys.IoError, ReadError } {
+    let problems: Vec<str> = []
+    let listed = fetch(mut session, session.device.id, PROPERTY_OBJECT_LIST, .Some(index))?
+    let .Values(values) = listed else {
+        let _ = text_or_note(listed, "object list entry $index", mut problems)
+        if problems.is_empty() { problems.push("object list entry $index: the object has no such property") }
+        return Entry { object: .None, name: "", value: "", problems }
+    }
+    let .Some(first) = values.get_cloned(0) else {
+        problems.push("object list entry $index is empty")
+        return Entry { object: .None, name: "", value: "", problems }
+    }
+    let .Object(object) = first else {
+        problems.push("object list entry $index is not an object identifier")
+        return Entry { object: .None, name: "", value: "", problems }
+    }
+    let name = read_name(mut session, object, mut problems)?
+    let value = text_or_note(fetch(mut session, object, PROPERTY_PRESENT_VALUE, .None)?, "${object.show()}: present value", mut problems)
+    Entry { object: .Some(object), name, value, problems }
 }

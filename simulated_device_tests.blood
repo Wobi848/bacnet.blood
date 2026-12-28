@@ -1,0 +1,279 @@
+/// The devices of the in-memory network: a small plant at 10.0.0.5 and what can go wrong around
+/// it. Requests and answers are built here octet by octet, apart from the code under test.
+namespace bacnet_blood
+
+/// What the devices do in a test.
+@derive(Copy, Eq)
+pub enum Scenario {
+    /// The plant answers everything it is asked.
+    Healthy
+    /// The first datagram the client sends is lost.
+    FirstRequestLost
+    /// Each answer is preceded by one for another request's invoke ID.
+    ForeignInvoke
+    /// Each answer is preceded by one with the right invoke ID from another address.
+    ForeignSender
+    /// Nobody answers.
+    Silent
+    /// The device understands nothing: every read is refused with "unknown object".
+    RefusesEverything
+    /// The device rejects every read.
+    Rejects
+    /// Every read is answered, with no value in it.
+    NoValues
+    /// Three devices answer a search, one twice, one behind a router, and some noise.
+    Crowd
+    /// The plant sits behind a router at 10.0.0.2, as network 42, station 9.
+    BehindRouter
+}
+
+pub const PLANT_INSTANCE: u32 = 1001
+pub const PLANT_NAME: str = "AHU-01"
+
+pub fn plant_address() -> std.sys.SocketAddr { address(5) }
+
+pub fn address(last: u8) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([10, 0, 0, last]), 47808)
+}
+
+/// The plant's objects, in the order of its object list.
+priv fn plant_objects() -> Vec<ObjectId> {
+    [
+        ObjectId { kind: 8, instance: 1001 }
+        ObjectId { kind: 0, instance: 1 }
+        ObjectId { kind: 5, instance: 2 }
+        ObjectId { kind: 20, instance: 3 }
+        ObjectId { kind: 2, instance: 4 }
+    ]
+}
+
+pub fn play(scenario: Scenario, sent: u64, to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    if frame.len() < 12 { return [] }
+    match scenario {
+        .Silent => []
+        .Healthy => plant_answers(to, frame)
+        .FirstRequestLost => if sent == 0 { [] } else { plant_answers(to, frame) }
+        .ForeignInvoke => foreign_invoke(to, frame)
+        .ForeignSender => foreign_sender(to, frame)
+        .RefusesEverything => refuse(to, frame, error_ack(invoke_of(frame), 1, 31))
+        .Rejects => refuse(to, frame, reject(invoke_of(frame)))
+        .NoValues => refuse(to, frame, empty_ack(invoke_of(frame)))
+        .Crowd => crowd(frame)
+        .BehindRouter => behind_router(to, frame)
+    }
+}
+
+/// The request's APDU starts after the network header, which is longer when it is routed.
+priv fn apdu_start(frame: [u8]) -> u64 {
+    if frame[5] & 0x20 != 0 { 6 + 3 + frame[8].to_u64() + 1 } else { 6 }
+}
+
+priv fn invoke_of(frame: [u8]) -> u8 {
+    frame[apdu_start(frame) + 2]
+}
+
+priv fn is_who_is(frame: [u8]) -> bool {
+    let start = apdu_start(frame)
+    frame[start] == 0x10 && frame[start + 1] == 0x08
+}
+
+priv fn is_read_property(frame: [u8]) -> bool {
+    let start = apdu_start(frame)
+    frame[start] == 0x00 && frame[start + 3] == 12
+}
+
+priv fn plant_answers(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    answer_from(plant_address(), to, frame, .None)
+}
+
+/// The device at `at` answers a request sent to `to`, as itself or as the station behind it.
+priv fn answer_from(at: std.sys.SocketAddr, to: std.sys.SocketAddr, frame: [u8], source: Option<Station>) -> Vec<Datagram> {
+    if to != at { return [] }
+    if is_who_is(frame) { return [Datagram { from: at.clone(), frame: i_am(PLANT_INSTANCE, source) }] }
+    if !is_read_property(frame) { return [] }
+    let start = apdu_start(frame)
+    let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
+    let property = frame[start + 10]
+    let index: Option<u64> = if frame.len() > start + 11 { .Some(frame[start + 12].to_u64()) } else { .None }
+    [Datagram { from: at.clone(), frame: answer(invoke_of(frame), object, property, index, source) }]
+}
+
+priv fn foreign_invoke(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    let answers = plant_answers(to, frame)
+    if answers.is_empty() || is_who_is(frame) { return answers }
+    let stray = Datagram { from: plant_address(), frame: error_ack(invoke_of(frame).wrapping_add(1), 1, 31) }
+    [stray, answers[0].clone()]
+}
+
+priv fn foreign_sender(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    let answers = plant_answers(to, frame)
+    if answers.is_empty() || is_who_is(frame) { return answers }
+    let stray = Datagram { from: address(66), frame: error_ack(invoke_of(frame), 1, 31) }
+    [stray, answers[0].clone()]
+}
+
+/// Every read sent to the plant is answered with `refusal`, whatever it is.
+priv fn refuse(to: std.sys.SocketAddr, frame: [u8], refusal: Vec<u8>) -> Vec<Datagram> {
+    if to != plant_address() || !is_read_property(frame) { return [] }
+    [Datagram { from: plant_address(), frame: refusal.clone() }]
+}
+
+priv fn crowd(frame: [u8]) -> Vec<Datagram> {
+    if !is_who_is(frame) { return [] }
+    let router = Station { network: 42, address: [9] }
+    [
+        Datagram { from: address(5), frame: i_am(1001, .None) }
+        Datagram { from: address(7), frame: b"not BACnet at all".to_vec() }
+        Datagram { from: address(5), frame: i_am(1001, .None) }
+        Datagram { from: address(2), frame: i_am(21, .Some(router)) }
+        Datagram { from: address(9), frame: i_am(3, .None) }
+    ]
+}
+
+/// The plant is at station 9 of network 42, behind the router at 10.0.0.2: a request counts only
+/// when it is addressed so.
+priv fn behind_router(to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    let is_routed_to_plant = frame[5] == 0x24 && number_at(frame, 6, 2) == 42 && frame[8] == 1 && frame[9] == 9
+    let station = Station { network: 42, address: [9] }
+    if is_who_is(frame) { return [Datagram { from: address(2), frame: i_am(PLANT_INSTANCE, .Some(station)) }] }
+    if !is_routed_to_plant { return [] }
+    answer_from(address(2), to, frame, .Some(station))
+}
+
+priv fn number_at(frame: [u8], at: u64, count: u64) -> u64 {
+    let number: u64 = 0
+    for i in 0..count { number = number << 8 | frame[at + i].to_u64() }
+    number
+}
+
+/// What the plant answers to one ReadProperty.
+priv fn answer(invoke: u8, asked: ObjectId, property: u8, index: Option<u64>, source: Option<Station>) -> Vec<u8> {
+    let plant = ObjectId { kind: 8, instance: 1001 }
+    let objects = plant_objects()
+    // a device asked as "any device" answers as itself
+    let object = if asked == ANY_DEVICE { plant } else { asked }
+    if property == PROPERTY_OBJECT_IDENTIFIER.to_u8() {
+        return complex_ack(invoke, object, property, index, application_object(plant), source)
+    }
+    if property == PROPERTY_OBJECT_LIST.to_u8() {
+        if index is .Some(0) { return complex_ack(invoke, object, property, index, b"\x21\x05", source) }
+        if index is .Some(i) && i <= objects.len() { return complex_ack(invoke, object, property, index, application_object(objects[i - 1]), source) }
+        return error_ack(invoke, 2, 50)
+    }
+    if property == PROPERTY_OBJECT_NAME.to_u8() { return name_ack(invoke, object, source) }
+    if property == PROPERTY_PRESENT_VALUE.to_u8() { return present_value_ack(invoke, object, source) }
+    error_ack(invoke, 2, 32)
+}
+
+priv fn name_ack(invoke: u8, object: ObjectId, source: Option<Station>) -> Vec<u8> {
+    let name = match (object.kind, object.instance) {
+        (8, 1001) => "AHU-01"
+        (0, 1) => "Supply air temp"
+        (5, 2) => "Filter alarm"
+        (20, 3) => "Fault log"
+        _ => ""
+    }
+    // object 4 is one the device refuses to name
+    if object.kind == 2 { return error_ack(invoke, 2, 27) }
+    complex_ack(invoke, object, PROPERTY_OBJECT_NAME.to_u8(), .None, character_string(name), source)
+}
+
+priv fn present_value_ack(invoke: u8, object: ObjectId, source: Option<Station>) -> Vec<u8> {
+    let property = PROPERTY_PRESENT_VALUE.to_u8()
+    match object.kind {
+        // analog input: 21.5
+        0 => complex_ack(invoke, object, property, .None, b"\x44\x41\xac\x00\x00", source)
+        // binary value: active
+        5 => complex_ack(invoke, object, property, .None, b"\x91\x01", source)
+        // analog value: 7.0
+        2 => complex_ack(invoke, object, property, .None, b"\x44\x40\xe0\x00\x00", source)
+        // the device and the trend log have no present value
+        _ => error_ack(invoke, 2, 32)
+    }
+}
+
+priv fn application_object(object: ObjectId) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0xc4)
+    octets.push_u32_be(object.bits())
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+priv fn character_string(text: str) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0x75)
+    octets.push_byte((text.len() + 1).to_u8())
+    octets.push_byte(0)
+    octets.push_str(text)
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+/// A frame to the client: BACnet/IP header, network header (with a source when behind a router).
+priv fn to_client(source: Option<Station>, apdu: [u8]) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    body.push_byte(1)
+    if source is .Some(s) {
+        body.push_byte(0x08)
+        body.push_u16_be(s.network)
+        body.push_byte(s.address.len().to_u8())
+        body.push_bytes(s.address)
+    } else {
+        body.push_byte(0)
+    }
+    body.push_bytes(apdu)
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(0x81)
+    frame.push_byte(0x0a)
+    frame.push_u16_be((body.len() + 4).to_u16())
+    frame.push_bytes(body.view_of())
+    std.bytes.Bytes.into_vec(move frame)
+}
+
+priv fn complex_ack(invoke: u8, object: ObjectId, property: u8, index: Option<u64>, values: [u8], source: Option<Station>) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x30")
+    apdu.push_byte(invoke)
+    apdu.push_bytes(b"\x0c\x0c")
+    apdu.push_u32_be(object.bits())
+    apdu.push_bytes(b"\x19")
+    apdu.push_byte(property)
+    if index is .Some(i) {
+        apdu.push_bytes(b"\x29")
+        apdu.push_byte(i.to_u8())
+    }
+    apdu.push_bytes(b"\x3e")
+    apdu.push_bytes(values)
+    apdu.push_bytes(b"\x3f")
+    to_client(source, apdu.view_of())
+}
+
+priv fn empty_ack(invoke: u8) -> Vec<u8> {
+    complex_ack(invoke, ObjectId { kind: 8, instance: 1001 }, PROPERTY_OBJECT_LIST.to_u8(), .None, b"", .None)
+}
+
+priv fn error_ack(invoke: u8, class: u8, code: u8) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x50")
+    apdu.push_byte(invoke)
+    apdu.push_bytes(b"\x0c\x91")
+    apdu.push_byte(class)
+    apdu.push_bytes(b"\x91")
+    apdu.push_byte(code)
+    to_client(.None, apdu.view_of())
+}
+
+priv fn reject(invoke: u8) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x60")
+    apdu.push_byte(invoke)
+    apdu.push_byte(9)
+    to_client(.None, apdu.view_of())
+}
+
+priv fn i_am(instance: u32, source: Option<Station>) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x10\x00")
+    apdu.push_bytes(application_object(ObjectId { kind: 8, instance }).view_of())
+    apdu.push_bytes(b"\x22\x05\xc4\x91\x00\x21\x0f")
+    to_client(source, apdu.view_of())
+}

@@ -1,0 +1,44 @@
+/// A network in memory for the tests: what the client sends goes to `play` (the simulated
+/// devices), and what that returns is what the client receives next. Time is virtual: it moves
+/// only when the client waits for a datagram that does not come.
+namespace bacnet_blood
+
+priv struct MemoryState {
+    sent: u64
+    now: u64
+    /// Every datagram that came back; those before `read` were received already.
+    inbox: Vec<Datagram>
+    read: u64
+}
+
+pub layer Wire.Memory(scenario: Scenario): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<MemoryState>> =
+        std.sync.Shared.new_mutex<MemoryState>(MemoryState { sent: 0, now: 0, inbox: [], read: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<MemoryState, ()>(state) { mut memory =>
+            let replies = play(scenario, memory.sent, to, frame)
+            memory.sent += 1
+            for reply in replies { memory.inbox.push(reply.clone()) }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<MemoryState, Option<Datagram>>(state) { mut memory =>
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .None { memory.now += timeout_ns } else { memory.read += 1 }
+            next
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<MemoryState, u64>(state) { mut memory => memory.now }
+    }
+}
+
+test "the memory network hands back what the devices answer, and time passes only in waiting" {
+    provide { Wire.Memory(.Healthy) } {
+        let asked: Vec<u8> = [0x81, 0x0a, 0, 0x11, 1, 4, 0, 5, 9, 12, 12, 0, 0, 0, 5, 0x19, 0x55]
+        Wire.send(plant_address(), asked)?
+        assert Wire.receive(10)? is .Some(datagram) && datagram.from == plant_address()
+        assert Wire.receive(10)? is .None
+        assert Wire.now() == 10
+    }
+}
