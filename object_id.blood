@@ -11,13 +11,13 @@ pub struct ObjectId {
 
 /// The largest object type number (10 bits).
 pub const MAX_OBJECT_TYPE: u32 = 0x3ff
-/// The largest object instance number (22 bits); `ANY_DEVICE` is that instance of a device.
+/// The largest object instance number (22 bits).
 pub const MAX_OBJECT_INSTANCE: u32 = 0x3f_ffff
 /// The object type number of a device object.
 pub const DEVICE_TYPE: u32 = 8
-/// A device object's instance that every device answers as its own (clause 15.5.2).
-priv const ANY_DEVICE: ObjectId = ObjectId { bits: 8 << 22 | MAX_OBJECT_INSTANCE }
-
+/// The device object with the largest instance, which every device answers to as its own: `Client.identify` asks it.
+/// Public for whoever writes a simulated device for their own tests, which needs it to answer `identify`.
+pub const ANY_DEVICE: ObjectId = ObjectId { bits: 8 << 22 | MAX_OBJECT_INSTANCE }
 
 /// Why `ObjectId.new` refused its numbers.
 @derive(Copy, Eq)

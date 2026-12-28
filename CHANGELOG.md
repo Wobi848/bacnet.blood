@@ -12,9 +12,10 @@ No change of behaviour: the example reader prints what it printed, and every tes
   README or the example uses them: the encoders `who_is_for`, `who_is_router`, `who_has_for`, `read_property_multiple`
   (with `RequestTooLarge` and `MAX_REQUEST_OCTETS`), `segment_ack` and the BBMD encoders (`register_foreign_device`,
   `read_broadcast_table`, `read_foreign_table`, `delete_foreign_entry`, `distribute_who_is`); the constants
-  `ANY_DEVICE`, `PROPERTY_MAX_APDU_LENGTH_ACCEPTED`, `ERROR_CLASS_PROPERTY`, `ERROR_CODE_UNKNOWN_PROPERTY` and
+  `PROPERTY_MAX_APDU_LENGTH_ACCEPTED`, `ERROR_CLASS_PROPERTY`, `ERROR_CODE_UNKNOWN_PROPERTY` and
   `ABORT_REASON_...`; and the 61 constants that were public by accident (frame octets, defaults, limits). `who_is`,
-  `read_property` and `parse` stay public.
+  `read_property` and `parse` stay public, and so does `ANY_DEVICE`: whoever writes a simulated device for their own
+  tests needs it to answer `identify`.
 - Changed: the code is split by job into more files (`object_id`, `device`, `search`, `request`, `read_many`, `names`,
   `network_message`), and one receive loop is shared by the searches, the routers, Who-Has and the requests.
 - New: tests that cut, repeat, flip and set to telling octets (0, 127, 128, 255) the valid frames of every kind and feed them
