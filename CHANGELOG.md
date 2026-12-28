@@ -17,5 +17,11 @@ First version of the library.
   search. A second program on the same address and port fails with a plain message, a search no longer
   lists devices of other networks, and reading no longer needs the broadcast listener.
 - Capabilities: `.Net` and `.Clock` only.
-- `scan --target` with a broadcast frame listens on that address, so a device that answers by
-  broadcast to the subnet is found when the subnet's broadcast address is given.
+- `scan --broadcast ADDRESS` names the subnet's broadcast address to hear (and is the default
+  target); `--target` never changes what is heard, so a directed broadcast into another subnet works.
+  `scan --bind` without `--broadcast` says that answers to the subnet's broadcast address are not heard.
+- `search` and `who_is` take a `Delivery` (`.Broadcast` or `.Direct`) instead of a boolean.
+- `Client.new()` needs the `Wire` and starts the invoke IDs from its clock; the README passes `mut client` on.
+- `ObjectId` keeps its bits private: build one with `ObjectId.new(kind, instance)`, which refuses
+  numbers that do not fit; read them with `kind()` and `instance()`.
+- Two searches of one host collide on 255.255.255.255 even from different addresses; the example says so.

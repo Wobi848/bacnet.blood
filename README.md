@@ -39,8 +39,11 @@ Shown as such (never guessed), or ignored:
 ## Add it
 
 ```sh
-blood pkg add github:OWNER/blood-bacnet@v0.1.0     # replace OWNER by where the repository lives
+blood pkg add github:OWNER/blood-bacnet@v0.1.0 --name bacnet --caps Net,Clock    # replace OWNER by where the repository lives
 ```
+
+`--name bacnet` is needed: `blood pkg add` takes the dependency's name from the repository's name
+(`blood-bacnet`), refuses the package because its `package.blood` says `bacnet`, and does not support aliases.
 
 In `package.blood`, the package needs the capabilities of the UDP layer, and nothing else; there is
 no `ffi`:
@@ -50,6 +53,15 @@ Dep { name: "bacnet", source: .Git { url: "https://github.com/OWNER/blood-bacnet
 ```
 
 `blood pkg add` prints the line to use. Code that only encodes and decodes needs no capability at all.
+
+Tried with a clone of this repository as a local Git repository (`BLOOD_PKG_ALLOW_LOCAL=1`, a tag `v0.1.0`)
+and a small program of its own that encodes a Who-Is and runs a search over `Wire.Udp`: the package is found at the
+repository root, `blood check` and `blood build` work, and the capabilities are enforced: an app whose own
+`caps` lack `.Clock` is refused with "cannot grant 'bacnet' capability .Clock: exceeds own caps ceiling".
+The dependant needs `.Net` and `.Clock`; `std.sys.Poll` is not a capability. The compiler pin (`toolchain: "0.0.25"`)
+is in this repository's `workspace.blood`, which only applies when you work in this repository: a dependant
+chooses its own compiler, and nothing makes it use 0.0.25. Only 0.0.25 was tried, so on another version the
+library may not compile; the workspace's example `bacnet_reader` is not fetched with the dependency.
 
 ## Search for devices
 
@@ -64,7 +76,9 @@ fn find_devices(target: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet
 
 `.Broadcast` says the Who-Is goes out as a broadcast frame; `.Direct` asks one device by its address.
 The caller says which: the address says nothing about the network's mask, so the library never guesses
-from the look of an address.
+from the look of an address. A device may answer a broadcast search by broadcast, so a `.Broadcast`
+search wants a network that hears broadcasts (below); over one that hears none it finds only the devices
+that answer the sender directly, and nothing tells you about the others.
 
 To use the real network, provide the UDP layer. It is given the address to send from, the port, and
 which broadcasts to hear:
@@ -90,6 +104,10 @@ fn describe(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.Obj
     "$name = ${bacnet.Value.show_list(values)}"
 }
 ```
+
+An object is named with `bacnet.ObjectId.new(kind, instance)`, which fails for numbers that do not fit in the
+10 and 22 bits of the wire format (so none can silently become another object); `id.kind()` and
+`id.instance()` read them back.
 
 For a device whose I-Am you do not receive, `client.identify(address)` asks it which device it is. To list a
 device, `client.count_objects(device)` and `client.read_entry(device, index)` (index from 1) give each
@@ -135,6 +153,9 @@ broadcast, so for a search the layer opens more sockets bound to the broadcast a
 - A broadcast socket hears only broadcasts to its address, so a search does not list devices of other
   networks reached through the subnet's broadcast address. A broadcast to 255.255.255.255 is heard whichever
   interface it came in on; use the subnet's address to be sure.
+- Every layer that hears broadcasts listens on 255.255.255.255, so two searches of one host on the same port
+  collide there even from different own addresses: the second fails like a port in use, and the example says
+  so. Run searches one after the other. Reading (`.Unheard`) does not collide.
 - With `bind` set to 0.0.0.0 the socket hears everything already, from every interface, and
   `broadcasts` has no effect.
 
@@ -147,7 +168,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood build bacnet_reader.main -o bacnet_reader
 
 # find devices (Who-Is; broadcast by default), one line per device: instance, name, address, network
-bacnet_reader scan [--target IP] [--unicast] [--bind IP] [--port N] [--wait S]
+bacnet_reader scan [--target IP] [--unicast] [--bind IP] [--broadcast IP] [--port N] [--wait S]
 
 # list the objects of one device: type and instance, name, present value
 bacnet_reader read ADDRESS [--bind IP] [--port N]
@@ -156,8 +177,13 @@ bacnet_reader read ADDRESS [--bind IP] [--port N]
 - Output is tab-separated on stdout; counts and warnings go to stderr.
 - `scan` ends with a column for the network number, empty unless the device sits behind a router.
   With `--unicast` the Who-Is goes as a frame to one device (use it with `--target` set to a device's address).
-  A broadcast scan with `--bind` also listens on 255.255.255.255 and on the `--target` address, which
-  must then be the subnet's broadcast address. `--wait` is at most 3600 seconds.
+  Without `--bind` (0.0.0.0) the scan hears everything that reaches the port. With `--bind` it hears only
+  what is sent to the own address and broadcasts to 255.255.255.255 and to the address of `--broadcast`, which
+  is the subnet's broadcast address (never guessed) and also the default `--target`. Many real devices
+  answer to the subnet's broadcast address, so `scan --bind IP --broadcast IP` is the usual form; without
+  `--broadcast` the program says on stderr that those answers are not heard. `--target` only says where
+  the search goes (a device, or a directed broadcast into another subnet) and never changes what is heard;
+  `--unicast --broadcast` sends to one device and still hears broadcast answers. `--wait` is at most 3600 seconds.
 - A device that answers the search but not the read of its name is listed with an empty name and a
   warning on stderr; the others follow. Control characters in names from devices are shown as spaces.
 - `read` asks device instance 4194303 for its object identifier, then reads the object list index
@@ -172,7 +198,7 @@ bacnet_reader read ADDRESS [--bind IP] [--port N]
 
 ```sh
 blood check && blood lint && blood test     # unit tests, about 1.5 s cold
-tests/simulators.sh                         # against the simulators, about 40 s
+tests/simulators.sh                         # against the simulators, about 50 s
 ```
 
 The unit tests cover tags, values, frames (byte sequences written out from ASHRAE 135), cut-off
