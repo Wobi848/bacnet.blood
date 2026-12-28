@@ -1,6 +1,6 @@
 namespace bacnet
 
-// Who-Has is an unconfirmed request, service choice 7 (ASHRAE 135, clause 16.9): the optional limits as
+// Who-Has is an unconfirmed request, service choice 7 (ASHRAE 135, the Who-Has service): the optional limits as
 // in Who-Is (context tags 0 and 1), then the object identifier (context tag 2) or the object name
 // (context tag 3, with the character set octet first). I-Have is service choice 1: the device, the
 // object and the name, as application values.
@@ -8,11 +8,16 @@ namespace bacnet
 
 /// An I-Have as a device sends it: the device 1001, the object `kind` `instance`, and `name`.
 priv fn i_have(object: ObjectId, name: str, source: Option<Station>) -> Vec<u8> {
+    i_have_with(object, character_string(name).view_of(), source)
+}
+
+/// An I-Have whose name is given as the octets of an application tagged character string.
+priv fn i_have_with(object: ObjectId, name: [u8], source: Option<Station>) -> Vec<u8> {
     let apdu = std.bytes.Bytes.new()
     apdu.push_bytes(b"\x10\x01")
     apdu.push_bytes(application_object(object_of(8, 1001)).view_of())
     apdu.push_bytes(application_object(object).view_of())
-    apdu.push_bytes(character_string(name).view_of())
+    apdu.push_bytes(name)
     to_client(source, apdu.view_of())
 }
 
@@ -44,7 +49,7 @@ test "a name that is empty or does not fit a frame is refused before anything is
 test "an I-Have gives the device, the object and its name" {
     let incoming = parse(i_have(object_of(0, 1), "AHU", .None).view_of())?
     let .IHave { device, object, name } = incoming.answer else { return assert false }
-    assert device == object_of(8, 1001) && object == object_of(0, 1) && name == "AHU"
+    assert device == object_of(8, 1001) && object == object_of(0, 1) && name == .Some("AHU")
 }
 
 test "an I-Have that is cut off, or names something that is no device, is refused" {
@@ -66,7 +71,7 @@ test "a search for an object by identifier lists the device that has it, with wh
         let found = find_object(address(255), .Broadcast, Query.everyone(), .Object(object_of(0, 1)), WAIT_NS)?
         assert found.len() == 1
         assert found[0].device.id == object_of(8, 1001) && found[0].device.address == address(5)
-        assert found[0].object == object_of(0, 1) && found[0].name == "Supply air temp"
+        assert found[0].object == object_of(0, 1) && found[0].name == .Some("Supply air temp")
     }
 }
 
@@ -119,5 +124,18 @@ test "frames of another kind do not use up the room for the I-Have that comes af
     provide { Wire.Heard(heard) } {
         let found = find_object(address(255), .Broadcast, Query.everyone(), .Object(object_of(0, 1)), WAIT_NS)?
         assert found.len() == 1 && found[0].device.address == address(5)
+    }
+}
+
+test "a holder whose name is in a character set that is not read is listed without a name" {
+    // character set 1 (IBM/Microsoft DBCS), two octets
+    let frame = i_have_with(object_of(0, 1), b"\x73\x01\x41\x42", .None)
+    provide { Wire.Heard([Datagram { from: address(5), frame: frame.clone() }]) } {
+        let found = find_object(address(255), .Broadcast, Query.everyone(), .Object(object_of(0, 1)), WAIT_NS)?
+        assert found.len() == 1 && found[0].device.address == address(5) && found[0].name.is_none()
+    }
+    // nothing says what the name is, so a search by name does not list it
+    provide { Wire.Heard([Datagram { from: address(5), frame: frame.clone() }]) } {
+        assert find_object(address(255), .Broadcast, Query.everyone(), .Named("AB"), WAIT_NS)?.is_empty()
     }
 }

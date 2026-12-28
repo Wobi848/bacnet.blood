@@ -232,7 +232,7 @@ priv fn find_object(search: Search, wait: u64, query: bacnet.Query, sought: bacn
         let holders = bacnet.find_object(search.target, search.delivery, query, sought, wait * NANOS_PER_SECOND)?
         for holder in holders {
             let network = if holder.device.station is .Some(station) { "${station.network}" } else { "" }
-            write_row(["${holder.device.id.instance()}", holder.device.address.ip().text(), network, holder.object.show(), holder.name.clone()])?
+            write_row(["${holder.device.id.instance()}", holder.device.address.ip().text(), network, holder.object.show(), (holder.name ?? "").clone()])?
         }
         std.sys.Stdio.eprintln("${holders.len()} device(s)")
     }

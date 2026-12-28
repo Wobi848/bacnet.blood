@@ -123,7 +123,7 @@ priv fn shown_length(incoming: Incoming) -> u64 {
         .Error { class, code, .. } => Error.Device { class, code }.show().len()
         .BvlcResult { code } => Error.BbmdRefused { code }.show().len()
         .RouterRejected { reason, network } => Rejection { address: address(1), network, reason }.show().len()
-        .IHave { device, object, name } => device.show().len() + object.show().len() + printable_text(name).len()
+        .IHave { device, object, name } => device.show().len() + object.show().len() + printable_text(name ?? "").len()
         _ => 0
     }
 }

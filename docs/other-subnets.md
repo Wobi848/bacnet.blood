@@ -78,7 +78,8 @@ fn list_routers(wait_ns: u64) -> bacnet.Routers needs { bacnet.Wire } fails { st
 `bacnet.find_object(target, delivery, query, sought, wait_ns)` is Who-Has: `Sought.Object(id)` asks for an object by its
 identifier, `Sought.Named(name)` by its name (not empty, at most `MAX_SEARCH_NAME_OCTETS`, 255). The `Query` is the one of
 a search for devices: a range of instances, and one remote network. The result is each device that answers with an
-I-Have, once for each object, ordered by instance, with the object and the name the device gives it. An answer for
+I-Have, once for each object, ordered by instance, with the object and the name the device gives it (`Holder.name` is `.None` when the name is in a character set that is not
+read, so the device is listed by an identifier search and never by a name search). An answer for
 something else than was asked, or from a device outside the range or the network, is not listed. A device often answers
 by broadcast (as with a search), so the `Wire` has to hear broadcasts.
 

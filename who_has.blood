@@ -1,5 +1,5 @@
-/// Finding the device that has an object, by its identifier or by its name (ASHRAE 135, clause 16.9
-/// Who-Has and 16.8 I-Have). Like a search for devices it can be limited to a range of instances and to one
+/// Finding the device that has an object, by its identifier or by its name (ASHRAE 135, the Who-Has and
+/// I-Have services). Like a search for devices it can be limited to a range of instances and to one
 /// remote network (see `Query`).
 namespace bacnet
 
@@ -32,7 +32,8 @@ pub struct Holder {
     /// The device as its I-Have gives it; the largest APDU it accepts is not known (`max_apdu` is `.None`).
     pub device: Device
     pub object: ObjectId
-    pub name: str
+    /// `.None` when the device gives the name in a character set that is not read.
+    pub name: Option<str>
 }
 
 /// Who-Has for `wanted`, as `delivery` says, limited as `query` says. It fails with `Error.OutOfRange`
@@ -88,10 +89,10 @@ pub fn find_object(target: std.sys.SocketAddr, delivery: Delivery, query: Query,
     holders
 }
 
-priv fn Sought.is_answered_by(wanted: Sought, object: ObjectId, name: str) -> bool {
+priv fn Sought.is_answered_by(wanted: Sought, object: ObjectId, name: Option<str>) -> bool {
     match wanted {
         .Object(asked) => asked == object
-        .Named(asked) => asked == name
+        .Named(asked) => name is .Some(heard) && heard == asked
     }
 }
 

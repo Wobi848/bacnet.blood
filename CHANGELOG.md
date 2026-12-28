@@ -30,7 +30,7 @@ Whole networks.
 - New: foreign device registration at a BBMD and a search through it (`Client.register_foreign_device`, `keep_registered`,
   `unregister`, `search_through`); the two tables of a BBMD, read for diagnosis (`read_broadcast_table`, `read_foreign_table`).
 - New: a search of a range of instances or one remote network (`Query`, `InstanceRange`, `RemoteNetwork`, `search_for`).
-- New: routers (`search_routers`, `Routers`, `Rejection`) and Who-Has / I-Have (`find_object`, `Sought`, `Holder`).
+- New: routers (`search_routers`, `Routers`, `Rejection`) and Who-Has / I-Have (`find_object`, `Sought`, `Holder`); a holder whose name is in a character set that is not read is listed with no name.
 - New: `ObjectId.parse` reads what `ObjectId.show` writes.
 - New: reading from several devices at once without threads (`Client.read_at_once`, `read_next_entries_at_once`,
   `DeviceEntries`, `Client.devices_at_once`); `Client.name_devices` uses it.
