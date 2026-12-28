@@ -5,9 +5,9 @@
   <img src="assets/banner-light.svg" alt="bacnet.blood" width="720">
 </picture>
 
-# bacnet
+# bacnet.blood
 
-**A BACnet/IP client for Blood. It finds devices and reads from them, and it cannot write.**
+**A BACnet/IP client library for Blood. Find the devices of a building and read their values.**
 
 [Documentation](docs/) · [Get started](#get-started) · [Examples](#examples) · [Limits](#limits) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 

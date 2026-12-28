@@ -8,7 +8,7 @@ Nothing yet.
 
 ## 0.1.0 - first public release
 
-A BACnet/IP client library for Blood 0.0.26 that finds devices and reads from them. It cannot write.
+A BACnet/IP client library for Blood 0.0.26 that finds devices and reads their values.
 Pre-alpha: checked against simulators and bacnet-stack, never on real equipment.
 
 What it can do:
