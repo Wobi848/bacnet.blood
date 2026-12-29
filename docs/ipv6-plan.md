@@ -1,6 +1,6 @@
-# BACnet/IPv6: the plan for 0.8.0
+# BACnet/IPv6: the plan for 0.6.0
 
-Part of the [roadmap](roadmap.md#080-ipv6). A design, nothing of it is built. BACnet/IPv6 is annex U of ASHRAE 135;
+Part of the [roadmap](roadmap.md#060-ipv6). A design, nothing of it is built. BACnet/IPv6 is annex U of ASHRAE 135;
 what is said here about its frames is to be checked against the standard by whoever writes the code.
 
 ## The shape: a second layer, the same frames inside

@@ -116,8 +116,8 @@ read, then writing and SubscribeCOV.
 
 ### 0.6.0 IPv6
 
-A second network layer beside `Wire.Udp`. It needs a plan of its own first: the addresses in the public types are the
-hard part, because nothing public may break.
+A second network layer beside `Wire.Udp`, which nothing public breaks for. The plan is in [BACnet/IPv6](ipv6-plan.md). Blood
+0.0.26 cannot join an IPv6 multicast group, so what a device sends to a group is not heard until Blood can.
 
 ### Before 1.0.0
 
