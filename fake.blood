@@ -123,11 +123,14 @@ pub fn Fake.add_commandable(fake: Fake, device: Device, object: ObjectId, name: 
     }?
 }
 
-/// Sets a property of an object that was added (the values it answers), or adds the property.
+/// Sets a property of an object that was added (the values it answers), or adds the property. What the device works out
+/// itself (name, identifier, object list, `Max_APDU_Length_Accepted` and `Segmentation_Supported` of the device, present value and
+/// priority array of a commandable object) is not set this way: it fails as `Error.OutOfRange`.
 pub fn Fake.set_property(fake: Fake, device: Device, object: ObjectId, property: u32, values: Vec<Value>) fails { Error } {
     check_writable(values)?
     add_to_device(fake, device) { mut held =>
         let .Some(place) = object_index(held, object) else { return .Err(Error.OutOfRange) }
+        if is_computed(held, held.objects[place], property) { return .Err(Error.OutOfRange) }
         for known in 0..held.objects[place].properties.len() {
             if held.objects[place].properties[known].number == property {
                 held.objects[place].properties[known].values = values.clone()

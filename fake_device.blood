@@ -202,22 +202,29 @@ priv fn fake_write(mut device: FakeDevice, asked: ObjectId, number: u32, index: 
         if refusal.object == object.id && refusal.property == number { return .Denied { class: refusal.class, code: refusal.code } }
     }
     let .Some(current) = all_values(device, object, number) else { return denied(ERROR_CODE_UNKNOWN_PROPERTY) }
+    if (try check_writable(values)) is .Err(_) { return denied(ERROR_CODE_INVALID_DATA_TYPE) }
     if index is .Some(_) { return denied(if is_array(object, number) { ERROR_CODE_WRITE_ACCESS_DENIED } else { ERROR_CODE_NOT_AN_ARRAY }) }
     if object.held is .Some(_) && number == PROPERTY_PRESENT_VALUE { return command(mut device, position, values, priority) }
-    let kind = object.id.kind()
-    let is_input = kind == ANALOG_INPUT_TYPE || kind == BINARY_INPUT_TYPE || kind == MULTI_STATE_INPUT_TYPE
-    let is_read_only = number == PROPERTY_OBJECT_IDENTIFIER || number == PROPERTY_OBJECT_LIST || number == PROPERTY_PRIORITY_ARRAY
-        || (number == PROPERTY_PRESENT_VALUE && is_input)
-    if is_read_only { return denied(ERROR_CODE_WRITE_ACCESS_DENIED) }
-    if !same_kinds(current, values) { return denied(ERROR_CODE_INVALID_DATA_TYPE) }
-    if number == PROPERTY_OBJECT_NAME && values[0] is .Text(name) {
+    if number == PROPERTY_OBJECT_NAME && values.len() == 1 && values[0] is .Text(name) {
         device.objects[position].name = name.clone()
         return .Done
     }
+    let kind = object.id.kind()
+    let is_input = kind == ANALOG_INPUT_TYPE || kind == BINARY_INPUT_TYPE || kind == MULTI_STATE_INPUT_TYPE
+    if is_computed(device, object, number) || (number == PROPERTY_PRESENT_VALUE && is_input) { return denied(ERROR_CODE_WRITE_ACCESS_DENIED) }
+    if !same_kinds(current, values) { return denied(ERROR_CODE_INVALID_DATA_TYPE) }
     for place in 0..object.properties.len() {
         if object.properties[place].number == number { device.objects[position].properties[place].values = values.clone() }
     }
     .Done
+}
+
+/// Whether the device works out the property itself, so that no value stored for it would ever be read (the name is
+/// worked out from the object's name, which a write changes).
+priv fn is_computed(device: FakeDevice, object: FakeObject, number: u32) -> bool {
+    if number == PROPERTY_OBJECT_IDENTIFIER || number == PROPERTY_OBJECT_NAME { return true }
+    if object.id == device.id && (number == PROPERTY_OBJECT_LIST || number == PROPERTY_MAX_APDU_LENGTH_ACCEPTED || number == PROPERTY_SEGMENTATION_SUPPORTED) { return true }
+    object.held is .Some(_) && (number == PROPERTY_PRIORITY_ARRAY || number == PROPERTY_PRESENT_VALUE)
 }
 
 /// Whether `values` have the types of `current`, one for one.

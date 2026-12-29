@@ -1,11 +1,17 @@
 /// What the devices of `Fake` do with a datagram the client sends, and which datagram the client hears next.
 namespace bacnet
 
-/// Sends `frame` to the client from `device`, as that device's behaviour lets it: not at all when it is silent, late when it is slow.
+/// The fake's time `delay` nanoseconds after `now`, as far as a u64 goes.
+priv fn after(now: u64, delay: u64) -> u64 {
+    if delay > std.u64.MAX - now { std.u64.MAX } else { now + delay }
+}
+
+/// Sends `frame` to the client from `device`, late when it is slow and never when it is as late as time goes (the device did
+/// what was asked, only the answer is lost).
 priv fn deliver(mut state: FakeState, device: FakeDevice, move frame: Vec<u8>) {
-    if device.behaviour is .Silent { return }
     let delay: u64 = if device.behaviour is .Late(nanoseconds) { nanoseconds } else { 0 }
-    state.queue.push(Due { at: state.now + delay, datagram: Datagram { from: device.address, frame } })
+    if delay == std.u64.MAX { return }
+    state.queue.push(Due { at: after(state.now, delay), datagram: Datagram { from: device.address, frame } })
 }
 
 /// What the devices of the fake do with the datagram `frame` sent to `to`.
@@ -14,6 +20,7 @@ priv fn serve(mut state: FakeState, to: std.sys.SocketAddr, frame: [u8]) {
     if request.network is .Some(number) && number != NETWORK_BROADCAST { return }
     for place in 0..state.devices.len() {
         let device = state.devices[place].clone()
+        if device.behaviour is .Silent { continue }
         if request.asked is .WhoIs { low, high } {
             if (request.is_broadcast || device.address == to) && is_in_range(device, low, high) { deliver(mut state, device, i_am_frame(device)) }
         } else if device.address == to {
@@ -118,7 +125,7 @@ priv fn forget_segments(mut state: FakeState, place: u64) {
 /// The reply that arrives first within `timeout_ns` of the fake's clock (the one sent first, when two arrive together), with
 /// the clock moved to its arrival; or `.None` with the clock moved to the end of the wait.
 priv fn next_reply(mut state: FakeState, timeout_ns: u64) -> Option<Datagram> {
-    let deadline = state.now + timeout_ns
+    let deadline = after(state.now, timeout_ns)
     let first: Option<u64> = .None
     for place in 0..state.queue.len() {
         let at = state.queue[place].at

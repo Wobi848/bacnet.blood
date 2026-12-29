@@ -130,3 +130,76 @@ test "a device that refuses a property refuses reading it and writing it" {
         assert fake.written().is_empty()
     }
 }
+
+/// What a write of `values` to `property` of `object` comes to: "accepted", "unconfirmed" (no answer), or the text of the failure.
+fn write_text(mut client: Client, device: Device, object: ObjectId, property: u32, values: Vec<Value>) -> str needs { Wire } {
+    try {
+        if client.write(device, object, property, .None, values, .None)? == .Accepted { "accepted" } else { "unconfirmed" }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+test "what the device works out itself is refused when written, not acknowledged and forgotten" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let refused = "error class property, code write-access-denied"
+        assert write_text(mut client, plant, plant.id, PROPERTY_MAX_APDU_LENGTH_ACCEPTED, [Value.Unsigned(480)]) == refused
+        assert write_text(mut client, plant, plant.id, 107, [Value.Enumerated(3)]) == refused
+        assert write_text(mut client, plant, plant.id, PROPERTY_OBJECT_LIST, [Value.Object(plant.id)]) == refused
+        assert write_text(mut client, plant, plant.id, PROPERTY_OBJECT_IDENTIFIER, [Value.Object(object_of(8, 5))]) == refused
+        assert fake.written().is_empty()
+        assert Value.show_list(client.read(plant, plant.id, PROPERTY_MAX_APDU_LENGTH_ACCEPTED, .None)?) == "1476"
+    }
+}
+
+test "a name that is written is the name that is read back, and is among the writes" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert write_text(mut client, plant, object_of(2, 4), PROPERTY_OBJECT_NAME, [Value.Text("Room setpoint")]) == "accepted"
+        assert client.read_name(plant, object_of(2, 4))? == "Room setpoint"
+        assert fake.written().len() == 1 && fake.written()[0].property == PROPERTY_OBJECT_NAME
+    }
+}
+
+test "what the device works out itself cannot be set by the test either, it fails with a clear error" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    let valve = object_of(1, 1)
+    assert (try fake.set_property(plant, plant.id, PROPERTY_OBJECT_LIST, [Value.Object(plant.id)])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, plant.id, PROPERTY_MAX_APDU_LENGTH_ACCEPTED, [Value.Unsigned(480)])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, plant.id, 107, [Value.Enumerated(3)])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, valve, PROPERTY_PRESENT_VALUE, [Value.Real(1.0)])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, valve, PROPERTY_PRIORITY_ARRAY, [Value.Null])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, valve, PROPERTY_OBJECT_NAME, [Value.Text("x")])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, valve, PROPERTY_OBJECT_IDENTIFIER, [Value.Object(valve)])) is .Err(Error.OutOfRange)
+    // a plain property, also the present value of a plain object, still can be set
+    fake.set_property(plant, object_of(0, 1), PROPERTY_PRESENT_VALUE, [Value.Real(5.0)])?
+}
+
+test "a silent device is offline and carries out no write; one whose answer is lost has written" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        fake.set_behaviour(plant, .Silent)?
+        assert write_text(mut client, plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, [Value.Real(30.0)]) == "unconfirmed"
+        assert fake.written().is_empty()
+        fake.set_behaviour(plant, .Normal)?
+        assert Value.show_list(client.read(plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, .None)?) == "20.0"
+        fake.set_behaviour(plant, .Late(std.u64.MAX))?
+        assert write_text(mut client, plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, [Value.Real(31.0)]) == "unconfirmed"
+        assert fake.written().len() == 1
+        fake.set_behaviour(plant, .Normal)?
+        assert Value.show_list(client.read(plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, .None)?) == "31.0"
+    }
+}
