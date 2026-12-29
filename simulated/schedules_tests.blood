@@ -28,6 +28,7 @@ pub enum SimSchedule {
 
 const SCHEDULE_OBJECT: u32 = 17
 const CALENDAR_OBJECT: u32 = 6
+const DEVICE_OBJECT: u32 = 8
 /// The properties that the device cannot send whole in a `Small` device.
 const BIG_PROPERTIES: [u8] = [123, 38, 54, 23]
 const MOST_ELEMENTS_PER_RANGE: u64 = 4
@@ -78,6 +79,12 @@ priv fn sim_held(behaviour: SimSchedule, object: ObjectId, property: u8) -> Held
     if object.kind() == CALENDAR_OBJECT {
         if property == 23 { return .Elements { elements: sim_dates(), is_array: false } }
         if property == 85 { return .Elements { elements: [b"\x11".to_vec()], is_array: false } }
+        return .Missing
+    }
+    if object.kind() == DEVICE_OBJECT {
+        // the clock of the device: Monday 2026-11-02, 06:00:00.00
+        if property == 56 { return .Elements { elements: [b"\xa4\x7e\x0b\x02\x01".to_vec()], is_array: false } }
+        if property == 57 { return .Elements { elements: [b"\xb4\x06\x00\x00\x00".to_vec()], is_array: false } }
         return .Missing
     }
     let bare = behaviour == .Bare
@@ -180,7 +187,7 @@ priv fn sim_schedule_answers(behaviour: SimSchedule, frame: [u8]) -> Option<Vec<
     let invoke = invoke_of(frame)
     let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
     let property = frame[start + 10]
-    if behaviour == .NoObject || (object.kind() != SCHEDULE_OBJECT && object.kind() != CALENDAR_OBJECT) { return .Some(error_ack(invoke, 1, 31)) }
+    if behaviour == .NoObject || (object.kind() != SCHEDULE_OBJECT && object.kind() != CALENDAR_OBJECT && object.kind() != DEVICE_OBJECT) { return .Some(error_ack(invoke, 1, 31)) }
     if is_read_property(frame) {
         let index_length = if frame.len() > start + 11 && frame[start + 11] & 0xf8 == 0x28 { (frame[start + 11] & 7).to_u64() } else { 0 }
         let index: Option<u64> = if index_length > 0 && frame.len() >= start + 12 + index_length { .Some(number_at(frame, start + 12, index_length)) } else { .None }

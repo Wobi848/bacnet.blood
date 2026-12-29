@@ -10,6 +10,9 @@ pub const MAX_SCHEDULE_ELEMENTS: u64 = 256
 priv const ELEMENTS_PER_RANGE: u64 = 16
 /// The error class "object": the device has no such object, so there is nothing to read.
 priv const ERROR_CLASS_OBJECT: u64 = 1
+/// The properties of a Device object that hold its clock.
+priv const PROPERTY_LOCAL_DATE: u32 = 56
+priv const PROPERTY_LOCAL_TIME: u32 = 57
 
 /// What `Client.read_schedule` read.
 pub struct ScheduleReading {
@@ -103,6 +106,17 @@ pub fn Client.read_calendar(mut client: Client, device: Device, object: ObjectId
     calendar.complete = problems.is_empty()
     calendar.present_value = flag_property(object, PROPERTY_PRESENT_VALUE, client.read_single(device, object, PROPERTY_PRESENT_VALUE, mut problems)?, mut problems)
     CalendarReading { calendar, problems }
+}
+
+/// The date and the time of the clock of `device` (its Local_Date and Local_Time), which is the time its schedules go by.
+/// A clock that is not a date and a time fails with `Error.BadMessage`; the rest fails as for `Client.read`.
+pub fn Client.read_local_time(mut client: Client, device: Device) -> DateTime needs { Wire } fails { std.sys.IoError, Error } {
+    let date = client.read(device, device.id, PROPERTY_LOCAL_DATE, .None)?
+    let time = client.read(device, device.id, PROPERTY_LOCAL_TIME, .None)?
+    if date.len() == 1 && date[0] is .Date { year, month, day, weekday } && time.len() == 1 && time[0] is .Time { hour, minute, second, hundredth } {
+        return DateTime { year, month, day, weekday, hour, minute, second, hundredth }
+    }
+    fail Error.BadMessage { why: "the clock of the device is not a date and a time" }
 }
 
 priv fn first_value(values: Option<Vec<Value>>) -> Option<Value> {

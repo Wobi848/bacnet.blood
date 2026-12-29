@@ -135,6 +135,19 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
+    /// Show a Schedule object: its week, its exceptions and its value now, in words; nothing is written
+    Schedule {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The schedule: TYPE,INSTANCE with the type as a name (schedule,1) or a number (17,1)")
+        object: str
+        @cli.Command(help: "The date and time of the device to give the value for, such as \"2026-11-02 06:00\"; without it the device's own clock")
+        at: Option<str>
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
     /// Follow the changes of one object (SubscribeCOV) until --seconds pass or Ctrl-C, then cancel the subscription
     Watch {
         @cli.Command(positional: true, help: "IP address of the device")
@@ -230,6 +243,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             .Write { address, object, value, priority, property, yes, bind, port } => return write_property(address, object, value, .Some(property), priority, yes, bind, port)?
             .Release { address, object, priority, yes, bind, port } => return release_property(address, object, priority, yes, bind, port)?
             .Trend { address, object, last, bind, port } => return show_trend(address, object, last, bind, port)?
+            .Schedule { address, object, at, bind, port } => return show_schedule(address, object, at, bind, port)?
             .Watch { address, object, seconds, lifetime, unconfirmed, bind, port } => return watch_object(address, object, seconds, lifetime, unconfirmed, bind, port)?
             .Alarms { address, bind, port } => return show_alarms(address, bind, port)?
             .Events { address, process, seconds, bind, port } => {

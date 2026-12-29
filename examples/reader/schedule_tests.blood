@@ -1,0 +1,43 @@
+namespace bacnet_reader
+
+fn sample_schedule() -> bacnet.Schedule {
+    let change = bacnet.TimeValue { time: bacnet.TimeOfDay { hour: 6, minute: 0, second: 0, hundredth: 0 }, value: bacnet.Value.Real(21.5) }
+    let by_date = bacnet.SpecialEvent { period: .Dates(bacnet.CalendarEntry.Date(bacnet.CalendarDate { year: bacnet.UNSPECIFIED, month: 12, day: 25, weekday: bacnet.UNSPECIFIED })), changes: [change.clone()], priority: 3 }
+    let by_calendar = bacnet.SpecialEvent { period: .Calendar(bacnet.ObjectId.from_bits(6 << 22 | 1)), changes: [], priority: 2 }
+    bacnet.Schedule {
+        object: bacnet.ObjectId.from_bits(17 << 22 | 1)
+        effective_period: .None
+        weekly: [[change.clone()], [], [], [], [], [], []]
+        exceptions: [by_date, by_calendar.clone(), by_calendar]
+        default_value: .Some(bacnet.Value.Real(15.0))
+        controls: []
+        priority_for_writing: .None
+        present_value: .Some(bacnet.Value.Real(21.5))
+        reliability: .Some(0)
+        out_of_service: .Some(false)
+        complete: true
+    }
+}
+
+test "the schedule is shown in words: its properties, the week day by day and the exceptions by number" {
+    let lines = schedule_lines(sample_schedule())
+    assert lines[0] == "schedule 1"
+    assert lines[1] == "effective period: not given" && lines[2] == "default value: 15.0" && lines[3] == "controls: nothing listed"
+    assert lines[4] == "present value: 21.5; reliability: 0; out of service: false"
+    assert lines[6] == "  Monday: 06:00:00.00 21.5" && lines[7] == "  Tuesday: -" && lines[12] == "  Sunday: -"
+    assert lines[14] == "  1: priority 3: *-12-25: 06:00:00.00 21.5" && lines[15] == "  2: priority 2: calendar 1: -"
+}
+
+test "a calendar that several exceptions name is read once" {
+    assert calendars_named(sample_schedule()) == [bacnet.ObjectId.from_bits(6 << 22 | 1)]
+}
+
+test "a moment is a date and a time of the device, with or without seconds" {
+    assert moment_of("2026-11-02 06:00") is .Some(moment) && moment.show() == "2026-11-02 06:00:00.00"
+    assert moment_of("2026-11-02 18:30:15") is .Some(later) && later.show() == "2026-11-02 18:30:15.00"
+    assert moment_of("2026-11-02") is .None
+    assert moment_of("2026-11 06:00") is .None
+    assert moment_of("2026-11-02 06") is .None
+    assert moment_of("1899-11-02 06:00") is .None
+    assert moment_of("2026-11-02 6:xx") is .None
+}

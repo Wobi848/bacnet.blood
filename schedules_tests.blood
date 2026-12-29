@@ -183,3 +183,25 @@ test "a date list that never ends is read as far as MAX_SCHEDULE_ELEMENTS and sa
     let (word, problems, _) = read_calendar_of(.Unending)
     assert word.ends_with("; false") && problems == ["calendar 1: property 23: the answer is too large"]
 }
+
+/// The clock of the device, as the words of its fields.
+fn clock_of(behaviour: SimSchedule) -> str {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Scheduled(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        word = try {
+            client.read_local_time(schedule_device())?.show()
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    let _ = frames_sent(move log)
+    word
+}
+
+test "the clock of a device is its local date and time" {
+    assert clock_of(.Whole) == "2026-11-02 (Mon) 06:00:00.00"
+    assert clock_of(.Silent) == "no answer"
+}
