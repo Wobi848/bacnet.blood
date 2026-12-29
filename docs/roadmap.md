@@ -116,6 +116,9 @@ A plan of its own comes first. The first step is small: a device object and a fe
 to it only where the program allows it. `bacnet.Fake` is not that: it answers only what a client of this library asks, in
 memory, and opens nothing. What `Fake` knows about answering is reused where it fits.
 
+The plan is in [being a device](device-plan.md): first the parsers and frames move out of `Fake`, then a device that is found and
+read, then writing and SubscribeCOV.
+
 ### 0.8.0 IPv6
 
 A second network layer beside `Wire.Udp`. It needs a plan of its own first: the addresses in the public types are the
