@@ -342,7 +342,7 @@ priv fn documents() -> Vec<str> {
         "SECURITY.md"
         "docs/alarms.md", "docs/backup.md"
         "docs/blood-notes.md"
-        "docs/cov.md"
+        "docs/cov.md", "docs/device-plan.md"
         "docs/fake.md"
         "docs/features.md", "docs/files.md"
         "docs/first-issues.md"
