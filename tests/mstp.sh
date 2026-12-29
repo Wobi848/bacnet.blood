@@ -200,7 +200,7 @@ part_others() {
     remember_pid "$!"
     # an IPC namespace of its own: the router leaves System V message queues behind (tests/routers.sh)
     env BACNET_IFACE=veth_router BACNET_IP_PORT=47808 BACNET_IP_NET=1 BACNET_MSTP_IFACE="$(readlink "$work/route")" \
-        BACNET_MSTP_BAUD="$speed" BACNET_MSTP_MAC=3 BACNET_MSTP_NET=2 unshare --ipc timeout 120 "$router" >"$work/router.log" 2>&1 &
+        BACNET_MSTP_BAUD="$speed" BACNET_MSTP_MAC=3 BACNET_MSTP_NET=2 unshare --ipc timeout -k 1 120 "$router" >"$work/router.log" 2>&1 &
     remember_pid "$!"
 
     station others behind "$work/ours" 6 1
