@@ -3,12 +3,12 @@
 #   1. no .blood or .sh file has more than 400 lines;
 #   2. every library file (a .blood file that is no test, in any folder but examples/) is in a layer below, and a file
 #      of a layer does not use a name that a file of a higher layer defines (values -> messages -> network -> client
-#      -> services, one way); the names come from `blood map`;
+#      -> services, one way); the package bacnet_mstp in mstp/ has layers of its own; the names come from `blood map`;
 #   3. every page of docs/ is named in readme_tests.blood, which checks the Blood blocks of the pages;
 #   4. every top-level item and every field of a struct in a library file says `pub` or `priv`
 #      (a bare item is public in Blood today);
-#   5. the version of package.blood is the one of the install lines (README.md, docs/install.md), of every example
-#      package and of the newest numbered section of CHANGELOG.md, and BLOOD_VERSION of the CI file is the
+#   5. the version of package.blood is the one of the install lines (README.md, docs/install.md), of mstp/package.blood,
+#      of every example package and of the newest numbered section of CHANGELOG.md, and BLOOD_VERSION of the CI file is the
 #      `toolchain` of workspace.blood.
 # It needs Blood on the PATH and no network. Usage: tests/structure.sh
 set -eu
@@ -18,13 +18,20 @@ cd "$root"
 
 max_lines=400
 
-# The layers, lowest first; each is a list of files.
+# The layers of the package bacnet, lowest first; each is a list of files.
 layers=(
     "tag.blood object_id.blood value.blood error.blood encode.blood property_ids.blood schedule_fault.blood property_table.blood property_table_rest.blood property_names.blood unit_table.blood unit_symbol_table.blood unit_names.blood state_table.blood state_names.blood error_table.blood"
     "device.blood message.blood write_request.blood write_multiple.blood network_message.blood query.blood bvlc.blood multiple.blood segment.blood range_request.blood log_record.blood event_log_record.blood cov_request.blood cov_property_request.blood time_stamp.blood event_types.blood event_information.blood alarm_summary.blood acknowledge_request.blood event_notification.blood event_values.blood time_request.blood calendar_entry.blood schedule_object.blood schedule_now.blood schedule_check.blood schedule_encode.blood property_text.blood"
     "wire.blood fake.blood fake_device.blood fake_request.blood fake_answer.blood fake_service.blood fake_clock.blood fake_cov.blood"
     "client.blood request.blood cov_inbox.blood"
     "search.blood read_many.blood names.blood several.blood foreign.blood router.blood remote_search.blood who_has.blood entries.blood write_property.blood read_range.blood trend_log.blood event_log.blood cov.blood cov_property.blood alarms.blood acknowledge.blood events.blood schedules.blood write_schedules.blood write_many.blood time_sync.blood"
+)
+
+# The layers of the package bacnet_mstp (folder mstp/), in the same way.
+mstp_layers=(
+    "mstp/crc.blood"
+    "mstp/frame.blood"
+    "mstp/receiver.blood mstp/bvlc.blood"
 )
 
 problems=0
@@ -45,34 +52,49 @@ done < <(find . \( -name '*.blood' -o -name '*.sh' \) -not -path './.git/*' | se
 # 2
 mapfile -t library < <(find . -name '*.blood' -not -name '*_tests.blood' -not -name package.blood -not -name workspace.blood \
     -not -path './examples/*' -not -path './.git/*' | sed 's|^\./||' | sort)
-declare -A layer_of
-for number in "${!layers[@]}"; do
-    for file in ${layers[$number]}; do layer_of[$file]=$number; done
-done
-for file in "${library[@]}"; do
-    [ -n "${layer_of[$file]:-}" ] || complain "$file is in no layer: add it to the lists of layers in tests/structure.sh (and say what it is for in docs/layout.md)"
-done
-for file in "${!layer_of[@]}"; do
-    [ -f "$file" ] || complain "$file is named in tests/structure.sh but does not exist"
-done
-# The first part of the name of every item that a layer defines ("bacnet.Client.read" is "Client").
-defined=$(blood map --sig --all --json | jq -r '.sigs[] | "\(.file) \(.name | sub("^bacnet\\."; "") | split(".")[0])"' | sort -u)
-for file in "${!layer_of[@]}"; do
-    own=${layer_of[$file]}
-    own_names=$(while read -r where name; do
-        [ "${layer_of[$where]:-$own}" -le "$own" ] && echo "$name"
-    done <<<"$defined" | sort -u)
-    code=$(code_of "$file")
+# The first part of the name of every item that a file defines ("bacnet.Client.read" is "Client").
+defined=$(blood map --sig --all --json | jq -r '.sigs[] | "\(.file) \(.name | sub("^bacnet(_mstp)?\\."; "") | split(".")[0])"' | sort -u)
+declare -A in_a_layer
+# The layers of one package, lowest first; a package is checked against its own names only.
+check_layers() {
+    local -a package_layers=("$@")
+    local -A layer_of
+    local number file own own_names code where name package_defined=""
+    for number in "${!package_layers[@]}"; do
+        for file in ${package_layers[$number]}; do
+            layer_of[$file]=$number
+            in_a_layer[$file]=1
+        done
+    done
     while read -r where name; do
-        [ "${layer_of[$where]:-0}" -gt "$own" ] || continue
-        # the variant `Error.Device` is no use of the type `Device`
-        [ "$file:$name" != "error.blood:Device" ] || continue
-        grep -qx "$name" <<<"$own_names" && continue
-        # a dot before the name is a method or a field of something else
-        if grep -qE "(^|[^.A-Za-z0-9_])$name([^A-Za-z0-9_]|\$)" <<<"$code"; then
-            complain "$file is in a lower layer than $where and uses $name from it (dependencies go values -> messages -> network -> client -> services)"
-        fi
+        [ -z "${layer_of[$where]:-}" ] || package_defined+="$where $name"$'\n'
     done <<<"$defined"
+    for file in "${!layer_of[@]}"; do
+        if [ ! -f "$file" ]; then
+            complain "$file is named in tests/structure.sh but does not exist"
+            continue
+        fi
+        own=${layer_of[$file]}
+        own_names=$(while read -r where name; do
+            [ -n "$where" ] && [ "${layer_of[$where]}" -le "$own" ] && echo "$name"
+        done <<<"$package_defined" | sort -u)
+        code=$(code_of "$file")
+        while read -r where name; do
+            [ -n "$where" ] && [ "${layer_of[$where]}" -gt "$own" ] || continue
+            # the variant `Error.Device` is no use of the type `Device`
+            [ "$file:$name" != "error.blood:Device" ] || continue
+            grep -qx "$name" <<<"$own_names" && continue
+            # a dot before the name is a method or a field of something else
+            if grep -qE "(^|[^.A-Za-z0-9_])$name([^A-Za-z0-9_]|\$)" <<<"$code"; then
+                complain "$file is in a lower layer than $where and uses $name from it (dependencies go one way, docs/layout.md)"
+            fi
+        done <<<"$package_defined"
+    done
+}
+check_layers "${layers[@]}"
+check_layers "${mstp_layers[@]}"
+for file in "${library[@]}"; do
+    [ -n "${in_a_layer[$file]:-}" ] || complain "$file is in no layer: add it to the lists of layers in tests/structure.sh (and say what it is for in docs/layout.md)"
 done
 
 # 3
@@ -120,7 +142,7 @@ done
 quoted_after() { sed -n "s/^[[:space:]]*$1: \"\\([^\"]*\\)\".*/\\1/p" "$2" | head -1; }
 version=$(quoted_after version package.blood)
 [ -n "$version" ] || complain "package.blood has no version"
-for file in examples/*/package.blood; do
+for file in mstp/package.blood examples/*/package.blood; do
     [ "$(quoted_after version "$file")" = "$version" ] || complain "$file says version $(quoted_after version "$file"), package.blood says $version"
 done
 for file in README.md docs/install.md; do

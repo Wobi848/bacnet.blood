@@ -1,0 +1,166 @@
+namespace bacnet_mstp
+
+
+priv fn token_from(source: u8) -> Vec<u8> {
+    octets_of(.Token, 1, source, [])
+}
+
+/// A frame of any type number, as a station with more types would send it: `length` in the header, then
+/// `tail` after the header CRC.
+priv fn raw_frame(kind: u8, length: u64, tail: [u8]) -> Vec<u8> {
+    let header: Vec<u8> = [kind, 1, 2, (length >> 8).to_u8(), (length & 0xff).to_u8()]
+    let octets: Vec<u8> = [0x55, 0xff]
+    octets.append_cloned(header)
+    octets.push(header_crc(header.view_of()))
+    for octet in tail { octets.push(octet) }
+    octets
+}
+
+/// Each event in a word, so that a whole run can be compared.
+priv fn words(events: Vec<Received>) -> Vec<str> {
+    let out: Vec<str> = []
+    for event in events {
+        match event {
+            .Frame(frame) => out.push("frame ${frame.kind.code()} from ${frame.source} with ${frame.data.len()}")
+            .Skipped { kind, source, .. } => out.push("skipped $kind from $source")
+            .Damaged(fault) => match fault {
+                .BadHeaderCrc => out.push("bad header CRC")
+                .BadDataCrc => out.push("bad data CRC")
+                .TooLong => out.push("too long")
+                .Silence => out.push("silence")
+            }
+        }
+    }
+    out
+}
+
+priv fn heard(octets: [u8]) -> Vec<str> {
+    let receiver = Receiver.new(ABORT_NS)
+    words(receiver.push(octets, 0))
+}
+
+test "a frame is given when its last octet arrived, one octet at a time" {
+    let receiver = Receiver.new(ABORT_NS)
+    let sent = octets_of(.DataExpectingReply, 5, 6, [1, 4, 0x55, 0xff])
+    for i in 0..sent.len() - 1 {
+        assert receiver.push([sent[i]], i).is_empty()
+        assert receiver.is_within_frame()
+    }
+    let events = receiver.push([sent[sent.len() - 1]], sent.len())
+    assert events.len() == 1
+    let .Frame(frame) = events[0].clone() else { assert false; return }
+    assert frame.kind == .DataExpectingReply
+    assert frame.destination == 5 && frame.source == 6
+    assert frame.data.view_of() == [1, 4, 0x55, 0xff]
+    assert !receiver.is_within_frame()
+}
+
+test "frames that arrive in one piece are given in their order" {
+    let octets = token_from(2)
+    octets.push(0xff)
+    octets.append_cloned(octets_of(.TestRequest, 1, 3, [9]))
+    assert heard(octets.view_of()).view_of() == ["frame 0 from 2 with 0", "frame 3 from 3 with 1"]
+}
+
+test "garbage and a doubled first preamble octet before a frame are skipped" {
+    let octets: Vec<u8> = [0x00, 0x13, 0x55, 0x00, 0xff, 0x55]
+    octets.append_cloned(token_from(2))
+    assert heard(octets.view_of()).view_of() == ["frame 0 from 2 with 0"]
+}
+
+test "a wrong header CRC is told and the next frame is found" {
+    let octets = token_from(2)
+    octets.items.set(7, octets[7] ^ 1)
+    octets.append_cloned(token_from(4))
+    assert heard(octets.view_of()).view_of() == ["bad header CRC", "frame 0 from 4 with 0"]
+}
+
+test "a wrong data CRC is told and the next frame is found" {
+    let octets = octets_of(.DataNotExpectingReply, 1, 3, [9, 9])
+    octets.items.set(8, 8)
+    octets.append_cloned(token_from(4))
+    assert heard(octets.view_of()).view_of() == ["bad data CRC", "frame 0 from 4 with 0"]
+}
+
+test "a frame of 501 data octets is received" {
+    let data: Vec<u8> = Vec.filled(MAX_DATA, 0x55u8)
+    let octets = octets_of(.DataExpectingReply, 1, 3, data.view_of())
+    assert heard(octets.view_of()).view_of() == ["frame 5 from 3 with 501"]
+}
+
+test "a length of 502 is too long: its octets are passed over, a frame among them is not read" {
+    let tail = token_from(9)
+    tail.append_cloned(Vec.filled(504 - tail.len(), 0u8))
+    let octets = raw_frame(6, 502, tail.view_of())
+    octets.append_cloned(token_from(4))
+    assert heard(octets.view_of()).view_of() == ["too long", "frame 0 from 4 with 0"]
+}
+
+test "a proprietary frame is recognised and skipped with its data and CRC" {
+    let octets = raw_frame(128, 3, [1, 2, 3, 0, 0])
+    octets.append_cloned(token_from(4))
+    assert heard(octets.view_of()).view_of() == ["skipped 128 from 2", "frame 0 from 4 with 0"]
+}
+
+test "a COBS-encoded frame may be longer than 501 octets and is skipped, not decoded" {
+    for kind in [32u8, 33] {
+        let tail: Vec<u8> = Vec.filled(1502, 0x11u8)
+        let octets = raw_frame(kind, 1500, tail.view_of())
+        octets.append_cloned(token_from(4))
+        assert heard(octets.view_of()).view_of() == ["skipped $kind from 2", "frame 0 from 4 with 0"]
+    }
+}
+
+test "a skipped frame without data ends with its header" {
+    assert heard(raw_frame(200, 0, []).view_of()).view_of() == ["skipped 200 from 2"]
+}
+
+test "a silence within a frame is told, and what comes after is read afresh" {
+    let receiver = Receiver.new(ABORT_NS)
+    let sent = octets_of(.DataNotExpectingReply, 1, 3, [9, 9])
+    assert receiver.push(sent[0..9], 0).is_empty()
+    assert words(receiver.push(token_from(4).view_of(), ABORT_NS + 1)).view_of() == ["silence", "frame 0 from 4 with 0"]
+}
+
+test "a pause of exactly the time to abort is no silence" {
+    let receiver = Receiver.new(ABORT_NS)
+    let sent = token_from(4)
+    assert receiver.push(sent[0..4], 0).is_empty()
+    assert words(receiver.push(sent[4..sent.len()], ABORT_NS)).view_of() == ["frame 0 from 4 with 0"]
+}
+
+test "a silence is told without new octets, once" {
+    let receiver = Receiver.new(ABORT_NS)
+    assert receiver.push([0x55, 0xff, 0x00], 100).is_empty()
+    assert receiver.check_silence(100 + ABORT_NS).is_none()
+    let .Some(event) = receiver.check_silence(101 + ABORT_NS) else { assert false; return }
+    assert words([event]).view_of() == ["silence"]
+    assert receiver.check_silence(1000 * ABORT_NS).is_none()
+    assert !receiver.is_within_frame()
+}
+
+test "a silence after the first preamble octet alone is no broken frame" {
+    let receiver = Receiver.new(ABORT_NS)
+    assert receiver.push([0x55], 0).is_empty()
+    assert receiver.check_silence(2 * ABORT_NS).is_none()
+    assert !receiver.is_within_frame()
+}
+
+test "a silence while a too long frame is passed over is not told a second time" {
+    let receiver = Receiver.new(ABORT_NS)
+    assert words(receiver.push(raw_frame(5, 9000, [1, 2]).view_of(), 0)).view_of() == ["too long"]
+    assert words(receiver.push(token_from(4).view_of(), 2 * ABORT_NS)).view_of() == ["frame 0 from 4 with 0"]
+}
+
+test "a silence while a frame is skipped is told" {
+    let receiver = Receiver.new(ABORT_NS)
+    assert receiver.push(raw_frame(32, 900, [1, 2]).view_of(), 0).is_empty()
+    assert words(receiver.push(token_from(4).view_of(), 2 * ABORT_NS)).view_of() == ["silence", "frame 0 from 4 with 0"]
+}
+
+test "an empty piece does not end a silence" {
+    let receiver = Receiver.new(ABORT_NS)
+    assert receiver.push([0x55, 0xff, 0x00], 0).is_empty()
+    assert receiver.push([], ABORT_NS).is_empty()
+    assert receiver.check_silence(ABORT_NS + 1).is_some()
+}
