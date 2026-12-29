@@ -8,3 +8,4 @@
 *.obj
 /bacnet_reader
 /.scratch/
+/mstp_check

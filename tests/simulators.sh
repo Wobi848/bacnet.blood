@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds bacnet_reader and runs the checks against the simulated devices and the reference
+# Builds bacnet_reader and mstp_check and runs the checks against the simulated devices and the reference
 # implementations, in parts that run at the same time, each in a network namespace of its own:
 #
 #   tests/devices.sh   bacnetio's plant and controller and the server of bacnet-stack: scan and read,
@@ -22,6 +22,9 @@
 #                      subscription is renewed and cancelled; one property (SubscribeCOVProperty) at the plant, and the
 #                      refusal of bacnet-stack
 #
+#   tests/mstp.sh      MS/TP over pseudo-terminals: bacnetio's simulated_mstp, and the programs of bacnet-stack when
+#                      they are built (optional)
+#
 # Each part writes a log of its own, shown in order when all are done; the run fails when a part does.
 # It takes about a minute and a half.
 #
@@ -42,7 +45,9 @@ missing=$(missing_requirements)
 [ -z "$missing" ] || fail "this machine lacks what the parts need (docs/testing.md says how to get it):
 $missing"
 (cd "$root" && blood build bacnet_reader.main -o bacnet_reader >/dev/null) || fail "blood build failed"
+(cd "$root" && blood build mstp_check.main -o mstp_check >/dev/null) || fail "blood build failed"
 export BACNET_READER=$root/bacnet_reader
+export BACNET_MSTP_CHECK=$root/mstp_check
 
 log_dir=$(mktemp -d "${TMPDIR:-/tmp}/bacnet-blood-parts.XXXXXX")
 part_pids=()
@@ -53,7 +58,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets routers writes logs cov alarms schedules clock)
+parts=(devices subnets routers writes logs cov alarms schedules clock mstp)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

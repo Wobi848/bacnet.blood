@@ -1,0 +1,14 @@
+namespace mstp_check
+
+test "a point is one line of tab-separated fields" {
+    assert point_line(2005, "Analog input", 1, "Room temperature", "21.5") == "point\t2005\tAnalog input\t1\tRoom temperature\t21.5"
+}
+
+test "every state of the trunk has its own word" {
+    let words: Vec<str> = []
+    for state in [bacnet_mstp.TrunkState.Listening, .NoOtherStation, .Joined, .AddressInUse] {
+        let word = state_word(state)
+        assert !words.contains(word)
+        words.push(word)
+    }
+}

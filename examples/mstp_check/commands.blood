@@ -1,0 +1,111 @@
+/// What the program does as a station of the trunk, through the library's client.
+namespace mstp_check
+
+priv const TRUNK_BAUD: u64 = 38400
+priv const SECOND_NS: u64 = 1_000_000_000
+priv const SEARCH_WAIT_NS: u64 = 3 * SECOND_NS
+/// The longest it takes to be taken into the ring: every address is polled once.
+priv const JOIN_WAIT_NS: u64 = 10 * SECOND_NS
+/// The most APDU an MS/TP frame carries without the extended types (clause 9.3).
+priv const TRUNK_APDU_OCTETS: u64 = 480
+priv const ANALOG_INPUT: u32 = 0
+priv const ANALOG_OUTPUT: u32 = 1
+priv const WRITE_PRIORITY: u8 = 8
+
+priv fn trunk_client() -> bacnet.Client needs { bacnet.Wire } {
+    let client = bacnet.Client.new()
+    client.options.max_apdu = TRUNK_APDU_OCTETS
+    client
+}
+
+priv fn found_devices() -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError } {
+    bacnet.search(bacnet_mstp.address_of(bacnet_mstp.BROADCAST), .Broadcast, SEARCH_WAIT_NS)?
+}
+
+priv fn state_word(state: bacnet_mstp.TrunkState) -> str {
+    match state {
+        .Listening => "listening"
+        .NoOtherStation => "no other station"
+        .Joined => "joined"
+        .AddressInUse => "address in use"
+    }
+}
+
+priv fn point_line(device: u32, kind: str, instance: u32, name: str, value: str) -> str {
+    "point\t$device\t$kind\t$instance\t$name\t$value"
+}
+
+priv fn present_value(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let value = client.read(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None)?
+    bacnet.Value.show_list(value)
+}
+
+priv fn read_points(monitor: bacnet_mstp.Monitor) needs { bacnet.Wire, std.sys.Stdio } fails { std.sys.IoError, bacnet.Error, bacnet.ObjectIdError } {
+    let client = trunk_client()
+    let devices = found_devices()?
+    std.sys.Stdio.write_out("trunk\t${state_word(monitor.trunk())}\t${devices.len()}\n")?
+    for device in devices {
+        for (object_type, kind) in [(ANALOG_INPUT, "Analog input"), (ANALOG_OUTPUT, "Analog output")] {
+            let object = bacnet.ObjectId.new(object_type, 1)?
+            let name = client.read_name(device, object)?
+            let value = present_value(mut client, device, object)?
+            std.sys.Stdio.write_out("${point_line(device.id.instance(), kind, 1, name, value)}\n")?
+        }
+    }
+}
+
+priv fn first_output() -> (bacnet.Device, bacnet.ObjectId) needs { bacnet.Wire } fails { std.sys.IoError, std.NotFound, bacnet.ObjectIdError } {
+    let devices = found_devices()?
+    let device = devices.get(0)?
+    (device, bacnet.ObjectId.new(ANALOG_OUTPUT, 1)?)
+}
+
+/// Writes analog output 1 of the first device at priority 8 and reads it back.
+priv fn write_point(value: u64) needs { bacnet.Wire, std.sys.Stdio } fails { std.sys.IoError, std.NotFound, bacnet.Error, bacnet.ObjectIdError } {
+    let client = trunk_client()
+    let (device, output) = first_output()?
+    let _ = client.write(device, output, bacnet.PROPERTY_PRESENT_VALUE, .None, [bacnet.Value.Real(value.to_f64().to_f32())], .Some(WRITE_PRIORITY))?
+    std.sys.Stdio.write_out("written\t${present_value(mut client, device, output)?}\n")?
+}
+
+/// Takes back what `write_point` wrote.
+priv fn release_point() needs { bacnet.Wire, std.sys.Stdio } fails { std.sys.IoError, std.NotFound, bacnet.Error, bacnet.ObjectIdError } {
+    let client = trunk_client()
+    let (device, output) = first_output()?
+    let _ = client.release(device, output, WRITE_PRIORITY)?
+    std.sys.Stdio.write_out("released\t${present_value(mut client, device, output)?}\n")?
+}
+
+priv fn pause(monitor: bacnet_mstp.Monitor, seconds: u64) needs { bacnet.Wire, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.NotFound, bacnet.Error, bacnet.ObjectIdError } {
+    let client = trunk_client()
+    let devices = found_devices()?
+    let device = devices.get(0)?
+    let input = bacnet.ObjectId.new(ANALOG_INPUT, 1)?
+    let before = present_value(mut client, device, input)?
+    let tokens = monitor.tokens()
+    std.sys.Clock.sleep(std.time.Duration { ns: seconds.saturating_mul(SECOND_NS).to_i64() })
+    let paused = monitor.tokens() - tokens
+    let after = present_value(mut client, device, input)?
+    std.sys.Stdio.write_out("paused\t$before\t$paused\t$after\n")?
+}
+
+priv fn read_behind(network: u16) needs { bacnet.Wire, std.sys.Stdio } fails { std.sys.IoError, bacnet.Error } {
+    let client = trunk_client()
+    let search = bacnet.search_remote_network(bacnet_mstp.address_of(bacnet_mstp.BROADCAST), .Broadcast, network, SEARCH_WAIT_NS)?
+    if search is .Devices { devices, .. } {
+        for device in devices {
+            let name = client.read_name(device, device.id)?
+            std.sys.Stdio.write_out("behind\t${device.id.instance()}\t$name\n")?
+        }
+    }
+}
+
+/// Takes part for `seconds` and says what ended it: the time, or an error of the station.
+priv fn stay(monitor: bacnet_mstp.Monitor, seconds: u64) needs { bacnet.Wire, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("ready\n")?
+    let end = bacnet.Wire.now().saturating_add(seconds.saturating_mul(SECOND_NS))
+    while bacnet.Wire.now() < end {
+        let _ = bacnet.Wire.receive(end.saturating_sub(bacnet.Wire.now()))?
+    }
+    std.sys.Stdio.write_out("trunk\t${state_word(monitor.trunk())}\t${monitor.tokens()}\n")?
+}
