@@ -1,0 +1,22 @@
+/// The states of the standard that a property holds, by name and back.
+namespace bacnet
+
+/// The numbers of the states are searched from 0 up to this one (the units have the most below it) ...
+priv const END_OF_FIRST_STATES: u64 = 256
+/// ... and again in the second range of the units, from this number up to `END_OF_SECOND_STATES`.
+priv const FIRST_OF_SECOND_STATES: u64 = 47808
+/// One above the last number searched in the second range.
+priv const END_OF_SECOND_STATES: u64 = 48000
+
+/// The number of the state that a property holds and that has this name, for the properties `state_name` knows.
+pub fn state_value(property: u32, name: str) -> Option<u64> {
+    if state_named(property, name, 0, END_OF_FIRST_STATES) is .Some(value) { return .Some(value) }
+    state_named(property, name, FIRST_OF_SECOND_STATES, END_OF_SECOND_STATES)
+}
+
+priv fn state_named(property: u32, name: str, first: u64, end: u64) -> Option<u64> {
+    for value in first..end {
+        if state_name(property, value) is .Some(known) && known == name { return .Some(value) }
+    }
+    .None
+}

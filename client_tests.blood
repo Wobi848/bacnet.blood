@@ -149,7 +149,7 @@ test "a reject is an error of its own, with its reason" {
     provide { Wire.Memory(.Rejects) } {
         let client = Client.new()
         assert client.read_failure(plant_id(), PROPERTY_OBJECT_NAME) == .Rejected { reason: 9 }
-        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == "the device rejected the request, reason 9"
+        assert read_outcome(mut client, plant_id(), PROPERTY_OBJECT_NAME) == "the device rejected the request, reason 9 (unrecognized-service)"
     }
 }
 

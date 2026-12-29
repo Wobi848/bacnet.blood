@@ -74,8 +74,8 @@ pub fn Error.show(error: Error) -> str {
     match error {
         .NoAnswer => "no answer"
         .Device { class, code } => error_text(class, code)
-        .Rejected { reason } => "the device rejected the request, reason $reason"
-        .Aborted { reason } => "the device aborted the request, reason $reason"
+        .Rejected { reason } => "the device rejected the request, reason ${reason_text(reason, named_reject_reason(reason))}"
+        .Aborted { reason } => "the device aborted the request, reason ${reason_text(reason, named_abort_reason(reason))}"
         .Segmented => "the segments of the answer do not fit together"
         .TooLarge => "the answer is too large"
         .BadMessage { why } => "the answer cannot be read ($why)"
@@ -124,31 +124,34 @@ priv fn is_unsupported_service(error: Error) -> bool {
     error is .Device { class, code } && class == ERROR_CLASS_SERVICES && code == ERROR_CODE_SERVICE_REQUEST_DENIED
 }
 
-/// An error class and code as text, with the names that matter when reading.
+/// An error class and code as text.
 priv fn error_text(class: u64, code: u64) -> str {
-    let class_name = match class {
-        0 => "device"
-        1 => "object"
-        2 => "property"
-        3 => "resources"
-        4 => "security"
-        5 => "services"
-        6 => "vt"
-        7 => "communication"
-        other => "$other"
-    }
-    let code_name = match code {
-        9 => "invalid-data-type"
-        27 => "read-access-denied"
-        31 => "unknown-object"
-        32 => "unknown-property"
-        37 => "value-out-of-range"
-        40 => "write-access-denied"
-        42 => "invalid-array-index"
-        50 => "property-is-not-an-array"
-        other => "$other"
-    }
-    "error class $class_name, code $code_name"
+    "error class ${error_class_name(class)}, code ${error_code_name(code)}"
+}
+
+/// The name the standard gives the error class ("property"); a number without a name is shown as the number.
+pub fn error_class_name(class: u64) -> str {
+    named_error_class(class) ?? "$class"
+}
+
+/// The name the standard gives the error code ("unknown-property"); a number without a name is shown as the number.
+pub fn error_code_name(code: u64) -> str {
+    named_error_code(code) ?? "$code"
+}
+
+/// The name the standard gives the reject reason ("unrecognized-service"); a number without a name is shown as the number.
+pub fn reject_reason_name(reason: u64) -> str {
+    named_reject_reason(reason) ?? "$reason"
+}
+
+/// The name the standard gives the abort reason ("segmentation-not-supported"); a number without a name is shown as the number.
+pub fn abort_reason_name(reason: u64) -> str {
+    named_abort_reason(reason) ?? "$reason"
+}
+
+/// A reject or abort reason as text: its number, and its name in brackets when it has one.
+priv fn reason_text(reason: u64, name: Option<str>) -> str {
+    if name is .Some(known) { "$reason ($known)" } else { "$reason" }
 }
 
 /// The error for an answer that is well formed but does not say what the request asked.

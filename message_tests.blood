@@ -64,7 +64,8 @@ test "an error answer names class and code" {
     let incoming = parse(b"\x81\x0a\x00\x0d\x01\x00\x50\x07\x0c\x91\x02\x91\x20")?
     assert incoming.answer is .Error { invoke, class, code } && invoke == 7 && class == 2 && code == 32
     assert (Error.Device { class: 2, code: 32 }).show() == "error class property, code unknown-property"
-    assert (Error.Device { class: 9, code: 99 }).show() == "error class 9, code 99"
+    assert (Error.Device { class: 9, code: 99 }).show() == "error class 9, code invalid-key-data"
+    assert (Error.Device { class: 9, code: 999 }).show() == "error class 9, code 999"
 }
 
 test "a reject and an abort carry their reason" {

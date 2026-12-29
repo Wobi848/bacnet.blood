@@ -103,74 +103,85 @@ priv fn object_type_named(name: str) -> Option<u32> {
     .None
 }
 
-/// The name of an object type as `ObjectId.show` writes it ("type-N" for a type of a later edition or a vendor).
-priv fn object_type_name(kind: u32) -> str {
+/// The name of the object type with this number, as `ObjectId.show` writes it; none for a type of a later edition or of a vendor.
+priv fn known_object_type_name(kind: u32) -> Option<str> {
     match kind {
-        0 => "analog-input"
-        1 => "analog-output"
-        2 => "analog-value"
-        3 => "binary-input"
-        4 => "binary-output"
-        5 => "binary-value"
-        6 => "calendar"
-        7 => "command"
-        8 => "device"
-        9 => "event-enrollment"
-        10 => "file"
-        11 => "group"
-        12 => "loop"
-        13 => "multi-state-input"
-        14 => "multi-state-output"
-        15 => "notification-class"
-        16 => "program"
-        17 => "schedule"
-        18 => "averaging"
-        19 => "multi-state-value"
-        20 => "trend-log"
-        21 => "life-safety-point"
-        22 => "life-safety-zone"
-        23 => "accumulator"
-        24 => "pulse-converter"
-        25 => "event-log"
-        26 => "global-group"
-        27 => "trend-log-multiple"
-        28 => "load-control"
-        29 => "structured-view"
-        30 => "access-door"
-        31 => "timer"
-        32 => "access-credential"
-        33 => "access-point"
-        34 => "access-rights"
-        35 => "access-user"
-        36 => "access-zone"
-        37 => "credential-data-input"
-        38 => "network-security"
-        39 => "bitstring-value"
-        40 => "characterstring-value"
-        41 => "date-pattern-value"
-        42 => "date-value"
-        43 => "datetime-pattern-value"
-        44 => "datetime-value"
-        45 => "integer-value"
-        46 => "large-analog-value"
-        47 => "octetstring-value"
-        48 => "positive-integer-value"
-        49 => "time-pattern-value"
-        50 => "time-value"
-        51 => "notification-forwarder"
-        52 => "alert-enrollment"
-        53 => "channel"
-        54 => "lighting-output"
-        55 => "binary-lighting-output"
-        56 => "network-port"
-        57 => "elevator-group"
-        58 => "escalator"
-        59 => "lift"
-        60 => "staging"
-        61 => "audit-log"
-        62 => "audit-reporter"
-        63 => "color"
-        64 => "color-temperature"
-        other => "type-$other"
+        0 => .Some("analog-input")
+        1 => .Some("analog-output")
+        2 => .Some("analog-value")
+        3 => .Some("binary-input")
+        4 => .Some("binary-output")
+        5 => .Some("binary-value")
+        6 => .Some("calendar")
+        7 => .Some("command")
+        8 => .Some("device")
+        9 => .Some("event-enrollment")
+        10 => .Some("file")
+        11 => .Some("group")
+        12 => .Some("loop")
+        13 => .Some("multi-state-input")
+        14 => .Some("multi-state-output")
+        15 => .Some("notification-class")
+        16 => .Some("program")
+        17 => .Some("schedule")
+        18 => .Some("averaging")
+        19 => .Some("multi-state-value")
+        20 => .Some("trend-log")
+        21 => .Some("life-safety-point")
+        22 => .Some("life-safety-zone")
+        23 => .Some("accumulator")
+        24 => .Some("pulse-converter")
+        25 => .Some("event-log")
+        26 => .Some("global-group")
+        27 => .Some("trend-log-multiple")
+        28 => .Some("load-control")
+        29 => .Some("structured-view")
+        30 => .Some("access-door")
+        31 => .Some("timer")
+        32 => .Some("access-credential")
+        33 => .Some("access-point")
+        34 => .Some("access-rights")
+        35 => .Some("access-user")
+        36 => .Some("access-zone")
+        37 => .Some("credential-data-input")
+        38 => .Some("network-security")
+        39 => .Some("bitstring-value")
+        40 => .Some("characterstring-value")
+        41 => .Some("date-pattern-value")
+        42 => .Some("date-value")
+        43 => .Some("datetime-pattern-value")
+        44 => .Some("datetime-value")
+        45 => .Some("integer-value")
+        46 => .Some("large-analog-value")
+        47 => .Some("octetstring-value")
+        48 => .Some("positive-integer-value")
+        49 => .Some("time-pattern-value")
+        50 => .Some("time-value")
+        51 => .Some("notification-forwarder")
+        52 => .Some("alert-enrollment")
+        53 => .Some("channel")
+        54 => .Some("lighting-output")
+        55 => .Some("binary-lighting-output")
+        56 => .Some("network-port")
+        57 => .Some("elevator-group")
+        58 => .Some("escalator")
+        59 => .Some("lift")
+        60 => .Some("staging")
+        61 => .Some("audit-log")
+        62 => .Some("audit-reporter")
+        63 => .Some("color")
+        64 => .Some("color-temperature")
+        _ => .None
     }
+}
+
+/// The name of an object type as `ObjectId.show` writes it: a type of a later edition or of a vendor is "type-N".
+priv fn object_type_name(kind: u32) -> str {
+    known_object_type_name(kind) ?? "type-$kind"
+}
+
+/// The name of the object type with this number, the number of an enumerated value; none when it has no name or does not fit.
+priv fn known_object_type_name_of(value: u64) -> Option<str> {
+    if value > MAX_OBJECT_TYPE.to_u64() { return .None }
+    known_object_type_name(value.to_u32())
 }
