@@ -1,0 +1,182 @@
+/// The event values of an event notification (BACnetNotificationParameters of ASHRAE 135, clause 13.2): typed for the
+/// event types that are common, and every other one kept as the values that were on the wire. It knows no network.
+namespace bacnet
+
+priv const EVENT_CHANGE_OF_BITSTRING: u64 = 0
+priv const EVENT_CHANGE_OF_STATE: u64 = 1
+priv const EVENT_CHANGE_OF_VALUE: u64 = 2
+priv const EVENT_COMMAND_FAILURE: u64 = 3
+priv const EVENT_FLOATING_LIMIT: u64 = 4
+priv const EVENT_OUT_OF_RANGE: u64 = 5
+priv const EVENT_CHANGE_OF_LIFE_SAFETY: u64 = 8
+priv const EVENT_CHANGE_OF_RELIABILITY: u64 = 19
+
+/// What a device says about the event, by the event type of the notification. The fields that hold a value of any type
+/// (a state of a property, a command value) are the values as they came; see `Value.Constructed` and `Value.Tagged`.
+pub enum EventValues {
+    /// The device sent none.
+    Absent
+    /// Event type 0: the bit string that changed.
+    ChangeOfBitstring { bits: Value, flags: StatusFlags }
+    /// Event type 1: the new state of the property, as the choice of BACnetPropertyStates.
+    ChangeOfState { new_state: Vec<Value>, flags: StatusFlags }
+    /// Event type 2: the changed bits (a `Value.BitString`) or the changed value (a `Value.Real`).
+    ChangeOfValue { new_value: Value, flags: StatusFlags }
+    /// Event type 3: the value the command was given, and the feedback that does not agree with it.
+    CommandFailure { command_value: Vec<Value>, flags: StatusFlags, feedback_value: Vec<Value> }
+    /// Event type 4.
+    FloatingLimit { reference_value: f32, flags: StatusFlags, setpoint: f32, error_limit: f32 }
+    /// Event type 5.
+    OutOfRange { exceeding_value: f32, flags: StatusFlags, deadband: f32, exceeded_limit: f32 }
+    /// Event type 8: the numbers are those of BACnetLifeSafetyState, ...Mode and ...Operation.
+    ChangeOfLifeSafety { new_state: u64, new_mode: u64, flags: StatusFlags, operation_expected: u64 }
+    /// Event type 19: the number is that of BACnetReliability.
+    ChangeOfReliability { reliability: u64, flags: StatusFlags, property_values: Vec<Value> }
+    /// Any other event type, and a typed one that does not have the fields it should have: everything between the
+    /// tags 12 as it came.
+    Other { event_type: u64, values: Vec<Value> }
+}
+
+/// The name of an event type, for example "out-of-range" for 5, or "event type 30".
+pub fn event_type_name(event_type: u64) -> str {
+    match event_type {
+        0 => "change-of-bitstring"
+        1 => "change-of-state"
+        2 => "change-of-value"
+        3 => "command-failure"
+        4 => "floating-limit"
+        5 => "out-of-range"
+        6 => "complex-event-type"
+        8 => "change-of-life-safety"
+        9 => "extended"
+        10 => "buffer-ready"
+        11 => "unsigned-range"
+        13 => "access-event"
+        14 => "double-out-of-range"
+        15 => "signed-out-of-range"
+        16 => "unsigned-out-of-range"
+        17 => "change-of-characterstring"
+        18 => "change-of-status-flags"
+        19 => "change-of-reliability"
+        20 => "none"
+        21 => "change-of-discrete-value"
+        22 => "change-of-timer"
+        other => "event type $other"
+    }
+}
+
+/// The values as text, `name=value` for each, for example "exceeding-value=100.0 exceeded-limit=80.0 deadband=5.0
+/// status-flags=in-alarm"; empty when the device sent none.
+pub fn EventValues.show(event_values: EventValues) -> str {
+    match event_values {
+        .Absent => ""
+        .ChangeOfBitstring { bits, flags } => "referenced-bitstring=${bits.show()} status-flags=${flags.show()}"
+        .ChangeOfState { new_state, flags } => "new-state=${Value.show_list(new_state)} status-flags=${flags.show()}"
+        .ChangeOfValue { new_value, flags } => "new-value=${new_value.show()} status-flags=${flags.show()}"
+        .CommandFailure { command_value, flags, feedback_value } => "command-value=${Value.show_list(command_value)} feedback-value=${Value.show_list(feedback_value)} status-flags=${flags.show()}"
+        .FloatingLimit { reference_value, flags, setpoint, error_limit } => "reference-value=${Value.Real(reference_value).show()} setpoint=${Value.Real(setpoint).show()} error-limit=${Value.Real(error_limit).show()} status-flags=${flags.show()}"
+        .OutOfRange { exceeding_value, flags, deadband, exceeded_limit } => "exceeding-value=${Value.Real(exceeding_value).show()} exceeded-limit=${Value.Real(exceeded_limit).show()} deadband=${Value.Real(deadband).show()} status-flags=${flags.show()}"
+        .ChangeOfLifeSafety { new_state, new_mode, flags, operation_expected } => "new-state=$new_state new-mode=$new_mode operation-expected=$operation_expected status-flags=${flags.show()}"
+        .ChangeOfReliability { reliability, flags, property_values } => "reliability=$reliability status-flags=${flags.show()} property-values=${Value.show_list(property_values)}"
+        .Other { values, .. } => "values=${Value.show_list(values)}"
+    }
+}
+
+/// What the values between the tags 12 say for the event type: the typed form when the choice is the one the event type
+/// names, has all its fields and no others, else `Other`, so that no field is lost.
+priv fn event_values_of(event_type: u64, move inner: Vec<Value>) -> EventValues {
+    if inner.len() == 1 && inner[0] is .Constructed { number, values } && number.to_u64() == event_type {
+        if values.len() == typed_field_count(event_type) && typed_values(event_type, values) is .Some(typed) { return typed }
+    }
+    EventValues.Other { event_type, values: inner }
+}
+
+/// How many fields the standard gives the choice of a typed event type.
+priv fn typed_field_count(event_type: u64) -> u64 {
+    match event_type {
+        EVENT_CHANGE_OF_BITSTRING | EVENT_CHANGE_OF_STATE | EVENT_CHANGE_OF_VALUE => 2
+        EVENT_COMMAND_FAILURE | EVENT_CHANGE_OF_RELIABILITY => 3
+        _ => 4
+    }
+}
+
+priv fn typed_values(event_type: u64, fields: Vec<Value>) -> Option<EventValues> {
+    match event_type {
+        EVENT_CHANGE_OF_BITSTRING => .Some(EventValues.ChangeOfBitstring { bits: field_bits(fields, 0)?, flags: field_flags(fields, 1)? })
+        EVENT_CHANGE_OF_STATE => .Some(EventValues.ChangeOfState { new_state: field_constructed(fields, 0)?, flags: field_flags(fields, 1)? })
+        EVENT_CHANGE_OF_VALUE => .Some(EventValues.ChangeOfValue { new_value: new_value_of(field_constructed(fields, 0)?)?, flags: field_flags(fields, 1)? })
+        EVENT_COMMAND_FAILURE => .Some(EventValues.CommandFailure { command_value: field_constructed(fields, 0)?, flags: field_flags(fields, 1)?, feedback_value: field_constructed(fields, 2)? })
+        EVENT_FLOATING_LIMIT => .Some(EventValues.FloatingLimit { reference_value: field_real(fields, 0)?, flags: field_flags(fields, 1)?, setpoint: field_real(fields, 2)?, error_limit: field_real(fields, 3)? })
+        EVENT_OUT_OF_RANGE => .Some(EventValues.OutOfRange { exceeding_value: field_real(fields, 0)?, flags: field_flags(fields, 1)?, deadband: field_real(fields, 2)?, exceeded_limit: field_real(fields, 3)? })
+        EVENT_CHANGE_OF_LIFE_SAFETY => .Some(EventValues.ChangeOfLifeSafety { new_state: field_number(fields, 0)?, new_mode: field_number(fields, 1)?, flags: field_flags(fields, 2)?, operation_expected: field_number(fields, 3)? })
+        EVENT_CHANGE_OF_RELIABILITY => .Some(EventValues.ChangeOfReliability { reliability: field_number(fields, 0)?, flags: field_flags(fields, 1)?, property_values: field_constructed(fields, 2)? })
+        _ => .None
+    }
+}
+
+/// The new value of a change of value: the changed bits (choice 0) or the changed value (choice 1).
+priv fn new_value_of(choice: Vec<Value>) -> Option<Value> {
+    if choice.len() != 1 { return .None }
+    let .Tagged { number, octets } = choice[0].clone() else { return .None }
+    if number == 0 { return bit_string_of(octets) }
+    if number == 1 { return real_of(octets).map(Value.Real) }
+    .None
+}
+
+/// The content of the first context tag `number` among the fields.
+priv fn field_octets(fields: Vec<Value>, number: u8) -> Option<Vec<u8>> {
+    for field in fields {
+        if field is .Tagged { number: found, octets } && found == number { return .Some(octets.clone()) }
+    }
+    .None
+}
+
+priv fn field_constructed(fields: Vec<Value>, number: u8) -> Option<Vec<Value>> {
+    for field in fields {
+        if field is .Constructed { number: found, values } && found == number { return .Some(values.clone()) }
+    }
+    .None
+}
+
+priv fn field_real(fields: Vec<Value>, number: u8) -> Option<f32> {
+    real_of(field_octets(fields, number)?)
+}
+
+priv fn field_number(fields: Vec<Value>, number: u8) -> Option<u64> {
+    let octets = field_octets(fields, number)?
+    if octets.is_empty() || octets.len() > 4 { return .None }
+    let at: u64 = 0
+    match try take_number(octets.view_of(), mut at, octets.len()) {
+        .Ok(found) => .Some(found)
+        .Err(_) => .None
+    }
+}
+
+priv fn field_flags(fields: Vec<Value>, number: u8) -> Option<StatusFlags> {
+    match try status_flags_of(field_octets(fields, number)?.view_of()) {
+        .Ok(flags) => .Some(flags)
+        .Err(_) => .None
+    }
+}
+
+priv fn field_bits(fields: Vec<Value>, number: u8) -> Option<Value> {
+    bit_string_of(field_octets(fields, number)?)
+}
+
+/// The bit string whose content (unused bits, then the octets) is `content`.
+priv fn bit_string_of(content: Vec<u8>) -> Option<Value> {
+    let at: u64 = 0
+    match try take_bit_string(content.view_of(), mut at, content.len()) {
+        .Ok(bits) => .Some(bits)
+        .Err(_) => .None
+    }
+}
+
+priv fn real_of(octets: Vec<u8>) -> Option<f32> {
+    if octets.len() != 4 { return .None }
+    let at: u64 = 0
+    match try take_number(octets.view_of(), mut at, 4) {
+        .Ok(bits) => .Some(std.f32.from_bits(bits.to_u32()))
+        .Err(_) => .None
+    }
+}

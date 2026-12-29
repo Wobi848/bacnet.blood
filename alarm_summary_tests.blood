@@ -1,0 +1,31 @@
+namespace bacnet
+
+/// The entries of a GetAlarmSummary answer in `frame`, or the reason it cannot be read.
+fn summary_of(frame: Vec<u8>) -> Vec<EventSummary> fails { BadMessage } {
+    match move parse(frame.view_of())?.answer {
+        .AlarmSummary { entries, .. } => entries
+        .Garbled { why, .. } => fail BadMessage { why }
+        _ => fail BadMessage { why: "not an alarm summary" }
+    }
+}
+
+test "an alarm summary gives state and acknowledgements, and says nothing else" {
+    let entries = summary_of(summary_frame(3))?
+    assert entries.len() == 2
+    assert entries[0].object == object_of(0, 5) && entries[0].state == EventState.HighLimit
+    assert entries[0].acknowledged == TransitionFlags { to_off_normal: false, to_fault: true, to_normal: true }
+    assert entries[0].time_stamps is .None && entries[0].notify_type is .None && entries[0].enabled is .None && entries[0].priorities is .None
+    assert entries[1].object == object_of(3, 2) && entries[1].unacknowledged().is_empty()
+}
+
+test "an alarm summary of no alarms is empty, and one that is cut is not read" {
+    assert summary_of(to_client(.None, b"\x30\x03\x03"))?.is_empty()
+    let whole = summary_frame(3)
+    for kept in 9..whole.len() - 1 {
+        if (kept - 9) % 10 != 0 { assert (try summary_of(cut_off(whole, kept))) is .Err(_) }
+    }
+}
+
+test "an alarm summary whose acknowledged transitions are no bit string is not read" {
+    assert (try summary_of(to_client(.None, b"\x30\x03\x03\xc4\x00\x00\x00\x05\x91\x03\x91\x01"))) is .Err(_)
+}

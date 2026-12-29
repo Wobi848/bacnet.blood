@@ -18,6 +18,13 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `range_request.blood` | ReadRange: the request, its answer, `RangeBy`, `DateTime` |
 | | `log_record.blood` | the records of a Trend Log and of a Trend Log Multiple |
 | | `cov_request.blood` | SubscribeCOV, the COV notifications and their SimpleACK, `CovNotification` |
+| | `time_stamp.blood` | `TimeStamp` (BACnetTimeStamp) |
+| | `event_types.blood` | `EventState`, `NotifyType`, `Transition`, `EventSummary` and what it is made of |
+| | `event_information.blood` | GetEventInformation: the request, its answer (`EventPage`) |
+| | `alarm_summary.blood` | GetAlarmSummary: its answer |
+| | `acknowledge_request.blood` | AcknowledgeAlarm: its parameters |
+| | `event_notification.blood` | the confirmed and unconfirmed event notifications, `EventNotification` |
+| | `event_values.blood` | `EventValues`, the typed event values of a notification |
 | | `query.blood` | `Query`, `InstanceRange`, `RemoteNetwork`: what a search asks |
 | | `bvlc.blood` | the BACnet/IP functions of a BBMD and a foreign device, as bytes |
 | | `segment.blood` | putting the segments of an answer together |
@@ -25,7 +32,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | network | `wire.blood` | the `Wire` service and its UDP layer `Wire.Udp`; the receive loop |
 | client | `client.blood` | `Client`, `Options`, `Client.new`, `identify`, `read`, `read_name` |
 | | `request.blood` | one open request: sent again, answers matched, segments put together |
-| | `cov_inbox.blood` | the client's subscriptions and the notifications that wait; which one counts |
+| | `cov_inbox.blood` | the client's subscriptions, the devices events are taken from, and the notifications that wait; which one counts |
 | services | `search.blood` | `search`, `search_for` |
 | | `read_many.blood` | `Client.read_many` with its fallbacks |
 | | `names.blood` | `Client.name_devices` |
@@ -38,10 +45,13 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `read_range.blood` | `Client.read_range` |
 | | `trend_log.blood` | `read_log`, `read_log_records`, `LogCursor` |
 | | `cov.blood` | `Client.subscribe_cov`, `cancel_cov`, `next_cov` |
+| | `alarms.blood` | `Client.read_alarms` (GetEventInformation with its paging, GetAlarmSummary) |
+| | `acknowledge.blood` | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` |
+| | `events.blood` | `Client.accept_events`, `ignore_events`, `next_event` |
 
 `examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/`, the tests of the client's faults in `client/`.
-`readme_tests.blood` holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood` and `cov_mutation_tests.blood` the changed frames,
+`readme_tests.blood` holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood` and `alarm_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.

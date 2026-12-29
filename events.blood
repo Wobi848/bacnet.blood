@@ -1,0 +1,32 @@
+/// Receiving event notifications: `Client.accept_events`, `Client.ignore_events` and `Client.next_event`. The library does
+/// not enter itself into a device's list of recipients, which would be a write to its configuration (see docs/alarms.md).
+namespace bacnet
+
+/// Takes the event notifications that `device` sends to this client's address with the process identifier `process`
+/// (the one of the recipient entry in the device's notification class), from now on. Nothing is sent: a device sends
+/// notifications only to the recipients in its configuration, and this does not change it. Anything else that
+/// arrives, from another sender or for another process, is neither kept nor answered; with `ANY_DEVICE` the device
+/// names itself in the notification.
+pub fn Client.accept_events(mut client: Client, device: Device, process: u32) {
+    let _ = accept_events_from(mut client.cov, device.clone(), process)
+}
+
+/// Takes no more event notifications of `device` and `process`, and drops those that wait.
+pub fn Client.ignore_events(mut client: Client, device: Device, process: u32) {
+    ignore_events_from(mut client.cov, device, process)
+}
+
+/// The next event notification of a device and process that `Client.accept_events` named, or `.None` when `timeout_ns` pass
+/// first. A confirmed notification is answered with a SimpleACK when it is taken, only then. Notifications that arrive
+/// while the client waits for the answer to a request are kept for this call (at most `MAX_WAITING_NOTIFICATIONS`);
+/// during a search they are not taken. A device sends a confirmed notification again when the SimpleACK is lost, so
+/// it may be given twice.
+pub fn Client.next_event(mut client: Client, timeout_ns: u64) -> Option<EventNotification> needs { Wire } fails { std.sys.IoError } {
+    let end = Wire.now().saturating_add(timeout_ns)
+    loop {
+        if take_waiting_event(mut client.cov) is .Some(notification) { return .Some(notification) }
+        let .Some(heard) = next_heard(end)? else { return .None }
+        let station = heard.incoming.station.clone()
+        let _ = take_notification(mut client, heard.address, station, move heard.incoming.answer)?
+    }
+}

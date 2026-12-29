@@ -1,0 +1,134 @@
+namespace bacnet
+
+priv const EVENT_WAIT_NS: u64 = 1_000_000_000
+priv const EVENT_PROCESS: u32 = 7
+
+/// What the next event is as text ("analog-input 5 high-limit Zone too warm"), or "none".
+fn next_event_word(mut client: Client) -> str needs { Wire } {
+    try {
+        match client.next_event(EVENT_WAIT_NS)? {
+            .Some(event) => "${event.object.show()} ${event.to_state.show()} ${event.message ?? ""}"
+            .None => "none"
+        }
+    } catch {
+        std.sys.IoError { .. } => "network"
+    }
+}
+
+/// The events taken after reading the alarms of the device, the process accepted, and the frames sent.
+fn events_during_read(behaviour: SimAlarms, accept: bool) -> (Vec<str>, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let words: Vec<str> = []
+    provide { Wire.Alarming(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        if accept { client.accept_events(alarm_device(), EVENT_PROCESS) }
+        let _: Option<AlarmList> = try client.read_alarms(alarm_device())
+        for _ in 0..MAX_WAITING_NOTIFICATIONS + 2 {
+            let word = next_event_word(mut client)
+            if word == "none" { break }
+            words.push(word)
+        }
+    }
+    (words, frames_sent(move log))
+}
+
+test "a confirmed event notification that arrives while something is read is kept, answered and given" {
+    let (words, frames) = events_during_read(.NotifiesFirst, true)
+    assert words == ["analog-input 5 high-limit Zone too warm"]
+    assert acknowledgements(frames) == [b"\x81\x0a\x00\x09\x01\x00\x20\x09\x02".to_vec()]
+}
+
+test "an unconfirmed event notification is given and not answered" {
+    let (words, frames) = events_during_read(.NotifiesUnconfirmed, true)
+    assert words.len() == 1
+    assert acknowledgements(frames).len() == 0
+}
+
+test "events of a device or process that was not accepted are neither kept nor answered" {
+    let (words, frames) = events_during_read(.NotifiesFirst, false)
+    assert words.is_empty() && acknowledgements(frames).len() == 0
+}
+
+test "notifications of another address, another station or another process are neither taken nor answered" {
+    let (words, frames) = events_during_read(.NotifiesStrays, true)
+    assert words.len() == 1
+    assert acknowledgements(frames).len() == 1
+}
+
+test "no more events wait than MAX_WAITING_NOTIFICATIONS, and the others are not answered" {
+    let (words, frames) = events_during_read(.NotifiesFlood, true)
+    assert words.len() == MAX_WAITING_NOTIFICATIONS
+    assert acknowledgements(frames).len() == MAX_WAITING_NOTIFICATIONS
+}
+
+test "events of a device that is no longer accepted are dropped, also those that wait" {
+    let word = ""
+    provide { Wire.Alarming(.NotifiesFirst) } {
+        let client = Client.new()
+        client.accept_events(alarm_device(), EVENT_PROCESS)
+        let _: Option<AlarmList> = try client.read_alarms(alarm_device())
+        client.ignore_events(alarm_device(), EVENT_PROCESS)
+        word = next_event_word(mut client)
+    }
+    assert word == "none"
+}
+
+/// The device at the address `number` (not the plant's), taken with any instance.
+priv fn any_device_at(number: u8) -> Device {
+    Device { id: ANY_DEVICE, address: address(number), station: .None, max_apdu: .None }
+}
+
+test "dropping one of two devices accepted as any device keeps the waiting events of the other" {
+    let word = ""
+    provide { Wire.Alarming(.NotifiesTwoSenders) } {
+        let client = Client.new()
+        client.accept_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
+        client.accept_events(any_device_at(66), EVENT_PROCESS)
+        let _: Option<AlarmList> = try client.read_alarms(alarm_device())
+        client.ignore_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
+        word = next_event_word(mut client)
+        assert next_event_word(mut client) == "none"
+    }
+    assert word == "analog-input 5 high-limit Zone too warm"
+}
+
+test "dropping a device keeps the waiting events that another entry still accepts" {
+    let word = ""
+    provide { Wire.Alarming(.NotifiesFirst) } {
+        let client = Client.new()
+        client.accept_events(alarm_device(), EVENT_PROCESS)
+        client.accept_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
+        let _: Option<AlarmList> = try client.read_alarms(alarm_device())
+        client.ignore_events(alarm_device(), EVENT_PROCESS)
+        word = next_event_word(mut client)
+    }
+    assert word == "analog-input 5 high-limit Zone too warm"
+}
+
+test "a notification that names another device instance than the accepted one is neither taken nor answered" {
+    let (words, frames) = events_during_read(.NotifiesOtherDevice, true)
+    assert words.is_empty() && acknowledgements(frames).len() == 0
+}
+
+test "a device accepted as any device is taken with the instance it names" {
+    let word = ""
+    provide { Wire.Alarming(.NotifiesFirst) } {
+        let client = Client.new()
+        client.accept_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
+        let _: Option<AlarmList> = try client.read_alarms(alarm_device())
+        word = next_event_word(mut client)
+    }
+    assert word == "analog-input 5 high-limit Zone too warm"
+}
+
+test "accepting events sends nothing, and waiting without any gives none after the time" {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Alarming(.Silent), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.accept_events(alarm_device(), EVENT_PROCESS)
+        word = next_event_word(mut client)
+    }
+    let frames = frames_sent(move log)
+    assert word == "none" && frames.len() == 0
+}

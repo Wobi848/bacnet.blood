@@ -1,5 +1,7 @@
-/// The subscriptions of a `Client` and the COV notifications that wait to be taken. A notification is taken only from
-/// the address (and the station) of a device that was subscribed to, with the process identifier of that subscription.
+/// The notifications a `Client` takes and keeps until the caller asks for them: COV notifications of the subscriptions it
+/// made, and event notifications of the devices it was told to accept them from. A notification is taken only from the
+/// address (and the station) of such a device, with the process identifier of the subscription or of the acceptance;
+/// a confirmed one is answered only then.
 namespace bacnet
 
 /// The most notifications that wait; a further one is not taken (a confirmed one is then sent again by its device).
@@ -12,15 +14,32 @@ priv struct CovSubscription {
     priv process: u32
 }
 
+/// A device whose event notifications are taken, and the process identifier they have to name.
+priv struct EventSource {
+    priv device: Device
+    priv process: u32
+}
+
+/// An event notification that waits, with the sender it was taken from.
+priv struct WaitingEvent {
+    priv address: std.sys.SocketAddr
+    priv station: Option<Station>
+    priv notification: EventNotification
+}
+
 priv struct CovInbox {
     priv subscriptions: Vec<CovSubscription>
     priv waiting: Vec<CovNotification>
+    priv event_sources: Vec<EventSource>
+    priv waiting_events: Vec<WaitingEvent>
 }
 
 priv fn empty_cov_inbox() -> CovInbox {
     let subscriptions: Vec<CovSubscription> = []
     let waiting: Vec<CovNotification> = []
-    CovInbox { subscriptions, waiting }
+    let event_sources: Vec<EventSource> = []
+    let waiting_events: Vec<WaitingEvent> = []
+    CovInbox { subscriptions, waiting, event_sources, waiting_events }
 }
 
 priv fn is_same_subscription(subscription: CovSubscription, device: Device, object: ObjectId, process: u32) -> bool {
@@ -71,17 +90,79 @@ priv fn expects_cov(inbox: CovInbox, address: std.sys.SocketAddr, station: Optio
     false
 }
 
-/// Keeps `answer` if it is a notification of a subscription, and sends the SimpleACK a confirmed one asks for; any
-/// other notification is neither kept nor answered. An answer that is no notification is given back.
+/// Takes event notifications of this device and process from now on; true when they were not taken before.
+priv fn accept_events_from(mut inbox: CovInbox, move device: Device, process: u32) -> bool {
+    for i in 0..inbox.event_sources.len() {
+        if is_same_event_source(inbox.event_sources[i], device, process) { return false }
+    }
+    inbox.event_sources.push(EventSource { device, process })
+    true
+}
+
+priv fn is_same_event_source(source: EventSource, device: Device, process: u32) -> bool {
+    source.device.address == device.address && source.device.station == device.station && source.device.id == device.id && source.process == process
+}
+
+/// Takes no more event notifications of this device and process, and drops those that wait.
+priv fn ignore_events_from(mut inbox: CovInbox, device: Device, process: u32) {
+    let sources: Vec<EventSource> = []
+    for source in inbox.event_sources {
+        if !is_same_event_source(source, device, process) { sources.push(EventSource { device: source.device.clone(), process: source.process }) }
+    }
+    inbox.event_sources = sources
+    // a notification stays when another entry still takes it
+    let waiting: Vec<WaitingEvent> = []
+    for entry in inbox.waiting_events {
+        if expects_event(inbox, entry.address, entry.station, entry.notification) { waiting.push(entry.clone()) }
+    }
+    inbox.waiting_events = waiting
+}
+
+/// The oldest event notification that waits.
+priv fn take_waiting_event(mut inbox: CovInbox) -> Option<EventNotification> {
+    let first = inbox.waiting_events.get_cloned(0)?.notification
+    let rest: Vec<WaitingEvent> = []
+    for i in 1..inbox.waiting_events.len() { rest.push(inbox.waiting_events[i].clone()) }
+    inbox.waiting_events = rest
+    .Some(first)
+}
+
+/// Whether the sender and the process are those of a device that events are taken from. A device accepted as
+/// `ANY_DEVICE` names itself in the notification.
+priv fn expects_event(inbox: CovInbox, address: std.sys.SocketAddr, station: Option<Station>, notification: EventNotification) -> bool {
+    for i in 0..inbox.event_sources.len() {
+        let device = inbox.event_sources[i].device.clone()
+        if device.address != address || device.station != station { continue }
+        if device.id != ANY_DEVICE && device.id != notification.device { continue }
+        if inbox.event_sources[i].process == notification.process { return true }
+    }
+    false
+}
+
+/// Keeps `answer` if it is a notification of a subscription or of a device that events are taken from, and sends the
+/// SimpleACK a confirmed one asks for; any other notification is neither kept nor answered. An answer that is no
+/// notification is given back.
 priv fn take_notification(mut client: Client, address: std.sys.SocketAddr, station: Option<Station>, move answer: Answer) -> Option<Answer> needs { Wire } fails { std.sys.IoError } {
     match move answer {
         .CovNotification { invoke, notification } => {
             if client.cov.waiting.len() < MAX_WAITING_NOTIFICATIONS && expects_cov(client.cov, address, station, notification) {
-                if invoke is .Some(id) { Wire.send(address, cov_acknowledgement(station, id).view_of())? }
+                acknowledge_notification(address, station, invoke, CONFIRMED_COV_NOTIFICATION)?
                 client.cov.waiting.push(notification.clone())
+            }
+            .None
+        }
+        .EventNotification { invoke, notification } => {
+            if client.cov.waiting_events.len() < MAX_WAITING_NOTIFICATIONS && expects_event(client.cov, address, station, notification) {
+                acknowledge_notification(address, station, invoke, CONFIRMED_EVENT_NOTIFICATION)?
+                client.cov.waiting_events.push(WaitingEvent { address, station: station.clone(), notification: notification.clone() })
             }
             .None
         }
         other => .Some(other)
     }
+}
+
+/// The SimpleACK a confirmed notification (one with an invoke ID) asks for.
+priv fn acknowledge_notification(address: std.sys.SocketAddr, station: Option<Station>, invoke: Option<u8>, service: u8) needs { Wire } fails { std.sys.IoError } {
+    if invoke is .Some(id) { Wire.send(address, notification_acknowledgement(station, id, service).view_of())? }
 }

@@ -43,7 +43,7 @@ priv fn Client.read_group(mut client: Client, device: Device, specs: Vec<ReadSpe
             note_answered_multiple(mut client, device)
             pieces.append_cloned(results)
         }
-        .Values(_) | .Done | .Page(_) => client.read_each(device, specs, unasked_answer(), mut pieces)?
+        .Values(_) | .Done | .Page(_) | .Events(_) => client.read_each(device, specs, unasked_answer(), mut pieces)?
         .Failed(error) => {
             if error is .NoAnswer {
                 if !client.drops_multiple(device, specs.view_of())? { fail Error.NoAnswer }

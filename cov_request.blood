@@ -55,13 +55,17 @@ priv fn subscribe_cov_parameters(object: ObjectId, process: u32, terms: Option<C
     std.bytes.Bytes.into_vec(move parameters)
 }
 
-/// What an APDU that is a confirmed request says, after its first two octets: a COV notification that came in one
-/// piece, else nothing this library asked for.
+/// What an APDU that is a confirmed request says, after its first two octets: a COV or event notification that came in
+/// one piece, else nothing this library asked for.
 priv fn take_confirmed_request(data: [u8], mut at: u64, first: u64) -> Answer fails { BadMessage } {
     let invoke = take_number(data, mut at, 1)?.to_u8()
     let service = take_number(data, mut at, 1)?.to_u8()
-    if first & SEGMENTED_REQUEST != 0 || service != CONFIRMED_COV_NOTIFICATION { return .Other }
-    .CovNotification { invoke: .Some(invoke), notification: take_cov_notification(data, mut at, true)? }
+    if first & SEGMENTED_REQUEST != 0 { return .Other }
+    match service {
+        CONFIRMED_COV_NOTIFICATION => .CovNotification { invoke: .Some(invoke), notification: take_cov_notification(data, mut at, true)? }
+        CONFIRMED_EVENT_NOTIFICATION => .EventNotification { invoke: .Some(invoke), notification: take_event_notification(data, mut at, true)? }
+        _ => .Other
+    }
 }
 
 /// The parameters of a COV notification: the process (context tag 0), the device (1), the object (2), the time that
@@ -122,11 +126,11 @@ priv fn next_is_context(data: [u8], at: u64, number: u8) -> bool fails { BadMess
     tag.context && tag.number == number && tag.body is .Content(_)
 }
 
-/// The SimpleACK that answers the confirmed notification `invoke`.
-priv fn cov_acknowledgement(station: Option<Station>, invoke: u8) -> std.bytes.Bytes {
+/// The SimpleACK that answers the confirmed notification `invoke` of `service` (the COV or the event notification).
+priv fn notification_acknowledgement(station: Option<Station>, invoke: u8, service: u8) -> std.bytes.Bytes {
     let body = network_header(station, false)
     body.push_byte(SIMPLE_ACK)
     body.push_byte(invoke)
-    body.push_byte(CONFIRMED_COV_NOTIFICATION)
+    body.push_byte(service)
     framed(UNICAST, body.view_of())
 }

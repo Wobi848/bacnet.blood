@@ -1,0 +1,70 @@
+/// The `alarms` command: one line for each object of a device that is in an alarm or has an alarm that was not acknowledged.
+namespace bacnet_reader
+
+/// When the object came into its state, as its time stamp says; empty when the device does not say (GetAlarmSummary
+/// gives no time stamps) or the state is not one of the standard's.
+priv fn since_of(alarm: bacnet.EventSummary) -> str {
+    let .Some(times) = alarm.time_stamps else { return "" }
+    match alarm.state {
+        .Normal => times.to_normal.show()
+        .Fault => times.to_fault.show()
+        .Other { .. } => ""
+        _ => times.to_off_normal.show()
+    }
+}
+
+/// "acknowledged", or "unacknowledged: to-off-normal, to-fault" with the transitions that were not.
+priv fn acknowledgement_of(alarm: bacnet.EventSummary) -> str {
+    let open = alarm.unacknowledged()
+    if open.is_empty() { return "acknowledged" }
+    "unacknowledged: ${std.text.join([transition.show() for transition in open], ", ")}"
+}
+
+/// The object, its state, since when, whether it was acknowledged, and its name.
+priv fn alarm_row(alarm: bacnet.EventSummary, name: str) -> Vec<str> {
+    [alarm.object.show(), alarm.state.show(), since_of(alarm), acknowledgement_of(alarm), name.clone()]
+}
+
+/// The name of an object, or empty and a remark on stderr when the device does not give it: a line of the list is
+/// worth more than its name.
+priv fn name_or_empty(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> str needs { std.sys.Stdio, bacnet.Wire } {
+    try {
+        client.read_name(device, object)?
+    } catch {
+        std.sys.IoError { path, kind } => no_name(object, network_problem(kind, path))
+        error => no_name(object, error.show())
+    }
+}
+
+priv fn no_name(object: bacnet.ObjectId, problem: str) -> str needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bacnet_reader: the name of ${object.show()} cannot be read: $problem")
+    ""
+}
+
+/// What the reader says besides the list: where it came from when that is GetAlarmSummary, and that it is cut short.
+priv fn list_remarks(list: bacnet.AlarmList) -> Vec<str> {
+    let remarks: Vec<str> = []
+    if list.source is .AlarmSummary {
+        remarks.push("the device does not give its alarms with GetEventInformation; this list is from GetAlarmSummary, which gives no time stamps, and may lack objects in a fault or with a transition to normal that was not acknowledged")
+    }
+    if !list.complete { remarks.push("the list is not complete: the device has more than were read (${list.entries.len()})") }
+    remarks
+}
+
+/// Reads the alarms of the device at `address` and writes a line for each.
+priv fn show_alarms(address: str, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let list = client.read_alarms(device)?
+        for alarm in list.entries {
+            let name = name_or_empty(mut client, device, alarm.object)
+            write_row(alarm_row(alarm, name))?
+        }
+        for remark in list_remarks(list) { std.sys.Stdio.eprintln("bacnet_reader: $remark") }
+        std.sys.Stdio.eprintln("${list.entries.len()} object(s) in an alarm or with an alarm to acknowledge")
+        0
+    }
+}

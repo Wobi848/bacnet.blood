@@ -1,0 +1,52 @@
+namespace bacnet
+
+fn stamp_of(octets: [u8]) -> Option<TimeStamp> {
+    let at: u64 = 0
+    match try take_time_stamp(octets, mut at) {
+        .Ok(stamp) => .Some(stamp)
+        .Err(_) => .None
+    }
+}
+
+test "the three choices of a time stamp are read" {
+    assert stamp_of(b"\x0c\x0e\x03\x14\x00") == .Some(TimeStamp.Time { hour: 14, minute: 3, second: 20, hundredth: 0 })
+    assert stamp_of(b"\x19\x11") == .Some(TimeStamp.Sequence(17))
+    assert stamp_of(b"\x1a\x01\x00") == .Some(TimeStamp.Sequence(256))
+    assert stamp_of(sim_alarm_time().view_of()) == .Some(TimeStamp.DateTime(DateTime { year: 126, month: 11, day: 1, weekday: 7, hour: 14, minute: 3, second: 20, hundredth: 0 }))
+}
+
+test "a time stamp keeps the fields a device does not know as unspecified" {
+    assert stamp_of(b"\x0c\xff\xff\xff\xff") == .Some(TimeStamp.Time { hour: UNSPECIFIED, minute: UNSPECIFIED, second: UNSPECIFIED, hundredth: UNSPECIFIED })
+}
+
+test "a broken time stamp is refused, never guessed" {
+    // no choice tag, an unknown choice, a time of three octets, a sequence number without octets or of five, a date
+    // without its time, a date that is not closed
+    assert stamp_of(b"\x91\x01") == .None
+    assert stamp_of(b"\x3c\x01\x02\x03\x04") == .None
+    assert stamp_of(b"\x0b\x0e\x03\x14") == .None
+    assert stamp_of(b"\x18") == .None
+    assert stamp_of(b"\x1d\x05\x01\x02\x03\x04\x05") == .None
+    assert stamp_of(b"\x2e\xa4\x7e\x0b\x01\x07\x2f") == .None
+    assert stamp_of(b"\x2e\xa4\x7e\x0b\x01\x07\xb4\x0e\x03\x14\x00") == .None
+    assert stamp_of(b"") == .None
+}
+
+test "a time stamp is shown, and written as it is read" {
+    assert TimeStamp.Sequence(17).show() == "#17"
+    assert TimeStamp.Time { hour: 14, minute: 3, second: 20, hundredth: 0 }.show() == "14:03:20.00"
+    for octets in [sim_alarm_time(), b"\x0c\x0e\x03\x14\x00".to_vec(), b"\x19\x11".to_vec()] {
+        let at: u64 = 0
+        let stamp = take_time_stamp(octets.view_of(), mut at)?
+        let out = std.bytes.Bytes.new()
+        push_time_stamp(mut out, stamp)?
+        assert std.bytes.Bytes.into_vec(move out) == octets
+    }
+    let at: u64 = 0
+    assert take_time_stamp(sim_alarm_time().view_of(), mut at)?.show() == "2026-11-01 (Sun) 14:03:20.00"
+}
+
+test "a time stamp that does not exist is not written" {
+    let out = std.bytes.Bytes.new()
+    assert (try push_time_stamp(mut out, TimeStamp.Time { hour: 25, minute: 0, second: 0, hundredth: 0 })) is .Err(_)
+}

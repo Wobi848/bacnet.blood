@@ -1,0 +1,74 @@
+/// ConfirmedEventNotification and UnconfirmedEventNotification (ASHRAE 135, clauses 13.8 and 13.9) as bytes: what a
+/// device sends to the recipients of its alarms and events, and the SimpleACK of a confirmed one. It knows no network;
+/// `Client.next_event` receives what it reads.
+namespace bacnet
+
+priv const CONFIRMED_EVENT_NOTIFICATION: u8 = 2
+priv const UNCONFIRMED_EVENT_NOTIFICATION: u8 = 3
+
+/// What a device says about an event of one of its objects.
+pub struct EventNotification {
+    /// The process identifier of the recipient the device has in its list.
+    pub process: u32
+    /// The device that sends it.
+    pub device: ObjectId
+    /// The object that has the event.
+    pub object: ObjectId
+    pub time_stamp: TimeStamp
+    pub notification_class: u32
+    /// The priority of the notification, 0 (most urgent) to 255.
+    pub priority: u8
+    /// The number of the event type; `event_type_name` gives its name.
+    pub event_type: u64
+    /// The message text, which a device may leave out. A character set that is not read shows as `Value.Unsupported` does.
+    pub message: Option<str>
+    pub notify_type: NotifyType
+    /// Whether the transition needs an acknowledgement; `.None` when the device does not say (an event has none).
+    pub ack_required: Option<bool>
+    /// The state the object was in; `.None` when the device does not say.
+    pub from_state: Option<EventState>
+    pub to_state: EventState
+    pub values: EventValues
+    /// The device wants a SimpleACK for it (`Client` sends it).
+    pub confirmed: bool
+}
+
+/// The parameters of an event notification: the process (context tag 0), the device (1), the object (2), the time stamp
+/// between the tags 3, the class (4), the priority (5), the event type (6), perhaps a message (7), the notify type (8),
+/// perhaps whether it needs an acknowledgement (9) and the state before (10), the state after (11) and perhaps the
+/// event values between the tags 12.
+priv fn take_event_notification(data: [u8], mut at: u64, confirmed: bool) -> EventNotification fails { BadMessage } {
+    let process = take_context_u32(data, mut at, 0)?
+    let device = take_object_context(data, mut at, 1)?
+    let object = take_object_context(data, mut at, 2)?
+    let time_stamp = take_wrapped_time_stamp(data, mut at, 3)?
+    let notification_class = take_context_u32(data, mut at, 4)?
+    let priority = take_context_u32(data, mut at, 5)?
+    if priority > 255 { fail BadMessage { why: "a priority above 255" } }
+    let event_type = take_context_number(data, mut at, 6)?
+    let message: Option<str> = .None
+    if next_is_context(data, at, 7)? {
+        let length = take_context(data, mut at, 7)?
+        message = .Some(take_text(data, mut at, length)?.show())
+    }
+    let notify_type = NotifyType.from_number(take_context_number(data, mut at, 8)?)
+    let ack_required: Option<bool> = .None
+    if next_is_context(data, at, 9)? {
+        if take_context(data, mut at, 9)? != 1 { fail BadMessage { why: "a flag that is not one octet" } }
+        ack_required = .Some(take_number(data, mut at, 1)? != 0)
+    }
+    let from_state: Option<EventState> = .None
+    if next_is_context(data, at, 10)? { from_state = .Some(EventState.from_number(take_context_number(data, mut at, 10)?)) }
+    let to_state = EventState.from_number(take_context_number(data, mut at, 11)?)
+    let values = take_event_values(data, mut at, event_type)?
+    if at != data.len() { fail BadMessage { why: "octets after the notification" } }
+    EventNotification { process, device, object, time_stamp, notification_class, priority: priority.to_u8(), event_type, message, notify_type, ack_required, from_state, to_state, values, confirmed }
+}
+
+/// The values between the tags 12, which may be missing.
+priv fn take_event_values(data: [u8], mut at: u64, event_type: u64) -> EventValues fails { BadMessage } {
+    if at >= data.len() { return EventValues.Absent }
+    let .Constructed { number, values } = take_value(data, mut at)? else { fail BadMessage { why: "event values that are not between the tags 12" } }
+    if number != 12 { fail BadMessage { why: "octets after the notification that are no event values" } }
+    event_values_of(event_type, move values)
+}

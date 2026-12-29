@@ -19,6 +19,17 @@ pub struct StatusFlags {
     pub out_of_service: bool
 }
 
+/// The flags that are set as words ("in-alarm fault"), or "normal" when none is.
+pub fn StatusFlags.show(flags: StatusFlags) -> str {
+    let words: Vec<str> = []
+    if flags.in_alarm { words.push("in-alarm") }
+    if flags.fault { words.push("fault") }
+    if flags.overridden { words.push("overridden") }
+    if flags.out_of_service { words.push("out-of-service") }
+    if words.is_empty() { return "normal" }
+    std.text.join(words, " ")
+}
+
 /// One logged value of one property.
 pub enum LogValue {
     /// The value as it was read: a real, a boolean, an enumeration and so on; `Value.Null` for a property that had

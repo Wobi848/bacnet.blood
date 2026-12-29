@@ -1,0 +1,104 @@
+/// The `acknowledge` command: acknowledges one transition of one alarm, only with `--yes`. Without it the command reads
+/// the alarm, says what it would send and sends nothing.
+namespace bacnet_reader
+
+/// The transition named by `--transition`.
+priv fn transition_of(text: str) -> Option<bacnet.Transition> {
+    if text == "to-off-normal" { return .Some(bacnet.Transition.ToOffNormal) }
+    if text == "to-fault" { return .Some(bacnet.Transition.ToFault) }
+    if text == "to-normal" { return .Some(bacnet.Transition.ToNormal) }
+    .None
+}
+
+/// The state named by `--state`, as `EventState.show` writes it: one of the states a transition to off-normal leads to.
+priv fn state_of(text: str) -> Option<bacnet.EventState> {
+    for number in 2..6 {
+        let state = bacnet.EventState.from_number(number)
+        if state.show() == text { return .Some(state) }
+    }
+    .None
+}
+
+/// The state and the time stamp that will be sent for the `transition`, from what the library takes them to be; or why
+/// it cannot be sent, in words that say what to give.
+priv fn what_to_send(alarm: bacnet.EventSummary, transition: bacnet.Transition, state: Option<bacnet.EventState>) -> (bacnet.EventState, bacnet.TimeStamp) fails { Refusal } {
+    if (try alarm.event_to_acknowledge(transition, state)) is .Ok(found) { return found }
+    if alarm.time_stamps is .None { fail Refusal { reason: "the device gave no time stamps (it answers GetAlarmSummary only), so the event to acknowledge cannot be named" } }
+    if state is .Some(named) { fail Refusal { reason: "--state ${named.show()} is not a state the ${transition.show()} transition leads to" } }
+    fail Refusal { reason: "the object is in the state ${alarm.state.show()} now, so the state it went to is not known; name it with --state (off-normal, high-limit, low-limit or life-safety-alarm)" }
+}
+
+/// The alarm of `object` among those the device listed.
+priv fn alarm_of(alarms: Vec<bacnet.EventSummary>, object: bacnet.ObjectId) -> Option<bacnet.EventSummary> {
+    for alarm in alarms {
+        if alarm.object == object { return .Some(alarm.clone()) }
+    }
+    .None
+}
+
+/// The transition to acknowledge: the one named, or the only one that is not acknowledged. Never a guess between several.
+priv fn transition_to_acknowledge(alarm: bacnet.EventSummary, named: Option<str>) -> bacnet.Transition fails { Refusal } {
+    if named is .Some(text) {
+        let .Some(transition) = transition_of(text) else { fail Refusal { reason: "--transition is to-off-normal, to-fault or to-normal" } }
+        return transition
+    }
+    let open = alarm.unacknowledged()
+    if open.len() == 1 { return open[0] }
+    if open.is_empty() { fail Refusal { reason: "the object has no transition that is not acknowledged" } }
+    fail Refusal { reason: "the object has several transitions that are not acknowledged (${acknowledgement_of(alarm)}); name one with --transition" }
+}
+
+/// The `acknowledge` command; returns the exit code: 1 when the device did not answer and the acknowledgement is not known to have failed.
+priv fn acknowledge_alarm(address: str, object: str, name: Option<str>, transition: Option<str>, state: Option<str>, yes: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let .Some(source) = name else { return complain("--name is the name of the person or the program that acknowledges, which the device keeps; it is never guessed") }
+    let .Some(id) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example analog-input,1 or 0,1") }
+    try {
+        carry_out_acknowledgement(address, id, source, transition, named_state(state)?, yes, bind, port)?
+    } catch {
+        Refusal { reason } => complain(reason)
+        _ => ?
+    }
+}
+
+/// The state of `--state`, if there is one.
+priv fn named_state(text: Option<str>) -> Option<bacnet.EventState> fails { Refusal } {
+    let .Some(name) = text else { return .None }
+    let .Some(state) = state_of(name) else { fail Refusal { reason: "--state is off-normal, high-limit, low-limit or life-safety-alarm" } }
+    .Some(state)
+}
+
+priv fn carry_out_acknowledgement(address: str, object: bacnet.ObjectId, source: str, named: Option<str>, state: Option<bacnet.EventState>, yes: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let .Some(alarm) = alarm_of(client.read_alarms(device)?.entries, object) else { fail Refusal { reason: "the device lists no alarm for ${object.show()}" } }
+        let transition = transition_to_acknowledge(alarm, named)?
+        let (sent_state, sent_time) = what_to_send(alarm, transition, state)?
+        write_row(["will acknowledge", object.show(), transition.show(), sent_state.show(), sent_time.show(), "as $source"])?
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to acknowledge")
+            return 0
+        }
+        let outcome = if state is .Some(named_as) { client.acknowledge_alarm_in_state(device, alarm, transition, named_as, source, .None)? } else { client.acknowledge_alarm(device, alarm, transition, source, .None)? }
+        if outcome is .Accepted { write_row(["accepted"])? }
+        if outcome is .Unconfirmed { std.sys.Stdio.eprintln("bacnet_reader: the device did not answer: the acknowledgement may or may not have been done; the alarms read again below say which") }
+        write_row(["after", read_back_alarm(mut client, device, object)])?
+        if outcome is .Unconfirmed { 1 } else { 0 }
+    }
+}
+
+/// What the device lists for the object now, as "state, acknowledgement", or why that could not be read.
+priv fn read_back_alarm(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> str needs { bacnet.Wire } {
+    try {
+        match alarm_of(client.read_alarms(device)?.entries, object) {
+            .Some(alarm) => "${alarm.state.show()}, ${acknowledgement_of(alarm)}"
+            .None => "no longer listed"
+        }
+    } catch {
+        bacnet.Error.NoAnswer => "(no answer)"
+        std.sys.IoError { .. } => "(network error)"
+        error => "(cannot be read: ${error.show()})"
+    }
+}

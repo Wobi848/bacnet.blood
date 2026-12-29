@@ -1,0 +1,118 @@
+namespace bacnet
+
+fn alarm_device() -> Device {
+    Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .None }
+}
+
+/// What `Client.read_alarms` comes to as words, and the frames the client sent.
+fn read_alarms_of(behaviour: SimAlarms) -> (str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Alarming(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        word = try {
+            let list = client.read_alarms(alarm_device())?
+            let note = if list.source is .AlarmSummary { " (summary)" } else { "" }
+            let rest = if list.complete { "" } else { " (incomplete)" }
+            "${std.text.join([alarm_line(alarm) for alarm in list.entries], "; ")}$note$rest"
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    (word, frames_sent(move log))
+}
+
+fn alarm_line(alarm: EventSummary) -> str {
+    "${alarm.object.show()} ${alarm.state.show()} ${alarm.unacknowledged().len()} open"
+}
+
+/// The service of each frame sent.
+fn services_of(frames: Vec<Vec<u8>>) -> Vec<u8> {
+    [frame[apdu_start(frame.view_of()) + 3] for frame in frames]
+}
+
+test "the alarms of a device come in one request that names no object" {
+    let (word, frames) = read_alarms_of(.Lists)
+    assert word == "analog-input 5 high-limit 1 open; binary-input 2 off-normal 0 open"
+    assert frames.len() == 1
+    let expected = b"\x81\x0a\x00\x0a\x01\x04\x02\x65\x00\x1d".to_vec()
+    expected.items.set(8, frames[0][8])
+    assert frames[0] == expected
+}
+
+test "a device that has no alarms gives an empty list" {
+    let (word, frames) = read_alarms_of(.Nothing)
+    assert word == "" && frames.len() == 1
+}
+
+test "a device that says more events is asked again after its last object, until it has no more" {
+    let (word, frames) = read_alarms_of(.Paged)
+    assert word == "analog-input 1 high-limit 1 open; analog-input 2 high-limit 1 open; analog-input 3 high-limit 1 open; analog-input 4 high-limit 1 open; analog-input 5 high-limit 1 open"
+    assert frames.len() == 3
+    assert frames[1].len() == 15 && frames[1][10..15].to_vec() == b"\x0c\x00\x00\x00\x02".to_vec()
+    assert frames[2][10..15].to_vec() == b"\x0c\x00\x00\x00\x04".to_vec()
+}
+
+test "a device that sends the same object again ends the list, which is not complete" {
+    let (word, frames) = read_alarms_of(.Repeats)
+    assert word == "analog-input 5 high-limit 1 open (incomplete)"
+    assert frames.len() == 2
+}
+
+test "a device that never stops gives MAX_LISTED_ALARMS objects and a list that is not complete" {
+    let (word, frames) = read_alarms_of(.Endless)
+    assert word.ends_with(" (incomplete)") && std.text.split(word, "; ").len() == MAX_LISTED_ALARMS
+    assert frames.len() == MAX_LISTED_ALARMS
+}
+
+test "a device with more pages than a small page limit has is read to the end" {
+    let (word, frames) = read_alarms_of(.Crowded)
+    assert std.text.split(word, "; ").len() == CROWDED_ALARMS.to_u64() && !word.ends_with(")")
+    assert frames.len() == CROWDED_ALARMS.to_u64()
+}
+
+test "a device that says more events and gives none ends the list, which is not complete" {
+    let (word, frames) = read_alarms_of(.EmptyMore)
+    assert word == " (incomplete)" && frames.len() == 1
+}
+
+test "a device that refuses GetEventInformation for another reason than the service is not asked again" {
+    let (word, frames) = read_alarms_of(.Refuses)
+    assert word == Error.Device { class: 5, code: 0 }.show()
+    assert services_of(frames) == [29]
+}
+
+test "a device that refuses GetEventInformation is asked with GetAlarmSummary, which says less" {
+    for behaviour in [SimAlarms.OldDevice, SimAlarms.DeniesInformation, SimAlarms.Troubled] {
+        let (word, frames) = read_alarms_of(behaviour)
+        assert word == "analog-input 5 high-limit 1 open; binary-input 2 off-normal 0 open (summary)"
+        assert services_of(frames) == [29, 3]
+    }
+}
+
+test "a device that knows neither service says so" {
+    let (word, frames) = read_alarms_of(.KnowsNeither)
+    assert word == Error.Rejected { reason: 9 }.show()
+    assert services_of(frames) == [29, 3]
+}
+
+test "a silent device is asked as often as for a read, and a lost first request is made up" {
+    let (word, frames) = read_alarms_of(.Silent)
+    assert word == "no answer" && frames.len() == 3
+    let (late, retried) = read_alarms_of(.LateStart)
+    assert late == "analog-input 5 high-limit 1 open; binary-input 2 off-normal 0 open" && retried.len() == 2
+}
+
+test "answers of another invoke ID or another address are not taken" {
+    let (word, _) = read_alarms_of(.Strays)
+    assert word == "analog-input 5 high-limit 1 open; binary-input 2 off-normal 0 open"
+}
+
+test "an answer that is cut off or has a broken time stamp fails as unreadable, and is not repeated" {
+    for behaviour in [SimAlarms.Cut, SimAlarms.BrokenStamp] {
+        let (word, frames) = read_alarms_of(behaviour)
+        assert word.starts_with("the answer cannot be read")
+        assert frames.len() == 1
+    }
+}

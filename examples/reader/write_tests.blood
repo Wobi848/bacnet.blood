@@ -57,3 +57,12 @@ test "a plan names an object, never the wildcard device, and a priority of 1 to 
     assert plan_refusal("analog-value,5", .Some(0)) == "--priority is 1 to 16"
     assert plan_refusal("analog-value,5", .Some(17)) == "--priority is 1 to 16"
 }
+
+test "a bit string is typed as the 0 and 1 of as many bits as are there" {
+    let two = bacnet.Value.BitString { unused: 6, octets: [0] }
+    assert shown_like(two, "01") == "bits 01"
+    assert shown_like(two, "11") == "bits 11"
+    assert shown_like(bacnet.Value.BitString { unused: 0, octets: [0, 0] }, "1000000000000001") == "bits 1000000000000001"
+    assert shown_like(two, "1") == "no" && shown_like(two, "011") == "no" && shown_like(two, "0a") == "no" && shown_like(two, "") == "no"
+    assert shown_like(bacnet.Value.BitString { unused: 0, octets: [] }, "") == "no"
+}

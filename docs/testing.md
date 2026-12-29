@@ -35,8 +35,8 @@ frames (ReadPropertyMultiple, the BBMD functions, the network layer) is private 
 tests/simulators.sh
 ```
 
-builds the example `bacnet_reader`, then runs five parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh` and `tests/cov.sh`. It takes
+builds the example `bacnet_reader`, then runs six parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh` and `tests/alarms.sh`. It takes
 about a minute and a half. It first lists everything this machine lacks, then stops.
 
 What it needs:
@@ -62,7 +62,7 @@ no other machine:
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`).
 
 ## What the parts check
 
@@ -93,6 +93,24 @@ unconfirmed, and writes from a second address of its side. Changes must be liste
 seconds has passed (the renewal); a first notification must come once (bacnet-stack sends an unacknowledged one again);
 after `--seconds` or SIGTERM nothing may arrive at the watcher's address for a change, while after a killed watch something
 does. Notifications from strangers, routers and the other faults are covered by the unit tests (`cov_tests.blood`).
+
+`tests/alarms.sh` lists alarms with `bacnet_reader alarms` and compares them with what bacnetio's web server lists for the
+same device (its alarm list, object by object with state and acknowledgement). Bacnetio's plant refuses GetEventInformation
+(error class device, code operational-problem) and answers GetAlarmSummary with an empty list, so the reader falls back and
+lists nothing, as bacnetio does; the plant has no alarm. The server of bacnet-stack gets an alarm made by writing to
+analog input 1 (a high limit, the notification class, the enabled transitions, out of service, a present value above
+the limit; `bacnet_reader write` writes a bit string typed as 0 and 1): the reader and bacnetio must list it the same,
+a dry `acknowledge` must send nothing, `acknowledge --yes` must be accepted (the device checks the state and the time stamp
+against its own) and be seen as acknowledged by both, and the return to normal must be listed as a transition of its own and be
+acknowledged. An alarm that came and went (normal again, to-off-normal still open) is not acknowledged without `--state`, the
+dry run says why, and is accepted with `--state high-limit`. The plant's list is said to come from GetAlarmSummary. The comparison is shown to notice a changed state, a changed acknowledgement and a missing alarm.
+**Not checked against any reference device: the receiving of event notifications.** bacnet-stack sends them only to the
+recipients of a notification class, a list of structures that the library does not write, and bacnetio's plant sends none.
+`bacnet_reader events` is run against frames that `socat` sends from a made-up address over a real socket (built by hand from the
+standard): the confirmed one is answered with a SimpleACK, the unconfirmed one is not, and those from another port or for
+another process are neither shown nor answered. Event types other than out of range, stranger frames, routers and paging that
+never ends are covered by the unit tests (`event_notification_tests.blood`, `alarms_tests.blood`, `events_tests.blood`,
+`alarm_mutation_tests.blood`).
 
 `tests/subnets.sh` builds three subnets joined by a router (`ip_forward`, which does not forward broadcasts) and runs
 two servers of bacnet-stack 1.8.0, the first of which is a BBMD as well (it was built with BBMD support; no

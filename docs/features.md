@@ -24,6 +24,9 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   range by position, sequence number or time ([trend logs](trend-logs.md)); read a range of any list property.
 - Follow the changes of an object (SubscribeCOV: subscribe, renew, cancel; confirmed and unconfirmed notifications),
   always for a limited time: [change of value](cov.md).
+- Read which alarms a device has (GetEventInformation, paged and bounded, the list saying whether it is complete; GetAlarmSummary for a device that says it does not have it, the list saying so),
+  receive event notifications (confirmed and unconfirmed; typed for the common event types, raw otherwise) and
+  acknowledge an alarm, only when you call it: [alarms and events](alarms.md).
 - Write one property of one object (WriteProperty, with a priority of 1 to 16 if you want one) and release a priority
   (a write of Null), to one device only: [writing](writing.md). Null, boolean, unsigned, signed, real, double, octet
   and bit strings, UTF-8 text, enumerated, date, time and object identifiers are written; what cannot be written as it
@@ -38,14 +41,14 @@ Part of the [README](../README.md); the short list of limits is there, the full 
 
 Shown as such (never guessed), or ignored:
 
-- **Any change but one property of one device.** `Client.write` (WriteProperty) and `Client.release` are the only messages that
-  change a device; no WritePropertyMultiple, no write of a structure with context tags, nothing to a broadcast.
+- **Any change but one property of one device, and an acknowledgement.** `Client.write` (WriteProperty), `Client.release` and
+  `Client.acknowledge_alarm` are the only messages that change a device; no WritePropertyMultiple, no write of a structure with context tags, nothing to a broadcast.
 - **Sending segments.** Requests are never segmented; an answer in segments is put together.
 - **Character sets** other than UTF-8, ISO 8859-1, UCS-2 and UCS-4 (IBM/Microsoft DBCS, JIS X 0208)
   are `Value.Unsupported`, and so is an application tag number this library does not know.
 - **Naming the properties of a structure**: a value with context tags is a `Tagged` or `Constructed`
   value that says its tag number, not what the standard calls the field.
-- **SubscribeCOVProperty, alarms, event logs, schedules**, and setting up a trend log.
+- **SubscribeCOVProperty, event logs, schedules**, and setting up a trend log. Alarms are read, received and acknowledged; **never configured** (no recipient list, no limits, no Event Enrollment).
 - **Being a BBMD, and writing a BBMD's tables.** A BBMD's Broadcast Distribution Table is only read, never
   written; there is no Write-Broadcast-Distribution-Table. Distribute-Broadcast-To-Network is sent for a search
   only. A Forwarded-NPDU is understood (the device's address is the original source, not the BBMD), from any

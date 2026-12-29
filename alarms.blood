@@ -1,0 +1,94 @@
+/// Which alarms a device has: `Client.read_alarms`. Only reads; nothing is acknowledged or changed.
+namespace bacnet
+
+/// The most objects `Client.read_alarms` collects; a device that lists more gives an `AlarmList` that is not `complete`.
+pub const MAX_LISTED_ALARMS: u64 = 1024
+priv const ERROR_CLASS_DEVICE: u64 = 0
+priv const ERROR_CODE_OPERATIONAL_PROBLEM: u64 = 25
+
+/// Where the entries of an `AlarmList` came from.
+@derive(Copy, Eq)
+pub enum AlarmListSource {
+    /// GetEventInformation: all the fields of `EventSummary`.
+    EventInformation
+    /// GetAlarmSummary, which a device was asked only because it could not give the first: only the state and the
+    /// acknowledged transitions are known, and objects that are in a fault or have a transition to normal that was
+    /// not acknowledged may be missing.
+    AlarmSummary
+}
+
+/// What a device said of its alarms.
+pub struct AlarmList {
+    pub entries: Vec<EventSummary>
+    pub source: AlarmListSource
+    /// False when the list ends before the device's: it has `MAX_LISTED_ALARMS` objects, or the device said it had more
+    /// events and gave none that were new. Then `entries` is what was read, and the others are not known.
+    pub complete: bool
+}
+
+/// The objects of `device` that are in an alarm or have an alarm that was not acknowledged, with what the device says of
+/// each. It asks with GetEventInformation, page by page as the device says that it has more events, until the device
+/// has no more, the list has `MAX_LISTED_ALARMS` objects, or a page has no object that was not listed already; the
+/// list is then not `complete`, and what was read is given. A device that names an object more than once has it listed
+/// once. A device that refuses the first request as it would a service that it does not have (an Error PDU "service
+/// request denied" or "operational problem", or a Reject PDU "unrecognized service") is asked with GetAlarmSummary instead,
+/// and the list says so in its `source`; that gives only the state and the acknowledged transitions, so the other
+/// fields of `EventSummary` are `.None`. When that is refused or not answered too, the first refusal is the failure; any
+/// other failure of the first request is the failure at once. Silence and the other failures are as for `Client.read`.
+pub fn Client.read_alarms(mut client: Client, device: Device) -> AlarmList needs { Wire } fails { std.sys.IoError, Error } {
+    let entries: Vec<EventSummary> = []
+    let after: Option<ObjectId> = .None
+    for _ in 0..MAX_LISTED_ALARMS + 1 {
+        match move exchange(mut client, device, Request.EventInformation(event_information_parameters(after)))? {
+            .Events(page) => {
+                let more = page.more_events
+                let last = page.entries.get_cloned(page.entries.len().saturating_sub(1))
+                let (added, fitted) = add_alarms(mut entries, move page.entries)
+                if !more && fitted { return AlarmList { entries, source: .EventInformation, complete: true } }
+                let .Some(final) = last else { break }
+                if added == 0 || !fitted || entries.len() >= MAX_LISTED_ALARMS { break }
+                after = .Some(final.object)
+            }
+            .Failed(error) => {
+                if after is .None && is_unavailable_service(error) && client.read_alarm_summary(device)? is .Some(summary) { return summary }
+                fail error
+            }
+            _ => fail unasked_answer()
+        }
+    }
+    AlarmList { entries, source: .EventInformation, complete: false }
+}
+
+/// What a device that does not have a service says to it: the refusals of `is_unsupported_service`, and "device,
+/// operational problem", which some devices give for a service that they do not carry out.
+priv fn is_unavailable_service(error: Error) -> bool {
+    is_unsupported_service(error) || error is .Device { class, code } && class == ERROR_CLASS_DEVICE && code == ERROR_CODE_OPERATIONAL_PROBLEM
+}
+
+/// What the device says to a GetAlarmSummary, or `.None` when it does not give a list either.
+priv fn Client.read_alarm_summary(mut client: Client, device: Device) -> Option<AlarmList> needs { Wire } fails { std.sys.IoError } {
+    let .Events(page) = exchange(mut client, device, Request.AlarmSummary)? else { return .None }
+    let entries: Vec<EventSummary> = []
+    let (_, fitted) = add_alarms(mut entries, move page.entries)
+    .Some(AlarmList { entries, source: .AlarmSummary, complete: fitted })
+}
+
+/// Adds the objects of a page that are not listed yet, up to `MAX_LISTED_ALARMS`. Gives how many it added, and whether
+/// all that were new fitted.
+priv fn add_alarms(mut entries: Vec<EventSummary>, move page: Vec<EventSummary>) -> (u64, bool) {
+    let added: u64 = 0
+    for entry in page {
+        if is_listed(entries, entry.object) { continue }
+        if entries.len() >= MAX_LISTED_ALARMS { return (added, false) }
+        entries.push(entry.clone())
+        added += 1
+    }
+    (added, true)
+}
+
+priv fn is_listed(entries: Vec<EventSummary>, object: ObjectId) -> bool {
+    for known in entries {
+        if known.object == object { return true }
+    }
+    false
+}

@@ -26,6 +26,8 @@ priv enum Reply {
     Done
     /// The part of a list that a ReadRange asked for.
     Page(RangePage)
+    /// The objects with an alarm that a GetEventInformation or a GetAlarmSummary gave.
+    Events(EventPage)
     Failed(Error)
 }
 
@@ -39,6 +41,12 @@ priv enum Request {
     Range { question: Question, parameters: Vec<u8> }
     /// A SubscribeCOV, with the parameters that `subscribe_cov_parameters` made of it.
     Subscribe(Vec<u8>)
+    /// A GetEventInformation, with the parameters that `event_information_parameters` made of it.
+    EventInformation(Vec<u8>)
+    /// A GetAlarmSummary, which has no parameters.
+    AlarmSummary
+    /// An AcknowledgeAlarm, with the parameters that `acknowledge_parameters` made of it.
+    Acknowledge(Vec<u8>)
 }
 
 /// What `reply` says about one property: its values, or why there are none.
@@ -47,7 +55,7 @@ priv fn outcome_of(move reply: Reply) -> Outcome {
         .Values(values) => .Values(values)
         .Failed(error) => .Failed(error)
         .Many(_) => .Failed(unasked_answer())
-        .Done | .Page(_) => .Failed(unasked_answer())
+        .Done | .Page(_) | .Events(_) => .Failed(unasked_answer())
     }
 }
 
@@ -126,9 +134,9 @@ priv fn attempts_of(client: Client) -> u64 {
     at_least_one(client.options.attempts)
 }
 
-/// `attempts_of`, except that a write has a number of its own (`Options.write_attempts`).
+/// `attempts_of`, except that a write and an acknowledgement have a number of their own (`Options.write_attempts`).
 priv fn attempts_for(client: Client, request: Request) -> u64 {
-    if request is .Write(_) { at_least_one(client.options.write_attempts) } else { attempts_of(client) }
+    if request is .Write(_) || request is .Acknowledge(_) { at_least_one(client.options.write_attempts) } else { attempts_of(client) }
 }
 
 priv fn take_invoke(mut client: Client) -> u8 {
@@ -144,6 +152,9 @@ priv fn request_frame_of(client: Client, pending: Pending) -> std.bytes.Bytes {
         .Write(parameters) => confirmed_request(pending.device.station, pending.invoke, WRITE_PROPERTY, parameters.view_of(), client.options.max_apdu)
         .Range { parameters, .. } => confirmed_request(pending.device.station, pending.invoke, READ_RANGE, parameters.view_of(), client.options.max_apdu)
         .Subscribe(parameters) => confirmed_request(pending.device.station, pending.invoke, SUBSCRIBE_COV, parameters.view_of(), client.options.max_apdu)
+        .EventInformation(parameters) => confirmed_request(pending.device.station, pending.invoke, GET_EVENT_INFORMATION, parameters.view_of(), client.options.max_apdu)
+        .AlarmSummary => confirmed_request(pending.device.station, pending.invoke, GET_ALARM_SUMMARY, [], client.options.max_apdu)
+        .Acknowledge(parameters) => confirmed_request(pending.device.station, pending.invoke, ACKNOWLEDGE_ALARM, parameters.view_of(), client.options.max_apdu)
     }
 }
 
@@ -245,6 +256,9 @@ priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> O
         }
         .SimpleAck { invoke: answered, service } if answered == invoke && service == WRITE_PROPERTY && request is .Write(_) => .Some(Reply.Done)
         .SimpleAck { invoke: answered, service } if answered == invoke && service == SUBSCRIBE_COV && request is .Subscribe(_) => .Some(Reply.Done)
+        .SimpleAck { invoke: answered, service } if answered == invoke && service == ACKNOWLEDGE_ALARM && request is .Acknowledge(_) => .Some(Reply.Done)
+        .EventInformation { invoke: answered, page } if answered == invoke && request is .EventInformation(_) => .Some(Reply.Events(page))
+        .AlarmSummary { invoke: answered, entries } if answered == invoke && request is .AlarmSummary => .Some(Reply.Events(EventPage { entries, more_events: false }))
         .Range { invoke: answered, object, property, index, page } if answered == invoke && request.asks_range(object, property, index) => .Some(Reply.Page(page))
         .Garbled { invoke: answered, why } if answered == invoke => .Some(Reply.Failed(Error.BadMessage { why }))
         .Error { invoke: answered, class, code } if answered == invoke => .Some(Reply.Failed(Error.Device { class, code }))

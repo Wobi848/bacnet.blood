@@ -1,0 +1,22 @@
+/// GetAlarmSummary (ASHRAE 135, clause 13.7) as bytes: the objects of a device that are in an alarm. Deprecated by the
+/// standard in favour of GetEventInformation, and the only one of the two that some old devices know. It knows no
+/// network; `Client.read_alarms` sends what it asks for.
+namespace bacnet
+
+priv const GET_ALARM_SUMMARY: u8 = 3
+
+/// The answer of a GetAlarmSummary: for each object the object identifier, the alarm state and the acknowledged
+/// transitions, all application-tagged. What GetEventInformation also says stays `.None`.
+priv fn take_alarm_summary_answer(data: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    let entries: Vec<EventSummary> = []
+    while at < data.len() {
+        let .Object(object) = take_value(data, mut at)? else { fail BadMessage { why: "an alarm summary without its object" } }
+        let state = EventState.from_number(take_enumerated(data, mut at)?)
+        let .BitString { unused, octets } = take_value(data, mut at)? else { fail BadMessage { why: "an alarm summary without its acknowledged transitions" } }
+        let content: Vec<u8> = [unused]
+        for octet in octets { content.push(octet) }
+        let acknowledged = transition_flags_of(content.view_of())?
+        entries.push(EventSummary { object, state, acknowledged, time_stamps: .None, notify_type: .None, enabled: .None, priorities: .None })
+    }
+    .AlarmSummary { invoke, entries }
+}

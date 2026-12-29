@@ -1,0 +1,87 @@
+/// BACnetTimeStamp (ASHRAE 135, clause 21): when an alarm or an event happened, as the device says it. It knows no
+/// network; the alarm services read and write it.
+namespace bacnet
+
+/// When something happened, as a device gives it: a time of day, a sequence number or a date with a time. A device
+/// that does not know a field says `UNSPECIFIED` in it; nothing is filled in.
+@derive(Copy, Eq)
+pub enum TimeStamp {
+    /// A time of day (context tag 0).
+    Time { hour: u8, minute: u8, second: u8, hundredth: u8 }
+    /// A sequence number (context tag 1).
+    Sequence(u64)
+    /// A date and a time (context tag 2).
+    DateTime(DateTime)
+}
+
+/// The largest sequence number a time stamp says: Unsigned16 in the standard, and four octets are read.
+priv const MAX_SEQUENCE_OCTETS: u64 = 4
+
+/// The time stamp as text, "14:03:20.00", "#17" for a sequence number, or the date and the time.
+pub fn TimeStamp.show(stamp: TimeStamp) -> str {
+    match stamp {
+        .Time { hour, minute, second, hundredth } => Value.Time { hour, minute, second, hundredth }.show()
+        .Sequence(number) => "#$number"
+        .DateTime(moment) => moment.show()
+    }
+}
+
+/// The time stamp, which must come next: one of the three choices.
+priv fn take_time_stamp(data: [u8], mut at: u64) -> TimeStamp fails { BadMessage } {
+    let tag = take_tag(data, mut at)?
+    if !tag.context { fail BadMessage { why: "a time stamp that has no choice tag" } }
+    match tag.number {
+        0 => {
+            let .Content(length) = tag.body else { fail BadMessage { why: "a time stamp that is not a time" } }
+            let four = take_fixed(data, mut at, length, 4)?
+            TimeStamp.Time { hour: octet_of(four, 0), minute: octet_of(four, 1), second: octet_of(four, 2), hundredth: octet_of(four, 3) }
+        }
+        1 => {
+            let .Content(length) = tag.body else { fail BadMessage { why: "a time stamp that is not a sequence number" } }
+            if length == 0 || length > MAX_SEQUENCE_OCTETS { fail BadMessage { why: "a sequence number of an impossible length" } }
+            TimeStamp.Sequence(take_number(data, mut at, length)?)
+        }
+        2 => {
+            if tag.body != TagBody.Opening { fail BadMessage { why: "a time stamp with a date that is not constructed" } }
+            let .Date { year, month, day, weekday } = take_value(data, mut at)? else { fail BadMessage { why: "a time stamp without its date" } }
+            let .Time { hour, minute, second, hundredth } = take_value(data, mut at)? else { fail BadMessage { why: "a time stamp without its time" } }
+            if take_tag(data, mut at)? != (Tag { number: 2, context: true, body: .Closing }) { fail BadMessage { why: "a time stamp that is not closed" } }
+            TimeStamp.DateTime(DateTime { year, month, day, weekday, hour, minute, second, hundredth })
+        }
+        _ => fail BadMessage { why: "a time stamp of an unknown choice" }
+    }
+}
+
+/// The time stamp between the opening and the closing tag `number`.
+priv fn take_wrapped_time_stamp(data: [u8], mut at: u64, number: u8) -> TimeStamp fails { BadMessage } {
+    take_opening(data, mut at, number)?
+    let stamp = take_time_stamp(data, mut at)?
+    if take_tag(data, mut at)? != (Tag { number, context: true, body: .Closing }) { fail BadMessage { why: "a time stamp that is not closed" } }
+    stamp
+}
+
+/// The time stamp as the standard writes it, a time of day, a sequence number or a date and a time. A date or time
+/// that does not exist fails as `Error.Unwritable`.
+priv fn push_time_stamp(mut out: std.bytes.Bytes, stamp: TimeStamp) fails { Error } {
+    match stamp {
+        .Time { hour, minute, second, hundredth } => {
+            if !is_valid_time(hour, minute, second, hundredth) { fail Error.Unwritable { what: Unwritable.Time } }
+            out.push_byte(0x0c)
+            out.push_bytes([hour, minute, second, hundredth])
+        }
+        .Sequence(number) => push_context_number(mut out, 1, number.to_u32())
+        .DateTime(moment) => {
+            out.push_byte(0x2e)
+            push_value(mut out, Value.Date { year: moment.year, month: moment.month, day: moment.day, weekday: moment.weekday })?
+            push_value(mut out, Value.Time { hour: moment.hour, minute: moment.minute, second: moment.second, hundredth: moment.hundredth })?
+            out.push_byte(0x2f)
+        }
+    }
+}
+
+/// `push_time_stamp` between the opening and the closing tag `number` (below 15).
+priv fn push_wrapped_time_stamp(mut out: std.bytes.Bytes, number: u8, stamp: TimeStamp) fails { Error } {
+    out.push_byte(number << 4 | 0x0e)
+    push_time_stamp(mut out, stamp)?
+    out.push_byte(number << 4 | 0x0f)
+}

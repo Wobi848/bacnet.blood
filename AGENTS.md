@@ -10,12 +10,12 @@ which stays as it is and is the reference for correct answers. The concept and r
 One line each; the flat layout is deliberate (as Blood's own `redis` and `pg`), `docs/layout.md` has the table.
 - `package.blood`, `workspace.blood`: the root is the library package `bacnet` (no `main`, `caps: [.Net, .Clock]`, no `ffi`) and a workspace member next to `examples/reader`
 - values: `tag.blood` (tagged encoding, private), `object_id.blood`, `value.blood`, `error.blood`, `encode.blood`
-- messages: `message.blood` (frames, answers, `parse`), `network_message.blood`, `multiple.blood`, `query.blood`, `bvlc.blood`, `segment.blood`, `device.blood`, `write_request.blood`, `range_request.blood`, `log_record.blood`, `cov_request.blood`
+- messages: `message.blood` (frames, answers, `parse`), `network_message.blood`, `multiple.blood`, `query.blood`, `bvlc.blood`, `segment.blood`, `device.blood`, `write_request.blood`, `range_request.blood`, `log_record.blood`, `cov_request.blood`, `time_stamp.blood`, `event_types.blood`, `event_information.blood`, `alarm_summary.blood`, `acknowledge_request.blood`, `event_notification.blood`, `event_values.blood`
 - network: `wire.blood` (the `Wire` service, `Wire.Udp`, the receive loop)
 - client: `client.blood` (`Client`, `Options`, identify, read), `request.blood` (one open request), `cov_inbox.blood` (notifications kept for `next_cov`)
-- services: `search.blood`, `read_many.blood`, `names.blood`, `several.blood`, `entries.blood`, `foreign.blood`, `router.blood`, `who_has.blood`, `write_property.blood`, `read_range.blood`, `trend_log.blood`, `cov.blood`
-- tests: `*_tests.blood` beside each file; `memory/` the in-memory networks, `simulated/` the devices on them, `client/` the client's faults and multiple reads, `long_device_tests.blood` the long list, `mutation_tests.blood` changed valid frames, `readme_tests.blood` the code of README and docs (every ```` ```rust ```` block, word for word)
-- `tests/`: `structure.sh` (the rules below), `simulators.sh` (builds the example, runs `devices.sh`, `subnets.sh`, `writes.sh`, `logs.sh` and `cov.sh` against bacnetio's simulators and bacnet-stack, each in a network namespace; `docs/testing.md`)
+- services: `search.blood`, `read_many.blood`, `names.blood`, `several.blood`, `entries.blood`, `foreign.blood`, `router.blood`, `who_has.blood`, `write_property.blood`, `read_range.blood`, `trend_log.blood`, `cov.blood`, `alarms.blood`, `acknowledge.blood`, `events.blood`
+- tests: `*_tests.blood` beside each file; `memory/` the in-memory networks, `simulated/` the devices on them, `client/` the client's faults and multiple reads, `long_device_tests.blood` the long list, `mutation_tests.blood` (with `log_`, `cov_` and `alarm_mutation_tests.blood`) changed valid frames, `readme_tests.blood` the code of README and docs (every ```` ```rust ```` block, word for word)
+- `tests/`: `structure.sh` (the rules below), `simulators.sh` (builds the example, runs `devices.sh`, `subnets.sh`, `writes.sh`, `logs.sh`, `cov.sh` and `alarms.sh` against bacnetio's simulators and bacnet-stack, each in a network namespace; `docs/testing.md`)
 - `README.md` for users, short; details in `docs/`; `CHANGELOG.md` has *Unreleased* on top
 
 ## Rules
@@ -23,7 +23,7 @@ One line each; the flat layout is deliberate (as Blood's own `redis` and `pg`), 
 - A new test has been seen failing before it passes (break the code, or write it first).
 - Docs short: README at most about 250 lines, details in `docs/`; every statement true of the code; every Blood block (marked `rust`) of a page is in `readme_tests.blood`.
 - Errors are values (`bacnet.Error`), never ready-made texts. Do not rename or remove public names without a deprecation; add the new name and mark the old one deprecated.
-- The library writes (`Client.write`, `Client.release`) and leaves a subscription in a device (`Client.subscribe_cov`). Nothing is ever written or subscribed that the caller did not ask for; tests do both only against simulators, never a real device.
+- The library writes (`Client.write`, `Client.release`), acknowledges an alarm (`Client.acknowledge_alarm`) and leaves a subscription in a device (`Client.subscribe_cov`); it never enters itself into a recipient list. Nothing is ever written or subscribed that the caller did not ask for; tests do both only against simulators, never a real device.
 - Never send to a real network, not even a search. Try things only against the simulators, on
   loopback or in a network namespace (`unshare -Urn`).
 - No `ffi` and no `SO_REUSEADDR`: the broadcast listener is bound to broadcast addresses, named by the caller, never guessed from an address.
