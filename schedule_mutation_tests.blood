@@ -88,3 +88,36 @@ test "a client that reads a schedule and a calendar over changed frames does not
         assert operations > 0 && operations <= OPERATION_BUDGET
     }
 }
+
+/// What a write came to when the answers of the device are changed: the pieces of the report, and the requests that were sent.
+priv fn writes_over_changed_answers(seed: u64) -> (WriteReport, u64, u64) {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    let log = sent_nothing()
+    let report = WriteReport { property: 0, pieces: [] }
+    provide { Wire.ScheduleWriter(.Accepts), Wire.Mutated(state, counter), Wire.Recorded(log) } {
+        let client = Client.new()
+        let written: Option<WriteReport> = try client.write_schedule(narrow_device(), working_schedule(), .Week)
+        if written is .Some(found) { report = found }
+        let outcome: Option<WriteOutcome> = try client.write_calendar(schedule_device(), holidays(2))
+        let _ = outcome
+    }
+    let _ = final_count(move state)
+    (report, frames_sent(move log).len(), final_count(move counter))
+}
+
+test "a write over changed answers never crashes, never repeats a request, and never says accepted after a piece that was not" {
+    for seed in 0..SEEDS / 10 {
+        let (report, sent, operations) = writes_over_changed_answers(seed)
+        assert operations > 0 && operations <= OPERATION_BUDGET
+        assert report.pieces.len() == 7
+        // every piece is sent once (by default) and the calendar once more: a request that was not answered is not sent again
+        assert sent <= 8
+        let stopped = false
+        for piece in report.pieces {
+            if stopped { assert piece.state == PieceState.NotSent }
+            if piece.state != PieceState.Accepted { stopped = true }
+        }
+        assert report.is_done() == !stopped
+    }
+}
