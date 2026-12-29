@@ -48,7 +48,7 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | 0.1.0 | Reading: search, all value types, many properties at once, segments, BBMD, routers, Who-Has, several devices at once | done |
 | 0.2.0 | Writing, COV, alarms, logs, schedules, setting the time, names, `bacnet.Fake` | done |
 | **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done |
-| **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | **next**; the [trial](mstp.md) says it can be done |
+| **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | **in work**; runs against [simulators](mstp.md) |
 | 0.5.0 Files | reading files, then writing them | planned |
 | 0.6.0 Managing a device | restart, silencing, backup and restore, creating and deleting objects, single list elements | planned |
 | 0.7.0 Being a device | offering values of one's own to the network | planned |
@@ -76,17 +76,21 @@ Many controllers are only on an RS-485 trunk, so this is needed. Everything is w
 outside program such as `stty`. The standard library of Blood 0.0.26 has no call for the speed of a serial port, so a small
 package of its own makes it. The library `bacnet` stays without `ffi`.
 
-1. **The trial** is done ([MS/TP](mstp.md)): over pseudo-terminals plain Blood answers a poll well within the 15 ms that a
-   master has (T_usage_delay, clause 9.5.6). So does a station in a thread of its own. A real trunk is still to be tried.
-2. **The frames** (clause 9.3) with both checksums, as bytes, without a port: done, in the package `bacnet_mstp`.
-3. **The package `serial`**: opens a port and sets its speed and raw mode, also 76800 baud, with the system call `ioctl`
-   (`ffi` with that one symbol). It knows nothing of BACnet, so that other libraries can use it.
-4. **The master node** (clause 9.5): token, poll for master, lost token, a second station with the same address. A mistake here
-   disturbs the whole trunk, so the program listens first and joins only when the caller asks.
-5. **`Wire` over MS/TP**, so that search, read and write work as they do over IP, and the reader has an option for it.
+Done, in the package `bacnet_mstp` ([MS/TP](mstp.md)):
 
-Checked over a pseudo-terminal against `simulated_mstp` of bacnetio and an MS/TP program of bacnet-stack, then on a test bench
-with a USB RS-485 adapter: only that shows the timing of a real trunk.
+1. **The frames** (clause 9.3) with both checksums.
+2. **The master node** (clause 9.5): token, poll for master, lost token, a second station with the same address. It listens
+   first and joins only when the caller asks.
+3. **`Wire` over MS/TP**, with the station in a thread of its own: search, read and write work as over IP. Checked over
+   pseudo-terminals against `simulated_mstp` of bacnetio and the MS/TP programs of bacnet-stack.
+
+Open:
+
+4. **The port.** `serial.blood`, a library of its own, opens a port and sets its speed, also 76800 baud. It knows nothing of BACnet.
+   It goes in when it is published.
+5. **An option of the reader** for MS/TP.
+6. **How users add `bacnet_mstp`**: Blood 0.0.26 cannot fetch it from the folder of this repository, so it may need one of its own.
+7. **A test bench** with a USB RS-485 adapter: only that shows the timing of a real trunk.
 
 ### 0.5.0 Files
 
