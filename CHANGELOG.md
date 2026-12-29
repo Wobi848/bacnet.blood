@@ -4,6 +4,31 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Alarms and events, only reading, receiving and acknowledging:
+
+- `Client.read_alarms` lists the objects of a device that are in an alarm or have one to acknowledge (`EventSummary`,
+  `EventState`, `NotifyType`, `Transition`, `TransitionFlags`, `TransitionTimes`, `TransitionPriorities`, `TimeStamp`):
+  GetEventInformation page by page as the device says that it has more events (`MAX_ALARM_PAGES`, `MAX_LISTED_ALARMS`; a device
+  that repeats an object, or says more and gives none, fails as `Error.BadMessage`, one that never ends as `Error.TooLarge`),
+  and GetAlarmSummary for a device that refuses the first request, which leaves the fields it does not give `.None`.
+- `Client.accept_events`, `Client.ignore_events` and `Client.next_event` receive confirmed and unconfirmed event
+  notifications (`EventNotification`, `EventValues`, `event_type_name`) from the devices you name, with the process
+  identifier you name, through the inbox of COV; a confirmed one is answered only then. Typed: change of bitstring, change of
+  state, change of value, command failure, floating limit, out of range, change of life safety and change of reliability;
+  every other event type is `EventValues.Other` with the values as they came. The library does not enter itself into a
+  device's recipient list (a write to configuration, which `Client.write` cannot do for a structure): see docs/alarms.md.
+- `Client.acknowledge_alarm` (AcknowledgeAlarm) acknowledges one `Transition` of an alarm that was read, in the name of the
+  caller, with the state and time stamp taken from what was read; the result is a `WriteOutcome` (`Unconfirmed` for a silent
+  device), sent once unless `Options.write_attempts` says more. Nothing else in the library acknowledges.
+- `StatusFlags.show` shows the flags that are set.
+- `bacnet_reader alarms`, `events` and `acknowledge` (which needs `--name` and sends only with `--yes`); `bacnet_reader write`
+  also writes a bit string, typed as 0 and 1, to what holds one.
+- `tests/alarms.sh`: alarms of both reference devices compared with bacnetio's list, an alarm acknowledged at the server
+  of bacnet-stack, event notifications from a made-up address. Receiving notifications has no reference device.
+- For users of the library: `Answer` has three new variants, `EventNotification`, `EventInformation` and `AlarmSummary`, so a
+  `match` that names every variant needs three more arms. Whoever matched on `Answer.Other` for these services now gets them.
+  `Client.accept_events` and the COV subscriptions share the inbox that `MAX_WAITING_NOTIFICATIONS` bounds for each kind.
+
 Change of value, with SubscribeCOV:
 
 - `Client.subscribe_cov` (also to renew), `Client.cancel_cov` and `Client.next_cov` follow the changes of an object

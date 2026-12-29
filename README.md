@@ -44,6 +44,7 @@ programming language that asks them: it searches for devices, reads from them an
 
 - **Reads trend logs** (ReadRange): the whole log, the newest records, or a range: [trend logs](docs/trend-logs.md).
 - **Follows changes** (SubscribeCOV): a device reports an object when it changes, for a limited time: [change of value](docs/cov.md).
+- **Reads alarms, receives event notifications, acknowledges** (GetEventInformation, event notifications, AcknowledgeAlarm): [alarms and events](docs/alarms.md).
 - **Writes only when told.** `Client.write` (WriteProperty, with a priority) and `Client.release` change one property of one device, only when you call them; nothing else in the library changes a value in a device.
 - **Finds devices** on this network, behind routers, and through a BBMD from another subnet.
 - **Gentle on weak controllers.** One open request per device, and at most eight devices at once (you can change that).
@@ -156,8 +157,29 @@ fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAdd
 }
 ```
 
-More: [reading](docs/reading.md), [trend logs](docs/trend-logs.md), [change of value](docs/cov.md), [writing](docs/writing.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
+More: [reading](docs/reading.md), [trend logs](docs/trend-logs.md), [change of value](docs/cov.md), [alarms and events](docs/alarms.md), [writing](docs/writing.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
 [all features](docs/features.md).
+
+## Alarms
+
+`read_alarms` lists the objects of a device that are in an alarm or have one to acknowledge, as many pages as the device has
+(bounded), and falls back to GetAlarmSummary for a device that refuses GetEventInformation. `acknowledge_alarm` acknowledges
+only when you call it, in the name you give, with the state and time stamp of what you read.
+
+```rust
+fn acknowledge_the_first(mut client: bacnet.Client, device: bacnet.Device) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    for alarm in client.read_alarms(device)? {
+        let open = alarm.unacknowledged()
+        if open.is_empty() { continue }
+        return client.acknowledge_alarm(device, alarm, open[0], "Operator 1", .None)? is .Accepted
+    }
+    false
+}
+```
+
+Event notifications are received with `accept_events` and `next_event`, typed for the common event types and otherwise kept
+as raw values. The library does **not** put itself into a device's list of recipients (a write to its configuration); see
+[alarms and events](docs/alarms.md) for how, and for what no reference device could check.
 
 ## Reading first, then writing
 
@@ -204,7 +226,7 @@ you can `match` on them; `error.show()` gives a sentence for a person. The list 
 ## Limits
 
 - **Writing is one property of one device at a time**: no WritePropertyMultiple, no other service that changes a device, no
-  write of a structure (a value with context tags). No SubscribeCOVProperty, alarms, event logs or schedules yet.
+  write of a structure (a value with context tags). No SubscribeCOVProperty, event logs or schedules yet; alarms are read, received and acknowledged, never configured.
 - **No BACnet/SC, MS/TP or IPv6.** Only BACnet/IP over IPv4.
 - **No independent router has answered it yet.** Routers were checked as bytes, in memory, and against a router made of `socat`
   and a shell script; the bacnet-stack 1.8.0 that was tried has no router program.

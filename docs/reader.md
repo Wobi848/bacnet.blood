@@ -30,6 +30,19 @@ bacnet_reader trend ADDRESS TYPE,INSTANCE [--last N] [--bind IP] [--port N]
 # and cancels the subscription, which it renews at half of --lifetime (seconds, default 300)
 bacnet_reader watch ADDRESS TYPE,INSTANCE [--seconds N] [--lifetime N] [--unconfirmed] [--bind IP] [--port N]
 
+# list the objects of a device that are in an alarm or have one to acknowledge: object, state, since when,
+# acknowledged or not, name
+bacnet_reader alarms ADDRESS [--bind IP] [--port N]
+
+# listen for the event notifications that the device at ADDRESS sends to this host (--bind), for --seconds (default 60):
+# time stamp, object, event type, states, priority, notify type, acknowledgement, message, values. It sends nothing; the
+# device must have this address and --process in its recipient list (docs/alarms.md)
+bacnet_reader events ADDRESS --process N [--seconds N] [--bind IP] [--port N]
+
+# acknowledge one transition of an alarm in the name of --name: shows what it would send, and sends only with --yes;
+# --transition (to-off-normal, to-fault, to-normal) is needed only when several are not acknowledged
+bacnet_reader acknowledge ADDRESS TYPE,INSTANCE --name WHO [--transition T] [--yes] [--bind IP] [--port N]
+
 # list the objects of one device: type and instance, name, present value
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
 
