@@ -1,0 +1,253 @@
+/// The master node of MS/TP (ASHRAE 135, clause 9.5.6) as a state machine without a port: octets and the time
+/// go in; a frame to send, the data received and the time of the next wake-up come out. This file is what a
+/// caller sees, and the line: silence, T_turnaround and the time a frame takes. The transitions are in
+/// `on_frame.blood`, `on_time.blood`, `with_token.blood` and `token_ring.blood`. Pure.
+///
+/// How it is driven: give what the port delivered to `hear`, call `wake` at `wake_at_ns` of the last `Step`
+/// and after `join`, `send` and `reply`, and write `send` of a step to the port at once. `now_ns` is a time of
+/// a monotonic clock. The octets the station sends itself must not be given back to it.
+namespace bacnet_mstp
+
+/// The states of the master node. `Listening` is the initialize state of the standard, in which this station
+/// also waits to be asked to join.
+@derive(Copy, Eq)
+priv enum MasterState {
+    Listening
+    Idle
+    UseToken
+    WaitForReply
+    DoneWithToken
+    PassToken
+    NoToken
+    PollForMaster
+    AnswerDataRequest
+    AddressInUse
+}
+
+/// What a caller sees of the state.
+@derive(Copy, Eq)
+pub enum Status {
+    /// The station sends nothing.
+    Listening
+    /// The station takes part in the trunk.
+    Joined
+    /// Another station has this address. This one sends nothing any more.
+    AddressInUse
+}
+
+/// What a step brought.
+pub enum Event {
+    /// An NPDU for this station. When it `expects_reply`, `Master.reply` answers it, within T_reply_delay
+    /// (the station sends Reply Postponed after that).
+    Data { source: u8, data: Vec<u8>, broadcast: bool, expects_reply: bool }
+    /// Told once, when a frame of another station with this address was heard.
+    AddressInUse
+}
+
+/// Why a reply was not taken.
+@derive(Copy, Eq)
+pub enum ReplyError {
+    /// No request waits for a reply (any more): send the data with `Master.send`.
+    NotAwaited
+    TooMuchData { length: u64 }
+}
+
+pub struct Step {
+    /// A frame to write to the port now.
+    pub send: Option<Vec<u8>>
+    pub events: Vec<Event>
+    /// When to call `Master.wake`, unless octets arrive before. `.None`: only octets or a call of the caller
+    /// change anything.
+    pub wake_at_ns: Option<u64>
+}
+
+/// A frame that waits to be sent, and the latest moment at which it may still go.
+priv struct Pending {
+    priv octets: Vec<u8>
+    priv expires_ns: u64
+}
+
+pub struct Master {
+    priv settings: Settings
+    priv receiver: Receiver
+    priv state: MasterState
+    priv join_asked: bool
+    /// A frame with a right header was heard, so the speed of the line is right.
+    priv heard_frame: bool
+    priv started_ns: u64
+    /// The end of the last octet heard or sent: SilenceTimer counts from here.
+    priv silence_since_ns: u64
+    priv heard_at_ns: Option<u64>
+    /// When the last frame of this station has left.
+    priv sent_until_ns: u64
+    /// The frame that waits for T_turnaround.
+    priv pending: Option<Pending>
+    priv queue: Vec<Outgoing>
+    priv events: Vec<Event>
+    /// NS; equal to the own address while the next station is not known.
+    priv next_station: u8
+    /// PS: the last address polled.
+    priv poll_station: u8
+    priv token_count: u64
+    priv retry_count: u64
+    priv frame_count: u64
+    /// EventCount: octets heard since the last frame sent.
+    priv event_count: u64
+    priv sole_master: bool
+    /// The station whose request `AnswerDataRequest` answers, and when the request arrived.
+    priv requester: u8
+    priv requested_at_ns: u64
+}
+
+pub fn Master.new(move settings: Settings, now_ns: u64) -> Master fails { BadSettings } {
+    check_settings(settings)?
+    let address = settings.address
+    let queue: Vec<Outgoing> = []
+    let events: Vec<Event> = []
+    Master {
+        settings,
+        receiver: Receiver.new(T_FRAME_ABORT_NS),
+        state: .Listening,
+        join_asked: false,
+        heard_frame: false,
+        started_ns: now_ns,
+        silence_since_ns: now_ns,
+        heard_at_ns: .None,
+        sent_until_ns: now_ns,
+        pending: .None,
+        queue,
+        events,
+        next_station: address,
+        poll_station: address,
+        token_count: N_POLL,
+        retry_count: 0,
+        frame_count: 0,
+        event_count: 0,
+        sole_master: false,
+        requester: address,
+        requested_at_ns: 0,
+    }
+}
+
+/// Lets the station take part in the trunk, once it has listened for T_no_token and has heard a frame or a
+/// silence of that length.
+pub fn Master.join(mut master: Master) {
+    master.join_asked = true
+}
+
+pub fn Master.status(master: Master) -> Status {
+    match master.state {
+        .Listening => .Listening
+        .AddressInUse => .AddressInUse
+        _ => .Joined
+    }
+}
+
+/// Keeps an NPDU for `destination` until the token comes. `expects_reply` sends it as a request and waits for
+/// the reply; a broadcast is never waited for.
+pub fn Master.send(mut master: Master, destination: u8, move data: Vec<u8>, expects_reply: bool) fails { SendError } {
+    if master.state == .AddressInUse { fail .AddressInUse }
+    enqueue(mut master.queue, Outgoing { destination, data, expects_reply })?
+}
+
+/// Answers the request of `requester`, the `source` of the last `Event.Data` that expected a reply, within
+/// 230 ms of it. To be followed by `wake`.
+pub fn Master.reply(mut master: Master, requester: u8, move data: Vec<u8>, now_ns: u64) fails { ReplyError } {
+    if master.state != .AnswerDataRequest || requester != master.requester || now_ns >= master.requested_at_ns + REPLY_POSTPONE_NS { fail .NotAwaited }
+    let length = data.len()
+    if length > MAX_DATA { fail .TooMuchData { length } }
+    put_answer(mut master, .DataNotExpectingReply, master.requester, move data, master.requested_at_ns + T_REPLY_DELAY_NS)
+    master.state = .Idle
+}
+
+/// Takes the octets that arrived at `now_ns`.
+pub fn Master.hear(mut master: Master, octets: [u8], now_ns: u64) -> Step {
+    if octets.len() == 0 || master.state == .AddressInUse { return master.wake(now_ns) }
+    master.heard_at_ns = .Some(now_ns)
+    master.silence_since_ns = std.num.max(master.silence_since_ns, now_ns)
+    master.event_count = master.event_count.saturating_add(octets.len())
+    // someone else is sending: a frame that waits would collide with it
+    master.pending = .None
+    if (master.state == .NoToken || master.state == .PassToken) && master.event_count > N_MIN_OCTETS { master.state = .Idle }
+    for received in master.receiver.push(octets, now_ns) { on_received(mut master, received, now_ns) }
+    if master.receiver.is_within_frame() { master.pending = .None }
+    settle(mut master, now_ns)
+}
+
+/// Does what is due at `now_ns`.
+pub fn Master.wake(mut master: Master, now_ns: u64) -> Step {
+    if master.state != .AddressInUse && master.receiver.check_silence(now_ns) is .Some(received) {
+        on_received(mut master, received, now_ns)
+    }
+    settle(mut master, now_ns)
+}
+
+/// Keeps a frame of the holder of the token to be sent when the line allows it.
+priv fn put_frame(mut master: Master, kind: FrameKind, destination: u8, move data: Vec<u8>) {
+    put_answer(mut master, kind, destination, move data, std.u64.MAX)
+}
+
+/// Keeps a frame that another station waits for, until `expires_ns` at the latest. The data of a frame is at
+/// most `MAX_DATA` octets: the callers checked it, or the receiver.
+priv fn put_answer(mut master: Master, kind: FrameKind, destination: u8, move data: Vec<u8>, expires_ns: u64) {
+    let frame = Frame { kind, destination, source: master.settings.address, data }
+    let .Ok(octets) = move (try frame.encode()) else { return }
+    master.pending = .Some(Pending { octets, expires_ns })
+}
+
+priv fn holds_token(state: MasterState) -> bool {
+    match state {
+        .UseToken | .WaitForReply | .DoneWithToken | .PassToken | .PollForMaster => true
+        .Listening | .Idle | .NoToken | .AnswerDataRequest | .AddressInUse => false
+    }
+}
+
+/// SilenceTimer of the standard.
+priv fn silence_ns(master: Master, now_ns: u64) -> u64 {
+    now_ns.saturating_sub(master.silence_since_ns)
+}
+
+/// The earliest moment at which the waiting frame may be sent.
+priv fn may_send_at(master: Master) -> u64 {
+    let .Some(heard_at) = master.heard_at_ns else { return master.sent_until_ns }
+    std.num.max(master.sent_until_ns, heard_at + bit_times_ns(T_TURNAROUND_BITS, master.settings.baud))
+}
+
+/// Runs the state machine until it has a frame to send or has to wait. While a frame is arriving the line is
+/// taken, and nothing is done until it ends or is aborted.
+priv fn settle(mut master: Master, now_ns: u64) -> Step {
+    let send: Option<Vec<u8>> = .None
+    while master.state != .AddressInUse && !master.receiver.is_within_frame() {
+        // a caller that stalled for this long: the others have long taken the token to be lost
+        if holds_token(master.state) && silence_ns(master, now_ns) >= T_NO_TOKEN_NS {
+            master.pending = .None
+            master.state = .Idle
+        }
+        if std.mem.take(mut master.pending) is .Some(waiting) {
+            if now_ns > waiting.expires_ns { continue }
+            if now_ns < may_send_at(master) {
+                master.pending = .Some(Pending { octets: waiting.octets.clone(), expires_ns: waiting.expires_ns })
+                break
+            }
+            master.sent_until_ns = now_ns + bit_times_ns(waiting.octets.len() * BITS_PER_OCTET, master.settings.baud)
+            master.silence_since_ns = master.sent_until_ns
+            master.event_count = 0
+            send = .Some(waiting.octets.clone())
+            break
+        }
+        if now_ns < master.sent_until_ns || !advance(mut master, now_ns) { break }
+    }
+    let events = std.mem.take(mut master.events)
+    Step { send, events, wake_at_ns: wake_at(master, now_ns) }
+}
+
+priv fn wake_at(master: Master, now_ns: u64) -> Option<u64> {
+    if master.state == .AddressInUse { return .None }
+    if master.receiver.is_within_frame() {
+        let .Some(heard_at) = master.heard_at_ns else { return .None }
+        return .Some(heard_at + T_FRAME_ABORT_NS + 1)
+    }
+    if master.pending.is_some() { return .Some(may_send_at(master)) }
+    if now_ns < master.sent_until_ns { return .Some(master.sent_until_ns) }
+    deadline(master, now_ns)
+}

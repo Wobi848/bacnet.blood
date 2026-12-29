@@ -1,0 +1,7 @@
+namespace bacnet_mstp
+
+test "T_turnaround is 40 bit times of the speed of the line, rounded up" {
+    assert bit_times_ns(T_TURNAROUND_BITS, 9600) == 4_166_667
+    assert bit_times_ns(T_TURNAROUND_BITS, 38400) == 1_041_667
+    assert bit_times_ns(T_TURNAROUND_BITS, 115200) == 347_223
+}

@@ -1,0 +1,128 @@
+/// One station on a test bench: the test says what it hears and when, and reads what it sends.
+namespace bacnet_mstp
+
+priv const TEST_BAUD: u64 = 38400
+priv const MS: u64 = 1_000_000
+
+/// A frame the station sent, decoded again, and when.
+priv struct Sent {
+    priv at: u64
+    priv kind: FrameKind
+    priv destination: u8
+    priv source: u8
+    priv data: Vec<u8>
+}
+
+priv struct Bench {
+    priv master: Master
+    priv now: u64
+    priv wake_at: Option<u64>
+    priv sent: Vec<Sent>
+    priv events: Vec<Event>
+}
+
+priv fn bench_with(move settings: Settings) -> Bench fails { BadSettings } {
+    let master = Master.new(settings, 0)?
+    Bench { master, now: 0, wake_at: .None, sent: [], events: [] }
+}
+
+priv fn bench(address: u8) -> Bench fails { BadSettings } {
+    bench_with(Settings { address, baud: TEST_BAUD })?
+}
+
+priv fn record(mut b: Bench, move step: Step) {
+    if step.send is .Some(octets) {
+        let receiver = Receiver.new(T_FRAME_ABORT_NS)
+        for event in receiver.push(octets.view_of(), 0) {
+            if event is .Frame(frame) {
+                b.sent.push(Sent { at: b.now, kind: frame.kind, destination: frame.destination, source: frame.source, data: frame.data.clone() })
+            }
+        }
+    }
+    for event in step.events { b.events.push(event.clone()) }
+    b.wake_at = step.wake_at_ns
+}
+
+priv fn poke(mut b: Bench) {
+    let step = b.master.wake(b.now)
+    record(mut b, step)
+}
+
+/// Lets `ns` pass, waking the station whenever it asked to be woken.
+priv fn pass(mut b: Bench, ns: u64) {
+    let end = b.now + ns
+    poke(mut b)
+    loop (rounds: u64 = 0) {
+        assert rounds < 10_000
+        let .Some(at) = b.wake_at else { break }
+        if at > end { break }
+        b.now = std.num.max(b.now, at)
+        poke(mut b)
+        continue(rounds + 1)
+    }
+    b.now = end
+}
+
+/// The frame arrives, all of it at this moment.
+priv fn arrive(mut b: Bench, kind: FrameKind, destination: u8, source: u8, data: [u8]) {
+    let octets = encoded(kind, destination, source, data)
+    let step = b.master.hear(octets.view_of(), b.now)
+    record(mut b, step)
+}
+
+priv fn encoded(kind: FrameKind, destination: u8, source: u8, data: [u8]) -> Vec<u8> {
+    let frame = Frame { kind, destination, source, data: data.to_vec() }
+    frame.encode() catch { TooMuchData { .. } => [] }
+}
+
+/// The frames sent since `from`, each in a word.
+priv fn words_since(b: Bench, from: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in from..b.sent.len() {
+        let frame = b.sent[i]
+        let name = match frame.kind {
+            .Token => "token"
+            .PollForMaster => "poll"
+            .ReplyToPollForMaster => "present"
+            .TestRequest => "test"
+            .TestResponse => "tested"
+            .DataExpectingReply => "request"
+            .DataNotExpectingReply => "data"
+            .ReplyPostponed => "postponed"
+        }
+        out.push("$name ${frame.destination}")
+    }
+    out
+}
+
+/// The station has joined a trunk on which station `other` holds the token, and has not had it yet.
+priv fn joined(address: u8, other: u8) -> Bench fails { BadSettings } {
+    let b = bench(address)?
+    b.master.join()
+    for _ in 0..6 {
+        arrive(mut b, .Token, other, other + 1, [])
+        pass(mut b, 100 * MS)
+    }
+    b
+}
+
+/// Station `successor` answers the first poll after the token from `other`: the ring is this station,
+/// `successor`, and whoever sends it the token. The token is with `successor` afterwards.
+priv fn in_a_ring(address: u8, successor: u8, other: u8) -> Bench fails { BadSettings } {
+    let b = joined(address, other)?
+    arrive(mut b, .Token, address, other, [])
+    pass(mut b, 2 * MS)
+    for _ in 0..200 {
+        let last = b.sent.len() - 1
+        if b.sent[last].kind == .PollForMaster && b.sent[last].destination == successor { break }
+        pass(mut b, T_USAGE_TIMEOUT_NS + 2 * MS)
+        if b.sent[b.sent.len() - 1].kind == .Token { arrive(mut b, .Token, address, other, []) }
+        pass(mut b, 2 * MS)
+    }
+    arrive(mut b, .ReplyToPollForMaster, address, successor, [])
+    pass(mut b, 2 * MS)
+    // the successor uses the token, so it is not sent again
+    arrive(mut b, .Token, other, successor, [])
+    pass(mut b, 2 * MS)
+    b
+}

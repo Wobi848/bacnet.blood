@@ -1,0 +1,78 @@
+/// What the master node does when time passes, by its state (clause 9.5.6). Pure.
+namespace bacnet_mstp
+
+/// The silence that ends the wait of a state, for the states that wait for one.
+priv fn patience_ns(master: Master) -> Option<u64> {
+    match master.state {
+        .Idle => .Some(T_NO_TOKEN_NS)
+        .NoToken => .Some(T_NO_TOKEN_NS + T_SLOT_NS * master.settings.address.to_u64())
+        .WaitForReply => .Some(T_REPLY_TIMEOUT_NS)
+        .PassToken | .PollForMaster => .Some(T_USAGE_TIMEOUT_NS)
+        .Listening | .UseToken | .DoneWithToken | .AnswerDataRequest | .AddressInUse => .None
+    }
+}
+
+/// When `advance` has something to do, if the line stays silent.
+priv fn deadline(master: Master, now_ns: u64) -> Option<u64> {
+    if patience_ns(master) is .Some(patience) { return .Some(master.silence_since_ns + patience) }
+    match master.state {
+        .Listening => {
+            if !master.join_asked { return .None }
+            let listened = master.started_ns + T_NO_TOKEN_NS
+            if master.heard_frame { return .Some(listened) }
+            .Some(std.num.max(listened, master.silence_since_ns + T_NO_TOKEN_NS))
+        }
+        .UseToken | .DoneWithToken => .Some(now_ns)
+        // counted from the request: octets that follow it do not put the answer off
+        .AnswerDataRequest => .Some(master.requested_at_ns + REPLY_POSTPONE_NS)
+        _ => .None
+    }
+}
+
+/// One transition that is due at `now_ns`, or `false`.
+priv fn advance(mut master: Master, now_ns: u64) -> bool {
+    let .Some(due) = deadline(master, now_ns) else { return false }
+    if now_ns < due { return false }
+    match master.state {
+        .Listening => master.state = .Idle
+        .Idle => {
+            // LostToken
+            master.event_count = 0
+            master.state = .NoToken
+        }
+        .NoToken => return make_token(mut master, now_ns)
+        .UseToken => use_token(mut master)
+        .DoneWithToken => done_with_token(mut master)
+        .WaitForReply => {
+            // ReplyTimeout
+            master.frame_count = master.settings.max_info_frames.to_u64()
+            master.state = .DoneWithToken
+        }
+        .PassToken => token_not_used(mut master)
+        .PollForMaster => end_poll(mut master)
+        .AnswerDataRequest => {
+            // DeferredReply; a caller that stalled past T_reply_delay sends nothing
+            put_answer(mut master, .ReplyPostponed, master.requester, [], master.requested_at_ns + T_REPLY_DELAY_NS)
+            master.state = .Idle
+        }
+        .AddressInUse => return false
+    }
+    true
+}
+
+/// GenerateToken, but only within the slot of this address. A station that was woken too late for it waits
+/// again from the start: the standard has it wait for others, and it must not send into their slots.
+priv fn make_token(mut master: Master, now_ns: u64) -> bool {
+    let slot_start = T_NO_TOKEN_NS + T_SLOT_NS * master.settings.address.to_u64()
+    if silence_ns(master, now_ns) >= slot_start + T_SLOT_NS {
+        master.silence_since_ns = now_ns
+        return false
+    }
+    master.next_station = master.settings.address
+    master.sole_master = false
+    master.token_count = 0
+    // the token is this station's now: SilenceTimer starts again
+    master.silence_since_ns = now_ns
+    poll(mut master, following(master, master.settings.address))
+    true
+}

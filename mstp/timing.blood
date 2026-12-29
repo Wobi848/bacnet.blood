@@ -1,0 +1,40 @@
+/// The parameters of the master node (ASHRAE 135, clause 9.5.3) and the times that depend on the speed of the
+/// line. All times are nanoseconds of a monotonic clock. Pure.
+namespace bacnet_mstp
+
+priv const MILLISECOND: u64 = 1_000_000
+priv const SECOND: u64 = 1_000_000_000
+
+/// T_no_token (clause 9.5.3): this much silence says that the token is lost.
+priv const T_NO_TOKEN_NS: u64 = 500 * MILLISECOND
+/// T_slot (clause 9.5.3): the share of each address in the time to make a new token.
+priv const T_SLOT_NS: u64 = 10 * MILLISECOND
+/// T_reply_timeout (clause 9.5.3: 255 to 300 ms): how long the answer to a request may take to begin. The
+/// upper end, as an adapter may hold octets back.
+priv const T_REPLY_TIMEOUT_NS: u64 = 300 * MILLISECOND
+/// When Reply Postponed is sent for a request the caller has not answered: early enough that the frame still
+/// begins within T_reply_delay (clause 9.5.3: at most 250 ms).
+priv const REPLY_POSTPONE_NS: u64 = 230 * MILLISECOND
+/// T_usage_timeout (clause 9.5.3: 20 to 35 ms): how long a station may take to begin to use the token or to
+/// answer a Poll For Master.
+priv const T_USAGE_TIMEOUT_NS: u64 = 30 * MILLISECOND
+/// T_frame_abort (clause 9.5.3: 60 bit times, at most 100 ms): a silence that ends a frame. The upper end,
+/// as an adapter hands octets on in pieces.
+priv const T_FRAME_ABORT_NS: u64 = 100 * MILLISECOND
+/// T_turnaround (clause 9.5.3), in bit times: nothing is sent sooner after the last octet heard.
+priv const T_TURNAROUND_BITS: u64 = 40
+/// Start bit, eight data bits and stop bit of an octet (clause 9.2).
+priv const BITS_PER_OCTET: u64 = 10
+/// N_poll (clause 9.5.3): tokens between two polls for new masters.
+priv const N_POLL: u64 = 50
+/// N_retry_token (clause 9.5.3): how often an unused token is sent again.
+priv const N_RETRY_TOKEN: u64 = 1
+/// N_min_octets (clause 9.5.3): more octets than this say that the line is in use.
+priv const N_MIN_OCTETS: u64 = 4
+
+/// How long `bits` bit times take, rounded up.
+priv fn bit_times_ns(bits: u64, baud: u64) -> u64 {
+    (bits * SECOND + baud - 1) / baud
+}
+/// T_reply_delay (clause 9.5.3): the latest the answer to a request may begin.
+priv const T_REPLY_DELAY_NS: u64 = 250 * MILLISECOND

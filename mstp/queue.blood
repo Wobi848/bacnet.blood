@@ -1,0 +1,32 @@
+/// The data frames that wait for the token. Bounded, so that nothing grows without end. Pure.
+namespace bacnet_mstp
+
+/// How many frames may wait for the token.
+pub const MAX_QUEUED: u64 = 16
+
+/// Why data was not taken.
+@derive(Copy, Eq)
+pub enum SendError {
+    QueueFull
+    TooMuchData { length: u64 }
+    AddressInUse
+}
+
+priv struct Outgoing {
+    priv destination: u8
+    priv data: Vec<u8>
+    priv expects_reply: bool
+}
+
+/// Adds a frame at the end, unless it is too long or the queue is full.
+priv fn enqueue(mut queue: Vec<Outgoing>, move outgoing: Outgoing) fails { SendError } {
+    let length = outgoing.data.len()
+    if length > MAX_DATA { fail .TooMuchData { length } }
+    if queue.len() >= MAX_QUEUED { fail .QueueFull }
+    queue.push(outgoing)
+}
+
+/// The frame that waited longest.
+priv fn dequeue(mut queue: Vec<Outgoing>) -> Option<Outgoing> {
+    (try queue.remove(0)).ok()
+}

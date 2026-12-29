@@ -1,0 +1,54 @@
+/// The master node passing the token and polling for masters: PASS_TOKEN and POLL_FOR_MASTER (clause 9.5.6).
+/// Pure.
+namespace bacnet_mstp
+
+/// The address after `address` among the masters.
+priv fn following(master: Master, address: u8) -> u8 {
+    ((address.to_u64() + 1) % (master.settings.max_master.to_u64() + 1)).to_u8()
+}
+
+priv fn pass_token(mut master: Master) {
+    master.retry_count = 0
+    put_frame(mut master, .Token, master.next_station, [])
+    master.state = .PassToken
+}
+
+priv fn poll(mut master: Master, address: u8) {
+    master.poll_station = address
+    master.retry_count = 0
+    put_frame(mut master, .PollForMaster, address, [])
+    master.state = .PollForMaster
+}
+
+/// The next station did not use the token: once more, then look for another.
+priv fn token_not_used(mut master: Master) {
+    if master.retry_count < N_RETRY_TOKEN {
+        // RetrySendToken
+        master.retry_count += 1
+        put_frame(mut master, .Token, master.next_station, [])
+        return
+    }
+    // FindNewSuccessor
+    let own = master.settings.address
+    let candidate = following(master, master.next_station)
+    master.next_station = own
+    master.token_count = 0
+    poll(mut master, if candidate == own { following(master, own) } else { candidate })
+}
+
+/// No station answered the poll.
+priv fn end_poll(mut master: Master) {
+    let own = master.settings.address
+    if !master.sole_master && master.next_station != own {
+        // DoneWithPFM
+        pass_token(mut master)
+    } else if !master.sole_master && following(master, master.poll_station) != own {
+        // SendNextPFM
+        poll(mut master, following(master, master.poll_station))
+    } else {
+        // SoleMaster and DeclareSoleMaster
+        master.sole_master = true
+        master.frame_count = 0
+        master.state = .UseToken
+    }
+}

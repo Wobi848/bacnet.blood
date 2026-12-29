@@ -1,0 +1,50 @@
+/// The master node while it holds the token: USE_TOKEN and DONE_WITH_TOKEN (clause 9.5.6). Pure.
+namespace bacnet_mstp
+
+priv fn use_token(mut master: Master) {
+    let .Some(outgoing) = dequeue(mut master.queue) else {
+        // NothingToSend
+        master.frame_count = master.settings.max_info_frames.to_u64()
+        master.state = .DoneWithToken
+        return
+    }
+    let awaits_reply = outgoing.expects_reply && outgoing.destination != BROADCAST
+    let kind: FrameKind = if outgoing.expects_reply { .DataExpectingReply } else { .DataNotExpectingReply }
+    put_frame(mut master, kind, outgoing.destination, outgoing.data.clone())
+    master.frame_count += 1
+    master.state = if awaits_reply { .WaitForReply } else { .DoneWithToken }
+}
+
+/// Another data frame, a poll for a new master, or the token to the next station.
+priv fn done_with_token(mut master: Master) {
+    let own = master.settings.address
+    let adjacent = master.next_station == following(master, own)
+    if master.frame_count < master.settings.max_info_frames.to_u64() {
+        master.state = .UseToken
+    } else if !master.sole_master && master.next_station == own {
+        // NextStationUnknown
+        poll(mut master, following(master, own))
+    } else if master.sole_master && master.token_count < N_POLL - 1 {
+        // SoleMaster: there is no one to pass the token to
+        master.frame_count = 0
+        master.token_count += 1
+        master.state = .UseToken
+    } else if master.token_count < N_POLL - 1 || adjacent {
+        master.token_count = master.token_count.saturating_add(1)
+        pass_token(mut master)
+    } else if following(master, master.poll_station) != master.next_station {
+        // SendMaintenancePFM
+        poll(mut master, following(master, master.poll_station))
+    } else if !master.sole_master {
+        // ResetMaintenancePFM
+        master.poll_station = own
+        master.token_count = 1
+        pass_token(mut master)
+    } else {
+        // SoleMasterRestartMaintenancePFM
+        let first = following(master, master.next_station)
+        master.next_station = own
+        master.token_count = 1
+        poll(mut master, first)
+    }
+}

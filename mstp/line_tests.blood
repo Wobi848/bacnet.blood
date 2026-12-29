@@ -1,0 +1,57 @@
+/// What keeps the station off a line that others use: a frame that is arriving, and a caller that comes late.
+namespace bacnet_mstp
+
+priv fn hear(mut b: Bench, octets: [u8]) {
+    let step = b.master.hear(octets, b.now)
+    record(mut b, step)
+}
+
+test "nothing is sent while a frame is arriving" {
+    let b = in_a_ring(5, 7, 1)?
+    arrive(mut b, .Token, 5, 1, [])
+    pass(mut b, 2 * MS)
+    let before = b.sent.len()
+    hear(mut b, [0x55, 0xff, 0x06])
+    pass(mut b, T_USAGE_TIMEOUT_NS + 20 * MS)
+    assert b.sent.len() == before
+}
+
+test "a station that was woken too late to pass the token does not send it any more" {
+    let b = in_a_ring(5, 7, 1)?
+    arrive(mut b, .Token, 5, 1, [])
+    pass(mut b, 2 * MS)
+    let before = b.sent.len()
+    b.now += 10_000 * MS
+    poke(mut b)
+    assert b.sent.len() == before
+}
+
+test "a station that was woken too late to answer a poll stays quiet" {
+    let b = joined(5, 1)?
+    arrive(mut b, .PollForMaster, 5, 1, [])
+    b.now += 40 * MS
+    poke(mut b)
+    assert b.sent.is_empty()
+}
+
+test "an octet after a request does not put off Reply Postponed beyond T_reply_delay" {
+    let b = joined(5, 1)?
+    arrive(mut b, .DataExpectingReply, 5, 3, [4])
+    let heard = b.now
+    pass(mut b, 200 * MS)
+    hear(mut b, [0xff])
+    pass(mut b, 300 * MS)
+    assert words_since(b, 0).view_of() == ["postponed 3"]
+    assert b.sent[0].at - heard <= T_REPLY_DELAY_NS
+}
+
+test "a reply that comes too late is refused, and Reply Postponed is not sent too late either" {
+    let b = joined(5, 1)?
+    arrive(mut b, .DataExpectingReply, 5, 3, [4])
+    b.now += 260 * MS
+    let late: Result<(), ReplyError> = try b.master.reply(3, [6], b.now)
+    let .Err(why) = late else { assert false; return }
+    assert why == .NotAwaited
+    poke(mut b)
+    assert b.sent.is_empty()
+}

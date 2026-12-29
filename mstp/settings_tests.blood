@@ -1,0 +1,26 @@
+namespace bacnet_mstp
+
+priv fn refusal(move settings: Settings) -> Option<BadSettings> {
+    try {
+        check_settings(settings)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+test "settings within their ranges are taken" {
+    assert refusal(Settings { address: 0, baud: 9600 }).is_none()
+    assert refusal(Settings { address: 127, baud: 115200, max_info_frames: 255 }).is_none()
+    assert refusal(Settings { address: 1, baud: 38400, max_master: 1 }).is_none()
+}
+
+test "a setting out of its range is named" {
+    assert refusal(Settings { address: 128, baud: 9600 }) == .Some(.Address)
+    assert refusal(Settings { address: 11, baud: 9600, max_master: 10 }) == .Some(.Address)
+    assert refusal(Settings { address: 1, baud: 1200 }) == .Some(.Baud)
+    assert refusal(Settings { address: 1, baud: 230400 }) == .Some(.Baud)
+    assert refusal(Settings { address: 0, baud: 9600, max_master: 0 }) == .Some(.MaxMaster)
+    assert refusal(Settings { address: 1, baud: 9600, max_master: 128 }) == .Some(.MaxMaster)
+    assert refusal(Settings { address: 1, baud: 9600, max_info_frames: 0 }) == .Some(.MaxInfoFrames)
+}
