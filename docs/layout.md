@@ -9,7 +9,15 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | values | `tag.blood` | BACnet's tagged encoding (private) and `BadMessage` |
 | | `object_id.blood` | `ObjectId` and its text |
 | | `value.blood` | `Value` and its text |
-| | `error.blood` | `Error` |
+| | `error.blood` | `Error`, and the names of error classes, codes, reject and abort reasons |
+| | `property_ids.blood` | the constants of the properties most programs need |
+| | `property_names.blood` | `property_name`, `property_number` |
+| | `property_table.blood`, `property_table_rest.blood` | the names of the properties of the standard (generated, see [testing](testing.md#the-tables-of-names)) |
+| | `unit_names.blood` | `unit_name`, `unit_number`, `unit_symbol` |
+| | `unit_table.blood`, `unit_symbol_table.blood` | the names and the symbols of the engineering units (generated) |
+| | `state_names.blood` | `state_value` |
+| | `state_table.blood` | `state_name`, the names of the enumerations of the standard and which property holds which (generated) |
+| | `error_table.blood` | the names of error classes, error codes, reject and abort reasons (generated) |
 | | `encode.blood` | application values as the standard writes them, and `Unwritable` |
 | messages (no `Wire`, no `Client`) | `message.blood` | frames, network header, Who-Is, I-Am, ReadProperty, SegmentACK and the answers (`parse`) |
 | | `write_request.blood` | WriteProperty: its parameters, and what makes a write refused before it is sent |
@@ -28,6 +36,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `calendar_entry.blood` | `CalendarDate`, `TimeOfDay`, `DateRange`, `WeekAndDay`, `CalendarEntry`: dates with their wildcards |
 | | `schedule_object.blood` | `Schedule`, `Calendar`, `SpecialEvent`, `TimeValue`, `PropertyReference`: their properties as typed values |
 | | `schedule_now.blood` | `Schedule.value_at`: the value of a schedule at a moment (clause 12.24), a pure function |
+| | `property_text.blood` | `Value.show_property`, `Value.show_property_list`: a value in words, given the object type and the property |
 | | `query.blood` | `Query`, `InstanceRange`, `RemoteNetwork`: what a search asks |
 | | `bvlc.blood` | the BACnet/IP functions of a BBMD and a foreign device, as bytes |
 | | `segment.blood` | putting the segments of an answer together |
@@ -60,7 +69,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 
 `examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_frames_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
-`readme_tests.blood` holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
+`readme_tests.blood` (and `readme_names_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.

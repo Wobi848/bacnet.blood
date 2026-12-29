@@ -1,5 +1,5 @@
 /// The code of the README, compiled and run here. A test checks that every block the README marks
-/// as Blood is in this file word for word, so the README cannot show what does not work.
+/// as Blood is in this file (or in `readme_names_tests.blood`) word for word, so the README cannot show what does not work.
 namespace bacnet
 
 fn find_devices(target: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError } {
@@ -349,6 +349,7 @@ priv fn documents() -> Vec<str> {
         "docs/first-issues.md"
         "docs/install.md"
         "docs/layout.md"
+        "docs/names.md"
         "docs/network-layer.md"
         "docs/other-subnets.md"
         "docs/publishing.md"
@@ -369,7 +370,7 @@ const PROGRAM_FILE: str = "examples/get_started/app.blood"
 
 test "every Blood block of the README and of the pages of docs is in this file" {
     provide { std.sys.Host } {
-        let source = std.sys.Fs.read_text("readme_tests.blood")?
+        let source = "${std.sys.Fs.read_text("readme_tests.blood")?}${std.sys.Fs.read_text("readme_names_tests.blood")?}"
         let blocks: u64 = 0
         for document in documents() {
             let text = std.sys.Fs.read_text(document)?
@@ -383,8 +384,7 @@ test "every Blood block of the README and of the pages of docs is in this file" 
                 blocks += 1
             }
         }
-        // the README has 8 blocks, the pages 17 more
-        assert blocks >= 25
+        assert blocks >= 26
     }
 }
 

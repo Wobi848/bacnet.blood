@@ -1,0 +1,26 @@
+/// The code of docs/names.md, compiled and run here; `readme_tests.blood` checks that the page shows it word for word.
+namespace bacnet
+
+fn status_line(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let kind = object.kind()
+    let present = client.read(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None)?
+    let units = client.read(device, object, bacnet.PROPERTY_UNITS, .None)?
+    let flags = client.read(device, object, bacnet.PROPERTY_STATUS_FLAGS, .None)?
+    let value = bacnet.Value.show_property_list(present, kind, bacnet.PROPERTY_PRESENT_VALUE)
+    let unit = bacnet.Value.show_property_list(units, kind, bacnet.PROPERTY_UNITS)
+    "$value $unit, ${bacnet.property_name(bacnet.PROPERTY_STATUS_FLAGS)}: ${bacnet.Value.show_property_list(flags, kind, bacnet.PROPERTY_STATUS_FLAGS)}"
+}
+
+test "the names example shows a point with its unit and its status flags in memory" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    let sensor = ObjectId.new(0, 1)?
+    fake.add_object(plant, sensor, "Supply air", Value.Real(21.5))?
+    fake.set_property(plant, sensor, PROPERTY_UNITS, [Value.Enumerated(62)])?
+    fake.set_property(plant, sensor, PROPERTY_STATUS_FLAGS, [Value.BitString { unused: 4, octets: [0x00] }])?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert status_line(mut client, plant, sensor)? == "21.5 °C, status-flags: none"
+    }
+}

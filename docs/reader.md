@@ -26,7 +26,7 @@ bacnet_reader bbmd ADDRESS [--bind IP] [--port N]
 # the device's local time, then the values; --last N shows the newest N only
 bacnet_reader trend ADDRESS TYPE,INSTANCE [--last N] [--bind IP] [--port N]
 
-# follow one object (SubscribeCOV): a line for each notification, "property=value"; ends after --seconds or at Ctrl-C
+# follow one object (SubscribeCOV): a line for each notification, "property=value" with the name of the property and its value in words; ends after --seconds or at Ctrl-C
 # and cancels the subscription, which it renews at half of --lifetime (seconds, default 300)
 bacnet_reader watch ADDRESS TYPE,INSTANCE [--seconds N] [--lifetime N] [--unconfirmed] [--bind IP] [--port N]
 
@@ -49,7 +49,7 @@ bacnet_reader acknowledge ADDRESS TYPE,INSTANCE --name WHO [--transition T] [--s
 # or at the device's own clock) or the dates of a calendar (calendar,N); reads only (docs/schedules.md)
 bacnet_reader schedule ADDRESS TYPE,INSTANCE [--at "2026-11-02 06:00"] [--bind IP] [--port N]
 
-# list the objects of one device: type and instance, name, present value
+# list the objects of one device: type and instance, name, present value, and the present value in words (with its unit)
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
 
 # write one value (read first; writes only with --yes) and take it back at a priority (writes Null; the priority is always named)
@@ -85,7 +85,8 @@ bacnet_reader release ADDRESS TYPE,INSTANCE --priority N [--yes] [--bind IP] [--
 - `read` asks device instance 4194303 for its object identifier, reads the object list (index by index
   if the device cannot send it whole), then asks for the names and present values 20 objects at a time
   with ReadPropertyMultiple (`--batch N` for another number). An object without a present value shows an
-  empty field. `--one-by-one` reads the plain way: the length, each index, and each
+  empty field. A fourth field says the present value in words: a binary value as `inactive` or `active`, an analog one with its unit
+  (`21.5 °C`, read with one more request for each batch); the first three fields are as they were. `--one-by-one` reads the plain way: the length, each index, and each
   property in a request of its own. `--max-apdu N` is the largest answer in octets that the device may send
   in one piece (`Options.max_apdu`, default 1476); a device with more to say sends segments. `--bind` and
   `--port` are as for `scan`.
@@ -115,7 +116,8 @@ With `--yes` they write, then print `before`, `accepted` and `after` (the value 
   boolean, any text for a text. A value that does not fit is refused and nothing is written, and so is a property that holds
   anything else (a date, a time, an octet or bit string, a list, a structure): write those with the library.
 - `--priority` is 1 to 16; leave it out for an object without a priority array (an object with one takes that as priority 16). `release` needs it: it is never guessed.
-- `--property` is a number or `present-value`, which is the default.
+- `--property` is the name of the standard (`present-value`, `relinquish-default`, `out-of-service`) or a number; `present-value` is the default.
+  The line `will write` names the property when the standard does, and says `property N` when not.
 - The wildcard device (instance 4194303) is refused as the object, and the address is one device, never a broadcast.
 - When the device does not answer, the write is not known to have failed: the command says so, shows what the property
   holds after it, and exits with 1.
