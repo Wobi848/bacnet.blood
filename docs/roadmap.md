@@ -33,7 +33,7 @@ Each layer knows only the ones above it in this table.
 | Messages | services, rejects and aborts; network header; BACnet/IP frame; what a search asks (no `Wire`, no `Client`) |
 | Network | the `Wire` service (send, receive, clock) and its UDP layer |
 | Client | invoke IDs, timeouts, retries, segments, routes to devices behind routers |
-| Services | search, reading many properties, object lists, routers, Who-Has, foreign devices, several devices at once, trend logs, COV, alarms |
+| Services | search, reading many properties, object lists, routers, Who-Has, foreign devices, several devices at once, trend logs and event logs, COV, alarms, setting the time |
 | Example `reader` | command line; uses only what is public |
 
 [layout.md](layout.md) has the files of each layer, and `tests/structure.sh` checks the rule.
@@ -68,8 +68,10 @@ In this order, after the milestones of the table above:
    so that a program shows `°C` and not `62`. Not yet: reading the state texts and the active and inactive texts from the device.
 2. **Writing schedules** and calendars (done, [schedules](schedules.md#writing)): the week, the exceptions, the effective period, the default value and the dates of a Calendar. Not yet: List_Of_Object_Property_References, Priority_For_Writing, segmented requests, AddListElement and RemoveListElement. `Schedule.value_at` is unchanged.
 3. **WritePropertyMultiple** (done, [writing](writing.md#several-writes-in-one-request)): several values in one request, with a state for each write. Not yet: a fallback to single writes (the caller decides), a Fake device without the service.
-4. **Setting the time** of devices (TimeSynchronization, UTCTimeSynchronization).
-5. **Event logs**, read like trend logs.
+4. **Setting the time** of devices (done, [time](time.md)): `send_local_time` and `send_utc_time` to one device, no answer pretended. Not: to many devices at once (left out on purpose, the reason is on that page), a check helper beyond reading the clock back.
+5. **Event logs** (done, [trend logs](trend-logs.md#event-logs)), read like trend logs with the same cursor. Not: setting up a log, the Audit Log.
+
+All five points of this list are done.
 
 A try with **real devices** on a test setup comes as soon as there is one, whatever is being built then: so far
 everything has been checked against simulators only.

@@ -26,6 +26,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `multiple.blood` | ReadPropertyMultiple: the request, its answer, how a request is split |
 | | `range_request.blood` | ReadRange: the request, its answer, `RangeBy`, `DateTime` |
 | | `log_record.blood` | the records of a Trend Log and of a Trend Log Multiple |
+| | `event_log_record.blood` | the records of an Event Log: `EventLogRecord`, `EventLogEntry`; a notification is read by the parser of `event_notification.blood` |
 | | `cov_request.blood` | SubscribeCOV, the COV notifications and their SimpleACK, `CovNotification` |
 | | `time_stamp.blood` | `TimeStamp` (BACnetTimeStamp) |
 | | `event_types.blood` | `EventState`, `NotifyType`, `Transition`, `EventSummary` and what it is made of |
@@ -34,6 +35,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `acknowledge_request.blood` | AcknowledgeAlarm: its parameters |
 | | `event_notification.blood` | the confirmed and unconfirmed event notifications, `EventNotification` |
 | | `event_values.blood` | `EventValues`, the typed event values of a notification |
+| | `time_request.blood` | TimeSynchronization and UTCTimeSynchronization: the checked date and time in an unconfirmed request |
 | | `calendar_entry.blood` | `CalendarDate`, `TimeOfDay`, `DateRange`, `WeekAndDay`, `CalendarEntry`: dates with their wildcards |
 | | `schedule_object.blood` | `Schedule`, `Calendar`, `SpecialEvent`, `TimeValue`, `PropertyReference`: their properties as typed values |
 | | `schedule_now.blood` | `Schedule.value_at`: the value of a schedule at a moment (clause 12.24), a pure function |
@@ -48,6 +50,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `fake_request.blood` | the requests a simulated device understands, read from a frame |
 | | `fake_answer.blood` | the frames a simulated device sends, and its segments |
 | | `fake_service.blood` | what the devices do with a datagram, and which one the client hears next |
+| | `fake_clock.blood` | the clock of a simulated device: what the two time services do to it (pure) |
 | client | `client.blood` | `Client`, `Options`, `Client.new`, `identify`, `read`, `read_name` |
 | | `request.blood` | one open request: sent again, answers matched, segments put together |
 | | `cov_inbox.blood` | the client's subscriptions, the devices events are taken from, and the notifications that wait; which one counts |
@@ -61,11 +64,13 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `who_has.blood` | Who-Has and I-Have: `find_object` |
 | | `write_property.blood` | `Client.write`, `Client.release`, `WriteOutcome` |
 | | `read_range.blood` | `Client.read_range` |
-| | `trend_log.blood` | `read_log`, `read_log_records`, `LogCursor` |
+| | `trend_log.blood` | `read_log`, `read_log_records`, `LogCursor`, and the steps of the cursor that event logs share |
+| | `event_log.blood` | `read_event_log`, `read_event_log_records`, `read_next_event_records`: the same cursor and steps for an Event Log |
 | | `cov.blood` | `Client.subscribe_cov`, `cancel_cov`, `next_cov` |
 | | `alarms.blood` | `Client.read_alarms` (GetEventInformation with its paging, GetAlarmSummary) |
 | | `acknowledge.blood` | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` |
 | | `events.blood` | `Client.accept_events`, `ignore_events`, `next_event` |
+| | `time_sync.blood` | `send_local_time`, `send_utc_time`, `TimeSent`: one device, no answer |
 | | `write_many.blood` | `Client.write_many`: what became of each write of a list |
 | | `write_schedules.blood` | `Client.write_schedule`, `Client.write_calendar`, `WriteReport`: one request after the other, stopping at the first that is not accepted |
 | | `schedule_encode.blood` | the octets of clause 21 of a week, an exception, a date list; the steps of a write (whole, or by index, the length first or last as the array grows or shrinks) |
@@ -75,7 +80,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 
 `examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
-`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
+`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.

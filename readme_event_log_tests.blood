@@ -1,0 +1,26 @@
+/// The code of the section of docs/trend-logs.md on event logs, compiled and run here; `readme_tests.blood` checks that the page shows it word for word.
+namespace bacnet
+
+fn list_the_events(mut client: bacnet.Client, device: bacnet.Device, log: bacnet.ObjectId) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let lines: Vec<str> = []
+    for record in client.read_event_log(device, log)?.records {
+        match record.entry {
+            .Notification(event) => lines.push("${record.time.show()} ${event.object.show()} ${event.to_state.show()} ${bacnet.event_type_name(event.event_type)} ${event.message ?? ""}")
+            .Unreadable(why) => lines.push("${record.time.show()} unreadable: $why")
+            _ => {}
+        }
+    }
+    lines
+}
+
+test "the event log example lists the notifications and says which record cannot be read" {
+    let spoiled = sim_event_log(3)
+    spoiled.spoils_every = 3
+    provide { Wire.Logger(spoiled) } {
+        let client = Client.new()
+        let lines = list_the_events(mut client, plant_device(), object_of(25, 1))?
+        assert lines.len() == 3
+        assert lines[0] == "2026-11-01 (Sun) 01:00:00.00 analog-input 5 high-limit out-of-range " && lines[1] == "2026-11-01 (Sun) 02:00:00.00 analog-input 5 high-limit out-of-range "
+        assert lines[2].starts_with("2026-11-01 (Sun) 03:00:00.00 unreadable: ")
+    }
+}

@@ -1,0 +1,33 @@
+namespace bacnet_reader
+
+fn setting_text(local: Option<str>, utc: Option<str>) -> str {
+    try {
+        match setting_of(local, utc)? {
+            .Some(setting) => "${if setting.utc { "utc" } else { "local" }} ${setting.moment.show()}"
+            .None => "nothing"
+        }
+    } catch {
+        Refusal { reason } => reason
+    }
+}
+
+test "--set is the device's local time and --set-utc is UTC: they are never mixed" {
+    assert setting_text(.Some("2026-11-02 06:30"), .None) == "local 2026-11-02 06:30:00.00"
+    assert setting_text(.None, .Some("2026-11-02 05:30:15")) == "utc 2026-11-02 05:30:15.00"
+}
+
+test "without an option nothing is to be sent, and the time of this machine is never taken" {
+    assert setting_text(.None, .None) == "nothing"
+}
+
+test "a day or an hour that does not exist is refused before the dry run says what it would send" {
+    assert setting_text(.Some("2026-02-30 06:30"), .None).starts_with("that is no date and time that exists")
+    assert setting_text(.None, .Some("2026-11-02 24:00")).starts_with("that is no date and time that exists")
+    assert setting_text(.Some("2028-02-29 06:30"), .None) == "local 2028-02-29 06:30:00.00"
+}
+
+test "both options together, and a text that is no time, are refused in words" {
+    assert setting_text(.Some("2026-11-02 06:30"), .Some("2026-11-02 06:30")).starts_with("give --set or --set-utc, not both")
+    assert setting_text(.Some("now"), .None).starts_with("the time is a date and a time")
+    assert setting_text(.None, .Some("2026-11-02")).starts_with("the time is a date and a time")
+}

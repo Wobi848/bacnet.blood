@@ -1,0 +1,127 @@
+namespace bacnet
+
+// BACnetEventLogRecord (ASHRAE 135, clause 21): the timestamp between the tags 0 (a date and a time) and the log-datum between
+// the tags 1, which is a choice: the log status (context tag 0, a bit string), a ConfirmedEventNotification-Request between the tags 1,
+// or a time change (context tag 2, a real). The notification is the parameters of the service: process (0), device (1), object (2),
+// time stamp between the tags 3, class (4), priority (5), event type (6), perhaps a message (7), notify type (8), perhaps an acknowledgement
+// flag (9), the state before (10), the state after (11) and perhaps the values between the tags 12.
+
+/// 2026-11-01, a Sunday, 00:15:00.00.
+priv fn event_log_time() -> Vec<u8> {
+    b"\x0e\xa4\x7e\x0b\x01\x07\xb4\x00\x0f\x00\x00\x0f".to_vec()
+}
+
+/// The notification of the tests without message and values: process 7 of device 1001, about analog input 5, time stamp sequence number 4,
+/// class 3, priority 100, event type 5 (out-of-range), an alarm that needs an acknowledgement, from normal to high-limit.
+priv fn notification_octets() -> Vec<u8> {
+    b"\x09\x07\x1c\x02\x00\x03\xe9\x2c\x00\x00\x00\x05\x3e\x19\x04\x3f\x49\x03\x59\x64\x69\x05\x89\x00\x99\x01\xa9\x00\xb9\x03".to_vec()
+}
+
+/// A record at `event_log_time` with `choice` as its datum, between the tags 1.
+priv fn event_record(choice: [u8]) -> Vec<u8> {
+    let octets: Vec<u8> = event_log_time()
+    octets.push(0x1e)
+    octets.push_bytes(choice)
+    octets.push(0x1f)
+    octets
+}
+
+/// A datum that is a notification, between the tags 1 inside the tags 1 of the datum.
+priv fn notification_datum(parameters: [u8]) -> Vec<u8> {
+    let octets: Vec<u8> = [0x1e]
+    octets.push_bytes(parameters)
+    octets.push(0x1f)
+    octets
+}
+
+priv fn decoded_event_records(octets: [u8]) -> Vec<EventLogRecord> {
+    let values: Option<Vec<Value>> = try decoded_values(octets)
+    let records: Option<Vec<EventLogRecord>> = try event_log_records_of((values ?? []).view_of())
+    records ?? []
+}
+
+/// What a record says, as one line: the notification in words, "status" with its bits, "clock" with its seconds, or why it is unreadable.
+priv fn event_words(record: EventLogRecord) -> str {
+    match record.entry {
+        .Notification(event) => "${event.object.show()} ${if event.from_state is .Some(state) { state.show() } else { "?" }} to ${event.to_state.show()} ${event_type_name(event.event_type)} class ${event.notification_class} priority ${event.priority}"
+        .Status(status) => "status ${status.log_disabled} ${status.buffer_purged} ${status.log_interrupted}"
+        .TimeChange(seconds) => "clock ${Value.Real(seconds).show()}"
+        .Unreadable(why) => "unreadable: $why"
+    }
+}
+
+test "a record holding a whole event notification is read with its time and every field of it" {
+    let records = decoded_event_records(event_record(notification_datum(notification_octets().view_of())).view_of())
+    assert records.len() == 1
+    assert records[0].time == DateTime { year: 126, month: 11, day: 1, weekday: 7, hour: 0, minute: 15, second: 0, hundredth: 0 }
+    let .Notification(event) = records[0].entry.clone() else { return assert false }
+    assert event.process == 7 && event.device == object_of(8, 1001) && event.object == object_of(0, 5)
+    assert event.time_stamp == TimeStamp.Sequence(4) && event.notification_class == 3 && event.priority == 100 && event.event_type == 5
+    assert event.notify_type == NotifyType.Alarm && event.ack_required == .Some(true) && event.from_state == .Some(EventState.Normal) && event.to_state == EventState.HighLimit
+    assert event.message is .None && event.values.show() == "" && event.confirmed
+}
+
+test "the message and the event values of a notification in a log are read as in a notification that was sent" {
+    // message "Zone" (the tag 7 with the length in its own octet: the character set and four characters), and out-of-range values between the tags 12
+    let parameters: Vec<u8> = b"\x09\x07\x1c\x02\x00\x03\xe9\x2c\x00\x00\x00\x05\x3e\x19\x04\x3f\x49\x03\x59\x64\x69\x05\x7d\x05\x00Zone\x89\x00\x99\x01\xa9\x00\xb9\x03".to_vec()
+    parameters.push_bytes(b"\xce\x5e\x0c\x42\xc8\x00\x00\x1a\x04\x80\x2c\x40\xa0\x00\x00\x3c\x42\xa0\x00\x00\x5f\xcf")
+    let records = decoded_event_records(event_record(notification_datum(parameters.view_of())).view_of())
+    let .Notification(event) = records[0].entry.clone() else { return assert false }
+    assert event.message == .Some("Zone") && event.values.show() == "exceeding-value=100.0 exceeded-limit=80.0 deadband=5.0 status-flags=in-alarm"
+}
+
+test "a log status and a time change are read" {
+    // log-status: a bit string of three bits, the first set (log-disabled): unused bits 5, the octet 0x80
+    assert event_words(decoded_event_records(event_record(b"\x0a\x05\x80").view_of())[0]) == "status true false false"
+    assert event_words(decoded_event_records(event_record(b"\x0a\x05\x60").view_of())[0]) == "status false true true"
+    // time-change: the real 5.0
+    assert event_words(decoded_event_records(event_record(b"\x2c\x40\xa0\x00\x00").view_of())[0]) == "clock 5.0"
+}
+
+test "a notification that cannot be read is the problem of its record, and the records around it are kept" {
+    let octets: Vec<u8> = event_record(b"\x0a\x05\x80")
+    // no object (tag 2): the notification stops after the device
+    octets.push_bytes(event_record(notification_datum(b"\x09\x07\x1c\x02\x00\x03\xe9\x3e\x19\x04\x3f")).view_of())
+    octets.push_bytes(event_record(notification_datum(notification_octets().view_of())).view_of())
+    // octets after the notification
+    octets.push_bytes(event_record(notification_datum(b"\x09\x07\x1c\x02\x00\x03\xe9\x2c\x00\x00\x00\x05\x3e\x19\x04\x3f\x49\x03\x59\x64\x69\x05\x89\x00\xb9\x03\x09\x01")).view_of())
+    octets.push_bytes(event_record(b"\x2c\x40\xa0\x00\x00").view_of())
+    let records = decoded_event_records(octets.view_of())
+    assert records.len() == 5
+    assert event_words(records[0]) == "status true false false"
+    assert event_words(records[1]).starts_with("unreadable: ")
+    assert event_words(records[2]) == "analog-input 5 normal to high-limit out-of-range class 3 priority 100"
+    assert event_words(records[3]).starts_with("unreadable: ")
+    assert event_words(records[4]) == "clock 5.0"
+    for record in records { assert record.time.hour == 0 && record.time.minute == 15 }
+}
+
+test "a datum of a kind that is not known, or that is not one choice, is unreadable too" {
+    assert event_words(decoded_event_records(event_record(b"\x39\x01").view_of())[0]).starts_with("unreadable: ")
+    assert event_words(decoded_event_records(event_record(b"").view_of())[0]) == "unreadable: a log record whose data is not one choice"
+    assert event_words(decoded_event_records(event_record(b"\x2c\x40\xa0\x00\x00\x2c\x40\xa0\x00\x00").view_of())[0]) == "unreadable: a log record whose data is not one choice"
+    // a time change whose real has the wrong length
+    assert event_words(decoded_event_records(event_record(b"\x2b\x40\xa0\x00").view_of())[0]).starts_with("unreadable: ")
+}
+
+test "a record without its time or without its data fails the whole page, as for a trend log" {
+    let without_time: Vec<u8> = b"\x1e\x2c\x40\xa0\x00\x00\x1f".to_vec()
+    let values: Option<Vec<Value>> = try decoded_values(without_time.view_of())
+    let records: Option<Vec<EventLogRecord>> = try event_log_records_of((values ?? []).view_of())
+    assert records.is_none()
+    let without_data: Option<Vec<Value>> = try decoded_values(event_log_time().view_of())
+    let lonely: Option<Vec<EventLogRecord>> = try event_log_records_of((without_data ?? []).view_of())
+    assert lonely.is_none()
+    // a time that is no date and time
+    let broken: Vec<u8> = b"\x0e\xa4\x7e\x0b\x01\x07\x0f\x1e\x2c\x40\xa0\x00\x00\x1f".to_vec()
+    let broken_values: Option<Vec<Value>> = try decoded_values(broken.view_of())
+    let result: Option<Vec<EventLogRecord>> = try event_log_records_of((broken_values ?? []).view_of())
+    assert result.is_none()
+}
+
+test "a notification that holds a value this library does not read is unreadable, not a crash" {
+    // an application value of the type 13 (not a type of the standard) after the state: it cannot be put back into octets
+    let parameters: Vec<u8> = b"\x09\x07\x1c\x02\x00\x03\xe9\x2c\x00\x00\x00\x05\x3e\x19\x04\x3f\x49\x03\x59\x64\x69\x05\x89\x00\x99\x01\xa9\x00\xb9\x03\xd1\x01".to_vec()
+    let records = decoded_event_records(event_record(notification_datum(parameters.view_of())).view_of())
+    assert records.len() == 1 && event_words(records[0]).starts_with("unreadable: ")
+}

@@ -1,0 +1,94 @@
+/// The records of an Event Log (BACnetEventLogRecord of ASHRAE 135, clause 21), from the values a ReadRange gave.
+namespace bacnet
+
+/// What the log-datum of a record holds.
+pub enum EventLogEntry {
+    /// The log itself changed.
+    Status(LogStatus)
+    /// An event notification, as the device would have sent it to a recipient of its alarms (a ConfirmedEventNotification-Request).
+    Notification(EventNotification)
+    /// The device's clock was set, by this many seconds; 0 when the device does not know by how many.
+    TimeChange(f32)
+    /// The datum cannot be read: this says why. The records before and after it are not affected.
+    Unreadable(str)
+}
+
+/// One record of an event log.
+pub struct EventLogRecord {
+    /// When the record was made, by the device's own clock.
+    pub time: DateTime
+    pub entry: EventLogEntry
+}
+
+/// The choices of the log-datum, by their context tags (clause 21: log-status, notification, time-change).
+priv const DATUM_STATUS: u8 = 0
+priv const DATUM_NOTIFICATION: u8 = 1
+priv const DATUM_TIME_CHANGE: u8 = 2
+/// The highest tag number that fits the first octet of a tag.
+priv const LAST_SHORT_TAG: u8 = 14
+priv const OPENING_TAG: u8 = 0x0e
+priv const CLOSING_TAG: u8 = 0x0f
+
+/// The records that the items of a ReadRange of an Event Log are. Each record is its time (between the tags 0) and its datum
+/// (between the tags 1). A record whose time or framing cannot be read fails the page, as for a trend log (what follows could
+/// not be told from what it is); a datum that cannot be read is `EventLogEntry.Unreadable` and the rest is kept.
+priv fn event_log_records_of(items: [Value]) -> Vec<EventLogRecord> fails { BadMessage } {
+    let records: Vec<EventLogRecord> = []
+    let at: u64 = 0
+    while at < items.len() {
+        let .Constructed { number: 0, values: moment } = items[at] else { fail BadMessage { why: "a log record without its time" } }
+        if at + 1 >= items.len() { fail BadMessage { why: "a log record without its data" } }
+        let .Constructed { number: 1, values: datum } = items[at + 1] else { fail BadMessage { why: "a log record without its data" } }
+        at += 2
+        records.push(EventLogRecord { time: date_time_of(moment.view_of())?, entry: event_log_entry_of(datum.view_of()) })
+    }
+    records
+}
+
+priv fn event_log_entry_of(datum: [Value]) -> EventLogEntry {
+    try {
+        if datum.len() != 1 { fail BadMessage { why: "a log record whose data is not one choice" } }
+        match datum[0] {
+            .Tagged { number: DATUM_STATUS, octets } => EventLogEntry.Status(log_status_of(octets.view_of())?)
+            .Tagged { number: DATUM_TIME_CHANGE, octets } => EventLogEntry.TimeChange(clock_change_of(octets.view_of())?)
+            .Constructed { number: DATUM_NOTIFICATION, values } => EventLogEntry.Notification(notification_of(values.view_of())?)
+            _ => fail BadMessage { why: "a log record with data of an unknown kind" }
+        }
+    } catch {
+        BadMessage { why } => EventLogEntry.Unreadable(why.clone())
+    }
+}
+
+/// The notification whose parameters are `values`: they are put back into the octets of the service and read by the parser of
+/// notifications that are sent, so that a notification in a log is read as one that arrives.
+priv fn notification_of(values: [Value]) -> EventNotification fails { BadMessage } {
+    let octets = std.bytes.Bytes.new()
+    push_values_back(mut octets, values)?
+    let at: u64 = 0
+    take_event_notification(octets.view_of(), mut at, true)?
+}
+
+/// The octets that `values` were read from: context tags with their content, opening and closing tags around what they hold, and
+/// application values as the standard writes them. A value that cannot be written (one of a type this library does not read) fails.
+priv fn push_values_back(mut out: std.bytes.Bytes, values: [Value]) fails { BadMessage } {
+    for value in values {
+        match value {
+            .Tagged { number, octets } => {
+                if number > LAST_SHORT_TAG { fail BadMessage { why: "a context tag above 14 in a notification" } }
+                push_context_tag(mut out, number, octets.len())
+                out.push_bytes(octets.view_of())
+            }
+            .Constructed { number, values: inner } => {
+                if number > LAST_SHORT_TAG { fail BadMessage { why: "a context tag above 14 in a notification" } }
+                out.push_byte(number << 4 | OPENING_TAG)
+                push_values_back(mut out, inner.view_of())?
+                out.push_byte(number << 4 | CLOSING_TAG)
+            }
+            other => try {
+                push_value(mut out, other)?
+            } catch {
+                _ => fail BadMessage { why: "a notification holding a value that this library does not read" }
+            }
+        }
+    }
+}

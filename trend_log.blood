@@ -70,7 +70,7 @@ pub fn LogCursor.is_finished(cursor: LogCursor) -> bool {
 
 /// Records of a Trend Log (object type 20) or a Trend Log Multiple (27): one ReadRange of the log buffer, over the
 /// `range` or the whole buffer without one. The device puts as many records in as it can (`LogPage.more_items`).
-/// Another object fails with `Error.OutOfRange` and nothing is sent; an Event Log is not read.
+/// Another object fails with `Error.OutOfRange` and nothing is sent; an Event Log is read by `Client.read_event_log_records`.
 pub fn Client.read_log_records(mut client: Client, device: Device, object: ObjectId, range: Option<RangeBy>) -> LogPage needs { Wire } fails { std.sys.IoError, Error } {
     check_is_trend_log(object)?
     let page = client.read_range(device, object, PROPERTY_LOG_BUFFER, .None, range)?
@@ -85,20 +85,41 @@ pub fn Client.read_log_records(mut client: Client, device: Device, object: Objec
 /// Records the device overwrote before they could be read set `cursor.has_gap`; such a call may give no records.
 pub fn Client.read_next_log_records(mut client: Client, device: Device, mut cursor: LogCursor, per_request: u64) -> Vec<LogRecord> needs { Wire } fails { std.sys.IoError, Error } {
     check_is_trend_log(cursor.object)?
+    let .Some(step) = next_log_step(mut client, device, mut cursor, per_request)? else { return [] }
+    let records = records_of_page(step.page, cursor.object)?
+    let kept = advance_cursor(mut cursor, step, records.len())?
+    if records.len() > kept { records = records.slice(0, kept) }
+    records
+}
+
+/// What one ReadRange of a log gave that is to be read: the page, and the sequence number of its first record.
+priv struct LogStep {
+    priv page: RangePage
+    priv first: u32
+}
+
+/// The next page of the log of `cursor`, shared by the trend logs and the event logs: it asks the device for the counts at the
+/// first step, and gives `.None` when there is nothing to read now (the log is read, or the device gave nothing and the cursor went on).
+priv fn next_log_step(mut client: Client, device: Device, mut cursor: LogCursor, per_request: u64) -> Option<LogStep> needs { Wire } fails { std.sys.IoError, Error } {
     if cursor.total is .None { client.start_log(device, mut cursor)? }
-    if cursor.remaining == 0 { return [] }
+    if cursor.remaining == 0 { return .None }
     let page = client.read_page(device, mut cursor, per_request)?
     if page.items.is_empty() {
         client.skip_overwritten(device, mut cursor)?
-        return []
+        return .None
     }
     let .Some(first) = page.first_sequence else { fail Error.BadMessage { why: "a range by sequence number without the first one" } }
-    let records = records_of_page(page, cursor.object)?
-    skip_to(mut cursor, first)?
-    if records.len() > cursor.remaining { records = records.slice(0, cursor.remaining) }
-    cursor.next = sequence_after(first, records.len())
-    cursor.remaining = if page.last_item { 0 } else { cursor.remaining - records.len() }
-    records
+    .Some(LogStep { page, first })
+}
+
+/// Moves the cursor past the `found` records of `step` (after they were read, so that a failed read leaves the place as it was)
+/// and says how many of them are still wanted: the records beyond those the log held at the first step are not.
+priv fn advance_cursor(mut cursor: LogCursor, step: LogStep, found: u64) -> u64 fails { Error } {
+    skip_to(mut cursor, step.first)?
+    let kept = std.num.min(found, cursor.remaining)
+    cursor.next = sequence_after(step.first, kept)
+    cursor.remaining = if step.page.last_item { 0 } else { cursor.remaining - kept }
+    kept
 }
 
 /// Every record of a Trend Log or Trend Log Multiple, the oldest first: a loop over `read_next_log_records` with

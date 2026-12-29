@@ -132,6 +132,8 @@ priv fn shown_length(incoming: Incoming) -> u64 {
                 let records: Option<Vec<LogRecord>> = try log_records_of(page.items.view_of(), multiple)
                 for record in records ?? [] { length += record.time.show().len() + logged_length(record) }
             }
+            let events: Option<Vec<EventLogRecord>> = try event_log_records_of(page.items.view_of())
+            for record in events ?? [] { length += record.time.show().len() + event_logged_length(record) }
             length
         }
         _ => 0

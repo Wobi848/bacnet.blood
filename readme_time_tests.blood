@@ -1,0 +1,30 @@
+/// The code of docs/time.md, compiled and run here; `readme_tests.blood` checks that the page shows it word for word.
+namespace bacnet
+
+fn set_the_clock(device: bacnet.Device, local: bacnet.DateTime) -> bacnet.TimeSent needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    bacnet.send_local_time(device, local)?
+}
+
+fn clock_shows_the_minute(mut client: bacnet.Client, device: bacnet.Device, sent: bacnet.DateTime) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let clock = client.read_local_time(device)?
+    clock.year == sent.year && clock.month == sent.month && clock.day == sent.day && clock.hour == sent.hour && clock.minute == sent.minute
+}
+
+test "the time example sets the clock of a device that takes it, and the check tells one that does not" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = clock_plant(fake)?
+    let ignoring = fake.add_device(1002, "Ignoring")?
+    fake.set_property(ignoring, ignoring.id, PROPERTY_LOCAL_DATE, [Value.Date { year: 126, month: 11, day: 1, weekday: 7 }])?
+    fake.set_property(ignoring, ignoring.id, PROPERTY_LOCAL_TIME, [Value.Time { hour: 0, minute: 15, second: 30, hundredth: 25 }])?
+    fake.set_behaviour(ignoring, .Silent)?
+    let moment = DateTime { year: 126, month: 11, day: 2, weekday: UNSPECIFIED, hour: 6, minute: 30, second: 0, hundredth: 0 }
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert set_the_clock(plant, moment)? == .Unconfirmed
+        assert clock_shows_the_minute(mut client, plant, moment)?
+        assert set_the_clock(ignoring, moment)? == .Unconfirmed
+        fake.set_behaviour(ignoring, .Normal)?
+        assert !clock_shows_the_minute(mut client, ignoring, moment)?
+    }
+}

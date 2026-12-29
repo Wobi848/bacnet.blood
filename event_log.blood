@@ -1,0 +1,74 @@
+/// The records of an Event Log (object type 25): read like those of a trend log, with the same cursor and the same steps.
+namespace bacnet
+
+priv const EVENT_LOG_TYPE: u32 = 25
+
+/// How many records `read_event_log` asks for in one request: a record that holds a notification takes some 60 to 120 octets,
+/// so ten fit one APDU of 1476 with room to spare. A device with less segments the answer, gives fewer, or is asked for half as many.
+pub const EVENT_RECORDS_PER_REQUEST: u64 = 10
+
+/// Records of an event log as one ReadRange gave them; the flags are those of `RangePage`.
+pub struct EventLogPage {
+    pub records: Vec<EventLogRecord>
+    pub first_item: bool
+    pub last_item: bool
+    pub more_items: bool
+    pub first_sequence: Option<u32>
+}
+
+/// The whole of an event log.
+pub struct EventLog {
+    /// The oldest first.
+    pub records: Vec<EventLogRecord>
+    /// The device overwrote records that were still to be read.
+    pub has_gap: bool
+}
+
+/// Records of an Event Log (object type 25): one ReadRange of the log buffer, over the `range` or the whole buffer without one. The
+/// device puts as many records in as it can (`EventLogPage.more_items`). A record whose notification cannot be read is
+/// `EventLogEntry.Unreadable` and the others are kept. Another object fails with `Error.OutOfRange` and nothing is sent.
+pub fn Client.read_event_log_records(mut client: Client, device: Device, object: ObjectId, range: Option<RangeBy>) -> EventLogPage needs { Wire } fails { std.sys.IoError, Error } {
+    check_is_event_log(object)?
+    let page = client.read_range(device, object, PROPERTY_LOG_BUFFER, .None, range)?
+    let records = event_records_of_page(page, object)?
+    EventLogPage { records, first_item: page.first_item, last_item: page.last_item, more_items: page.more_items, first_sequence: page.first_sequence }
+}
+
+/// The next records of an event log, the oldest first: as `Client.read_next_log_records` does for a trend log, with the same
+/// `LogCursor` (`LogCursor.new(object)`, `LogCursor.newest(object, count)`), the same bounds and the same gaps; use
+/// `EVENT_RECORDS_PER_REQUEST` for `per_request`.
+pub fn Client.read_next_event_records(mut client: Client, device: Device, mut cursor: LogCursor, per_request: u64) -> Vec<EventLogRecord> needs { Wire } fails { std.sys.IoError, Error } {
+    check_is_event_log(cursor.object)?
+    let .Some(step) = next_log_step(mut client, device, mut cursor, per_request)? else { return [] }
+    let records = event_records_of_page(step.page, cursor.object)?
+    let kept = advance_cursor(mut cursor, step, records.len())?
+    if records.len() > kept { records = records.slice(0, kept) }
+    records
+}
+
+/// Every record of an Event Log, the oldest first: a loop over `read_next_event_records` with `EVENT_RECORDS_PER_REQUEST`. A log
+/// of more than `MAX_LOG_RECORDS` records fails with `Error.TooLarge`.
+pub fn Client.read_event_log(mut client: Client, device: Device, object: ObjectId) -> EventLog needs { Wire } fails { std.sys.IoError, Error } {
+    let cursor = LogCursor.new(object)
+    let records: Vec<EventLogRecord> = []
+    while !cursor.is_finished() {
+        let found = client.read_next_event_records(device, mut cursor, EVENT_RECORDS_PER_REQUEST)?
+        if cursor.total is .Some(total) && total > MAX_LOG_RECORDS { fail Error.TooLarge }
+        records.append_cloned(found)
+    }
+    EventLog { records, has_gap: cursor.has_gap }
+}
+
+priv fn check_is_event_log(object: ObjectId) fails { Error } {
+    if object.kind() != EVENT_LOG_TYPE { fail Error.OutOfRange }
+}
+
+priv fn event_records_of_page(page: RangePage, object: ObjectId) -> Vec<EventLogRecord> fails { Error } {
+    let records: Vec<EventLogRecord> = try {
+        event_log_records_of(page.items.view_of())?
+    } catch {
+        BadMessage { why } => fail Error.BadMessage { why: why.clone() }
+    }
+    check_item_count(page, records.len(), "records")?
+    records
+}

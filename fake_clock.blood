@@ -1,0 +1,70 @@
+/// The clock of a device of `Fake`: what TimeSynchronization and UTCTimeSynchronization do to it. Pure: no frames, no time of the
+/// machine. The clock is the Local_Date and Local_Time of the device object, with the UTC_Offset (default 0) that turns UTC into
+/// local time; daylight saving time is not known to the fake.
+namespace bacnet
+
+priv const MINUTES_PER_DAY: u64 = 1440
+/// The most minutes a UTC_Offset may be, to the west and to the east (clause 12.11); a value beyond it is not used.
+priv const MAX_UTC_OFFSET: i64 = 780
+priv const FIRST_CLOCK_YEAR: u64 = 1900
+
+/// The device with its clock set to `moment`, or `.None` when the device has no clock (no Local_Date or Local_Time) or the moment is no
+/// whole date and time: such a device ignores the request. With `utc` the moment is turned into local time by the device's UTC_Offset first.
+priv fn synchronized(device: FakeDevice, utc: bool, moment: DateTime) -> Option<FakeDevice> {
+    let object = device.objects[0]
+    if property_values(object, PROPERTY_LOCAL_DATE) is .None || property_values(object, PROPERTY_LOCAL_TIME) is .None { return .None }
+    let .Some(date) = date_of_moment(moment) else { return .None }
+    let local = DateTime { year: moment.year, month: moment.month, day: moment.day, weekday: date.weekday, hour: moment.hour, minute: moment.minute, second: moment.second, hundredth: moment.hundredth }
+    if utc {
+        let offset = property_values(object, PROPERTY_UTC_OFFSET) ?? []
+        let minutes: i64 = if offset.len() == 1 && offset[0] is .Signed(number) && number >= -MAX_UTC_OFFSET && number <= MAX_UTC_OFFSET { number } else { 0 }
+        local = shifted_by(local, 0 - minutes) ?? local
+    }
+    let changed = device.clone()
+    set_property_values(mut changed.objects[0], PROPERTY_LOCAL_DATE, [Value.Date { year: local.year, month: local.month, day: local.day, weekday: local.weekday }])
+    set_property_values(mut changed.objects[0], PROPERTY_LOCAL_TIME, [Value.Time { hour: local.hour, minute: local.minute, second: local.second, hundredth: local.hundredth }])
+    .Some(changed)
+}
+
+priv fn set_property_values(mut object: FakeObject, number: u32, values: Vec<Value>) {
+    for place in 0..object.properties.len() {
+        if object.properties[place].number == number { object.properties[place].values = values.clone() }
+    }
+}
+
+/// `moment` that many minutes later (earlier when negative), or `.None` when that is before 1900.
+priv fn shifted_by(moment: DateTime, minutes: i64) -> Option<DateTime> {
+    let year = FIRST_CLOCK_YEAR + moment.year.to_u64()
+    let into_day = moment.hour.to_u64() * 60 + moment.minute.to_u64()
+    let total = days_since_1900(year, moment.month, moment.day) * MINUTES_PER_DAY + into_day
+    let moved = if minutes >= 0 { total + minutes.cast_unsigned() } else { total.checked_sub((0 - minutes).cast_unsigned()) ?? 0 }
+    let days = moved / MINUTES_PER_DAY
+    let left = moved % MINUTES_PER_DAY
+    let (new_year, new_month, new_day) = date_after_days(days)
+    if new_year < FIRST_CLOCK_YEAR || new_year - FIRST_CLOCK_YEAR > 254 { return .None }
+    .Some(DateTime { year: (new_year - FIRST_CLOCK_YEAR).to_u8(), month: new_month, day: new_day, weekday: weekday_of(new_year, new_month, new_day), hour: (left / 60).to_u8(), minute: (left % 60).to_u8(), second: moment.second, hundredth: moment.hundredth })
+}
+
+/// How many days lie between 1900-01-01 and the date.
+priv fn days_since_1900(year: u64, month: u8, day: u8) -> u64 {
+    let days: u64 = 0
+    for earlier in FIRST_CLOCK_YEAR..year { days += if is_leap_year(earlier) { 366 } else { 365 } }
+    for before in 1..month { days += days_in_month(year, before).to_u64() }
+    days + day.to_u64() - 1
+}
+
+/// The year, month and day that lie `days` after 1900-01-01.
+priv fn date_after_days(days: u64) -> (u64, u8, u8) {
+    let left = days
+    let year = FIRST_CLOCK_YEAR
+    while left >= (if is_leap_year(year) { 366 } else { 365 }) {
+        left -= if is_leap_year(year) { 366 } else { 365 }
+        year += 1
+    }
+    let month: u8 = 1
+    while left >= days_in_month(year, month).to_u64() {
+        left -= days_in_month(year, month).to_u64()
+        month += 1
+    }
+    (year, month, (left + 1).to_u8())
+}

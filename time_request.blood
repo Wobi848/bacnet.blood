@@ -1,0 +1,30 @@
+/// TimeSynchronization and UTCTimeSynchronization (ASHRAE 135, clauses 16.7 and 16.8) as bytes: the date and time that
+/// the caller gives, checked, in the unconfirmed request. It knows no network; `send_local_time` and `send_utc_time` send it.
+namespace bacnet
+
+priv const TIME_SYNCHRONIZATION: u8 = 6
+priv const UTC_TIME_SYNCHRONIZATION: u8 = 9
+priv const UNCONFIRMED_REQUEST: u8 = 0x10
+
+/// True for a whole date and time that exists: no field `UNSPECIFIED` but the weekday, a day that the month has in that year, and a
+/// weekday that is that of the date when it is given. `send_local_time` and `send_utc_time` send no other.
+pub fn DateTime.exists(moment: DateTime) -> bool {
+    let .Some(date) = date_of_moment(moment) else { return false }
+    moment.weekday == UNSPECIFIED || moment.weekday == date.weekday
+}
+
+/// The frame of the unconfirmed request `service` (`TIME_SYNCHRONIZATION` or `UTC_TIME_SYNCHRONIZATION`) with `moment`, to
+/// a device behind a router when there is a `station`. A moment that is no whole date and time (a field that is unspecified,
+/// a month, day, hour, minute, second or hundredth that does not exist, a day that the month does not have in that year)
+/// fails with `Error.OutOfRange`, and so does a weekday that is given and is not the weekday of the date. A weekday that is
+/// `UNSPECIFIED` is worked out and sent.
+priv fn time_synchronization_frame(station: Option<Station>, service: u8, moment: DateTime) -> std.bytes.Bytes fails { Error } {
+    if !moment.exists() { fail Error.OutOfRange }
+    let .Some(date) = date_of_moment(moment) else { fail Error.OutOfRange }
+    let body = network_header(station, false)
+    body.push_byte(UNCONFIRMED_REQUEST)
+    body.push_byte(service)
+    push_value(mut body, Value.Date { year: date.year, month: date.month, day: date.day, weekday: date.weekday })?
+    push_value(mut body, Value.Time { hour: moment.hour, minute: moment.minute, second: moment.second, hundredth: moment.hundredth })?
+    framed(UNICAST, body.view_of())
+}

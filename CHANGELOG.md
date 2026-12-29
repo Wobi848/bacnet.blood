@@ -4,6 +4,29 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Event logs ([trend logs](docs/trend-logs.md#event-logs)); nothing was renamed or removed:
+
+- New: `Client.read_event_log(device, log)` (`EventLog`: `records`, `has_gap`), `Client.read_next_event_records(device, cursor, per_request)`, `Client.read_event_log_records(device, log, range)`
+  (`EventLogPage`) and `EVENT_RECORDS_PER_REQUEST` (10), for objects of type 25. They use the same `LogCursor`, the same steps, bounds (`MAX_LOG_RECORDS`) and gaps as the trend logs: the paging
+  of `Client.read_next_log_records` was split into steps that both share, and its behaviour is unchanged. Each function of one kind refuses the object of the other with `Error.OutOfRange`, nothing sent.
+- New: `EventLogRecord` (`time`, `entry`) and `EventLogEntry`: `Notification(EventNotification)` (the parameters of a ConfirmedEventNotification-Request, read by the parser that reads notifications that arrive),
+  `Status(LogStatus)`, `TimeChange(f32)` and `Unreadable(str)`: a notification that cannot be read is the problem of its record alone. A record whose time or framing cannot be read fails the page (`Error.BadMessage`), as for a trend log.
+- `bacnet_reader trend` takes `event-log,N` and shows a notification in words (the object, the states before and after, the event type, the notify type, the message).
+  `tests/logs.sh` lists the Event Log of bacnetio's plant, whose record count bacnetio witnesses; bacnet-stack 1.8.0 has none.
+- `Fake` has no logs, and so no event logs yet.
+
+Setting the time of a device ([time](docs/time.md)); nothing was renamed or removed:
+
+- New: `DateTime.exists`: whether a date and time is whole, a day of the calendar and has its right weekday; the two calls below send no other.
+- New: `send_local_time(device, local)` (TimeSynchronization) and `send_utc_time(device, utc)` (UTCTimeSynchronization), to one device, with the time the caller gives
+  as a `DateTime`: it has to be whole and to exist (no `UNSPECIFIED` field, leap years right), the weekday is worked out when `UNSPECIFIED` and has to be right when given
+  (`Error.OutOfRange`, nothing sent; a broadcast, multicast or unspecified address, the wildcard device and a whole network are `Error.OutOfRange` too). The services are unconfirmed:
+  the result is `TimeSent.Unconfirmed`, which says only that the datagram was sent; read the clock back with `Client.read_local_time`. There is no call that sets the clock of many devices
+  at once, and none that takes the time of this machine.
+- New: `PROPERTY_LOCAL_DATE`, `PROPERTY_LOCAL_TIME` and `PROPERTY_UTC_OFFSET` (public; the first two were private to the schedules).
+- `Fake`: a device that has `PROPERTY_LOCAL_DATE` and `PROPERTY_LOCAL_TIME` takes both services as its clock (UTC by its `PROPERTY_UTC_OFFSET`, no daylight saving time).
+- `bacnet_reader clock` shows the clock and, with `--set` or `--set-utc` and `--yes`, sends a time (dry run, before and after as `write`). `tests/clock.sh` sets and reads back the clock of both reference devices.
+
 WritePropertyMultiple ([writing](docs/writing.md#several-writes-in-one-request)); nothing was renamed or removed:
 
 - New: `Client.write_many(device, writes)` with `PropertyWrite` (object, property, index, values, priority; Null at a priority releases) and

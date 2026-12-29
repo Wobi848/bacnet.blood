@@ -1,0 +1,188 @@
+namespace bacnet
+
+// Reading event logs from the one in memory of simulated/logs_tests.blood (`sim_event_log`): the record with the sequence number s
+// was made at hour s % 24 and holds the notification whose time stamp is the sequence number s. The paging is that of trend logs
+// (`trend_log_tests.blood`); these tests show that an event log goes through the same steps, and what is its own.
+
+fn event_object() -> ObjectId { object_of(25, 1) }
+
+/// The sequence number a record holds in its time stamp, "gone" for one that is no notification.
+priv fn stamp_words(record: EventLogRecord) -> str {
+    match record.entry {
+        .Notification(event) => if event.time_stamp is .Sequence(number) { "$number" } else { "no sequence" }
+        .Status(_) => "status"
+        .TimeChange(_) => "clock"
+        .Unreadable(_) => "unreadable"
+    }
+}
+
+priv fn event_log_text(mut client: Client) -> str needs { Wire } {
+    try {
+        let log = client.read_event_log(plant_device(), event_object())?
+        let words = std.text.join([stamp_words(record) for record in log.records], " ")
+        if log.has_gap { "$words gap" } else { words }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+priv fn read_event_words(log: SimLog) -> str {
+    provide { Wire.Logger(log) } {
+        let client = Client.new()
+        event_log_text(mut client)
+    }
+}
+
+priv fn sequence_words(first: u64, last: u64) -> str {
+    std.text.join(["$number" for number in first..=last], " ")
+}
+
+test "the whole event log is read in order, a page at a time" {
+    assert read_event_words(sim_event_log(3)) == sequence_words(1, 3)
+    assert read_event_words(sim_event_log(100)) == sequence_words(1, 100)
+}
+
+test "an empty event log has no records and is not asked for any" {
+    let log = sent_nothing()
+    let seen = "-"
+    provide { Wire.Logger(sim_event_log(0)), Wire.Recorded(log) } {
+        let client = Client.new()
+        seen = event_log_text(mut client)
+    }
+    assert seen == ""
+    assert frames_sent(move log).len() == 1
+}
+
+test "a full buffer is read from its oldest record, a gap is said, and records added meanwhile are not waited for" {
+    let full = sim_event_log(250)
+    full.capacity = 100
+    assert read_event_words(full) == sequence_words(151, 250)
+    let growing = sim_event_log(100)
+    growing.grows = 7
+    assert read_event_words(growing) == sequence_words(1, 100)
+    for jumps in [false, true] {
+        let wrapping = sim_event_log(100)
+        wrapping.capacity = 100
+        wrapping.grows = 60
+        wrapping.jumps = jumps
+        // the first page holds 1 to 10, and 60 records are written after it: 1 to 60 are gone. The next page is 61 to 70, and after it
+        // 61 to 120 are gone, which is more than the 30 that were still to be read
+        assert read_event_words(wrapping) == "${sequence_words(1, 10)} ${sequence_words(61, 70)} gap"
+    }
+}
+
+test "a device that gives fewer records than asked, or aborts a large answer, is asked again as for a trend log" {
+    let small = sim_event_log(30)
+    small.page = 4
+    assert read_event_words(small) == sequence_words(1, 30)
+    let weak = sim_event_log(30)
+    weak.abort_above = 3
+    let log = sent_nothing()
+    let seen = ""
+    provide { Wire.Logger(weak), Wire.Recorded(log) } {
+        let client = Client.new()
+        seen = event_log_text(mut client)
+    }
+    assert seen == sequence_words(1, 30)
+    // the counts; 10 and 5 aborted; then 15 requests of 2 records
+    assert frames_sent(move log).len() == 18
+}
+
+test "a record count that lies: records that are not given fail, and a log longer than the limit is not collected" {
+    let mute = sim_event_log(10)
+    mute.hides = true
+    assert read_event_words(mute) == "the answer cannot be read (the device gives none of the records it says it has)"
+    assert read_event_words(sim_event_log(100_000)) == "the answer is too large"
+}
+
+test "thousands of records are read, and a long log in segments" {
+    let thousands = sim_event_log(3000)
+    assert read_event_words(thousands) == sequence_words(1, 3000)
+    // a record is some 60 octets: ten of them are cut into segments of 200 octets
+    let segmented = sim_event_log(2500)
+    segmented.segments = 200
+    let log = sent_nothing()
+    let seen = ""
+    provide { Wire.Logger(segmented), Wire.Recorded(log) } {
+        let client = Client.new()
+        seen = event_log_text(mut client)
+    }
+    assert seen == sequence_words(1, 2500)
+    // the counts, 250 requests, and a SegmentACK for each of the segments of them
+    assert frames_sent(move log).len() > 1000
+}
+
+test "only the newest records of an event log are read with a cursor for them, and a failed step leaves the cursor where it was" {
+    provide { Wire.Logger(sim_event_log(100_000)) } {
+        let client = Client.new()
+        let cursor = LogCursor.newest(event_object(), 3)
+        let words: Vec<str> = []
+        while !cursor.is_finished() {
+            for record in client.read_next_event_records(plant_device(), mut cursor, 2)? { words.push(stamp_words(record)) }
+        }
+        assert cursor.total == .Some(3) && !cursor.has_gap
+        assert std.text.join(words, " ") == sequence_words(99_998, 100_000)
+    }
+    let steady = sim_event_log(10)
+    steady.drops_request = .Some(1)
+    provide { Wire.Logger(steady) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let cursor = LogCursor.new(event_object())
+        let found: u64 = 0
+        let failures: u64 = 0
+        while !cursor.is_finished() && failures < 3 {
+            try {
+                found += client.read_next_event_records(plant_device(), mut cursor, 4)?.len()
+            } catch {
+                Error.NoAnswer => failures += 1
+                _ => ?
+            }
+        }
+        assert failures == 1 && found == 10
+    }
+}
+
+test "a notification that cannot be read is the problem of its record: the others of the log are kept" {
+    let spoiled = sim_event_log(20)
+    spoiled.spoils_every = 5
+    assert read_event_words(spoiled) == "1 2 3 4 unreadable 6 7 8 9 unreadable 11 12 13 14 unreadable 16 17 18 19 unreadable"
+}
+
+test "read_event_log_records gives the records of one range with its flags" {
+    provide { Wire.Logger(sim_event_log(10)) } {
+        let client = Client.new()
+        let page = client.read_event_log_records(plant_device(), event_object(), .Some(.Sequence { number: 9, count: 5 }))?
+        assert page.records.len() == 2 && stamp_words(page.records[0]) == "9"
+        assert !page.first_item && page.last_item && !page.more_items && page.first_sequence == .Some(9)
+        assert page.records[0].time.hour == 9
+    }
+}
+
+test "a record of an event log is a notification with all its fields" {
+    provide { Wire.Logger(sim_event_log(2)) } {
+        let client = Client.new()
+        let log = client.read_event_log(plant_device(), event_object())?
+        let .Notification(event) = log.records[1].entry.clone() else { return assert false }
+        assert event.object == object_of(0, 5) && event.device == object_of(8, 1001) && event.process == 7 && event.event_type == 5
+        assert event.from_state == .Some(EventState.Normal) && event.to_state == EventState.HighLimit && event.notification_class == 3
+    }
+}
+
+test "only an event log is read as one, a trend log is not read as one, and nothing is sent for another object" {
+    let log = sent_nothing()
+    let seen = ""
+    provide { Wire.Logger(sim_event_log(10)), Wire.Recorded(log) } {
+        let client = Client.new()
+        let by_trend: Option<TrendLog> = try client.read_log(plant_device(), event_object())
+        let by_trend_page: Option<LogPage> = try client.read_log_records(plant_device(), event_object(), .None)
+        let trend_as_event: Option<EventLog> = try client.read_event_log(plant_device(), trend_object())
+        let other: Option<EventLogPage> = try client.read_event_log_records(plant_device(), object_of(0, 1), .None)
+        let cursor = LogCursor.new(trend_object())
+        let stepped: Option<Vec<EventLogRecord>> = try client.read_next_event_records(plant_device(), mut cursor, 5)
+        seen = "${by_trend.is_none()} ${by_trend_page.is_none()} ${trend_as_event.is_none()} ${other.is_none()} ${stepped.is_none()}"
+    }
+    assert seen == "true true true true true"
+    assert frames_sent(move log).is_empty()
+}

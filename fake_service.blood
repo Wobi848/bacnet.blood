@@ -55,6 +55,9 @@ priv fn answer_request(mut state: FakeState, place: u64, request: FakeRequest) {
         .Write(write) => answer_write(mut state, place, request, write)
         .WriteMany(writes) => answer_write_many(mut state, place, request, writes)
         .SegmentAcknowledged { sequence } => send_segment(mut state, device, request.invoke, sequence + 1)
+        .SetClock { utc, moment } => {
+            if synchronized(device, utc, moment) is .Some(changed) { state.devices[place] = changed }
+        }
         .Unrecognized => deliver(mut state, device, reject_frame(request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
         _ => {}
     }

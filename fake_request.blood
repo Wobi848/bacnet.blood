@@ -16,6 +16,8 @@ priv struct FakeWrite {
 /// What a request asks.
 priv enum Asked {
     WhoIs { low: Option<u32>, high: Option<u32> }
+    /// A TimeSynchronization, or with `utc` a UTCTimeSynchronization (unconfirmed: nothing is answered).
+    SetClock { utc: bool, moment: DateTime }
     Read { object: ObjectId, property: u32, index: Option<u32> }
     ReadMany(Vec<ReadSpec>)
     Write(FakeWrite)
@@ -70,7 +72,14 @@ priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
     let first = take_number(frame, mut at, 1)?
     let kind = first >> 4
     if kind == 1 {
-        let asked = if take_number(frame, mut at, 1)? == WHO_IS.to_u64() { take_who_is(frame, mut at)? } else { Asked.Other }
+        let service = take_number(frame, mut at, 1)?
+        let asked = if service == WHO_IS.to_u64() {
+            take_who_is(frame, mut at)?
+        } else if service == TIME_SYNCHRONIZATION.to_u64() || service == UTC_TIME_SYNCHRONIZATION.to_u64() {
+            take_set_clock(frame, mut at, service == UTC_TIME_SYNCHRONIZATION.to_u64())?
+        } else {
+            Asked.Other
+        }
         return FakeRequest { invoke: 0, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets: frame.len() - start, network, asked }
     }
     if kind == 4 {
@@ -106,6 +115,17 @@ priv fn apdu_size_of(limits: u64) -> u64 {
 priv fn segment_count_of(limits: u64) -> Option<u64> {
     let code = (limits >> 4) & 0x07
     if code == 0 || code == 7 { .None } else { .Some(1 << code) }
+}
+
+/// The date and the time of a TimeSynchronization, one after the other as application values.
+priv fn take_set_clock(frame: [u8], mut at: u64, utc: bool) -> Asked fails { BadMessage } {
+    let date = take_value(frame, mut at)?
+    let time = take_value(frame, mut at)?
+    if at < frame.len() { fail BadMessage { why: "octets after a time" } }
+    if date is .Date { year, month, day, weekday } && time is .Time { hour, minute, second, hundredth } {
+        return .SetClock { utc, moment: DateTime { year, month, day, weekday, hour, minute, second, hundredth } }
+    }
+    fail BadMessage { why: "a time synchronization without a date and a time" }
 }
 
 /// The optional low and high limit of a Who-Is.
