@@ -72,11 +72,29 @@ pub fn Client.new() -> Client needs { Wire } {
 
 /// The device at `address`, found by asking it which device it is, for a device whose I-Am does not arrive.
 pub fn Client.identify(mut client: Client, address: std.sys.SocketAddr) -> Device needs { Wire } fails { std.sys.IoError, Error } {
-    let unknown = Device { id: ANY_DEVICE, address, station: .None, max_apdu: .None }
+    client.identify_at(address, .None)?
+}
+
+/// The device at `station`, behind the router at `router`, found as `identify` does it: the wildcard device
+/// object is read through the router. For a device behind a router whose I-Am does not arrive. It fails
+/// with `Error.OutOfRange` (and sends nothing) for a network that is not 1 to 65,534 and for a station
+/// address that is empty (that would be a broadcast) or longer than 7 octets, and with `Error.NoAnswer`
+/// when the router passes nothing on. Only the answer of that station through that router counts.
+pub fn Client.identify_behind(mut client: Client, router: std.sys.SocketAddr, station: Station) -> Device needs { Wire } fails { std.sys.IoError, Error } {
+    if station.network < LOWEST_NETWORK || station.network > HIGHEST_NETWORK { fail Error.OutOfRange }
+    if station.address.is_empty() || station.address.len() > MAX_STATION_OCTETS { fail Error.OutOfRange }
+    client.identify_at(router, .Some(station.clone()))?
+}
+
+/// The longest address of a station (clause 6.2.2: a MAC address of up to 7 octets).
+priv const MAX_STATION_OCTETS: u64 = 7
+
+priv fn Client.identify_at(mut client: Client, address: std.sys.SocketAddr, station: Option<Station>) -> Device needs { Wire } fails { std.sys.IoError, Error } {
+    let unknown = Device { id: ANY_DEVICE, address, station: station.clone(), max_apdu: .None }
     let values = client.read(unknown, ANY_DEVICE, PROPERTY_OBJECT_IDENTIFIER, .None)?
     if values.len() == 1 && values[0] is .Object(id) && id.kind() == DEVICE_TYPE {
-        let device = Device { id, address, station: .None, max_apdu: .None }
-        return Device { id, address, station: .None, max_apdu: client.read_max_apdu(device)? }
+        let device = Device { id, address, station: station.clone(), max_apdu: .None }
+        return Device { id, address, station: station.clone(), max_apdu: client.read_max_apdu(device)? }
     }
     fail Error.BadMessage { why: "the answer does not name a device" }
 }

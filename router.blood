@@ -113,3 +113,29 @@ priv fn note_rejection(mut rejections: Vec<Rejection>, move rejection: Rejection
 priv fn is_router_answer(incoming: Incoming) -> bool {
     incoming.answer is .RouterTo { .. } || incoming.answer is .RouterRejected { .. }
 }
+
+/// Which router leads to one network, as a search for it found out. Nothing here proves that a router is
+/// one: any host on the network can send an I-Am-Router-To-Network (the standard has no way to tell), so
+/// a single answer is the word of whoever sent it, and a second one is a conflict to settle, not a choice
+/// to make silently.
+pub enum RouterToNetwork {
+    /// Exactly one router named the network.
+    One(Router)
+    /// No router named the network within the time; the routers that rejected a message to it are told (they
+    /// are not routers to it).
+    Nobody { rejections: Vec<Rejection> }
+    /// Two or more routers named the network, in the order of their first answer. The library does not
+    /// choose; so does a router that is not one (a forged answer) show up here.
+    Several(Vec<Router>)
+}
+
+/// Asks which router leads to `network` (1 to 65,534; another number fails with `Error.OutOfRange` and
+/// nothing is sent) as `search_routers` does, sent to `target` as `delivery` says, and waits `wait_ns`
+/// for the answers; an answer that comes later is not heard. It is `search_routers` for one network,
+/// told in three cases: one router, none, several.
+pub fn find_router(target: std.sys.SocketAddr, delivery: Delivery, network: u16, wait_ns: u64) -> RouterToNetwork needs { Wire } fails { std.sys.IoError, Error } {
+    let found = search_routers(target, delivery, .Some(network), wait_ns)?
+    if found.routers.len() == 1 { return .One(found.routers[0].clone()) }
+    if found.routers.is_empty() { return .Nobody { rejections: found.rejections } }
+    .Several(found.routers)
+}

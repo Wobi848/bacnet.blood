@@ -92,3 +92,42 @@ fn who_has_this_name(target: std.sys.SocketAddr, name: str) -> Vec<bacnet.Holder
 Answers are untrusted: at most 1,024 routers (and as many rejections), 65,534 networks of one router, and 4,096 holders are
 kept, and a frame that cannot be read is skipped. `bacnet.ObjectId.parse` reads "analog-input,1", "analog-input 1" and
 "0,1" (and gives `.None` for any other text), which is how the example tells an object from a name.
+
+## A network's devices without naming its router
+
+If you know the number of a network but not the router, `bacnet.find_router(target, delivery, network, wait_ns)` asks
+(`search_routers` for that one network) and says what it found, in a `RouterToNetwork` of its own: `One(router)`,
+`Nobody { rejections }` (a router that rejected a message to the network is in the list, and is not a router to it), or
+`Several(routers)`. The library never picks one of several; a router that answers after `wait_ns` is not heard.
+`network` is 1 to 65,534; another number fails with `Error.OutOfRange` and nothing is sent.
+
+`bacnet.search_remote_network(target, delivery, network, wait_ns)` goes on: with exactly one router, it sends the Who-Is of
+that network to the router's address (a unicast: that address has just said it reaches the network, no broadcast of
+the subnet is needed, and no other host is asked) and returns `RemoteSearch.Devices { router, devices }`. The
+devices' `address` is the router's and their `station` is set; an answer from another address or from another
+network is not listed. A router that names the network and passes nothing on gives an empty list. With none or
+several routers it returns `NoRouter { rejections }` or `SeveralRouters(routers)` and sends no Who-Is: choose a router
+and call `search_for` with it. The call waits up to twice `wait_ns`.
+
+For a device whose I-Am does not arrive, `client.identify_behind(router, station)` reads the wildcard device object
+through the router, as `identify` does without one. A network outside 1 to 65,534 and a station address that is empty
+(that would be a broadcast) or longer than 7 octets fail with `Error.OutOfRange` and send nothing.
+
+```rust
+fn find_the_devices_of_a_network(target: std.sys.SocketAddr, network: u16) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    match move bacnet.search_remote_network(target, .Broadcast, network, 3_000_000_000)? {
+        .Devices { devices, .. } => devices
+        .NoRouter { .. } => []
+        .SeveralRouters(_) => []
+    }
+}
+
+fn identify_behind_a_router(mut client: bacnet.Client, router: std.sys.SocketAddr) -> bacnet.Device needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.identify_behind(router, bacnet.Station { network: 42, address: [9] })?
+}
+```
+
+**Nobody proves who sent an I-Am-Router-To-Network.** BACnet has no authentication here: any host of the subnet can
+say it is the router to a network, and a forged answer is one more entry in the list (so it shows up as `Several`, or as
+the one router if it is the only or the first to answer in a quiet network). Use the result as a hint, check a device by
+what it is (its object identifier, its name), and fix the router's address yourself where that matters.

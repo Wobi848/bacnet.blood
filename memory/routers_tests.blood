@@ -1,0 +1,107 @@
+/// A network in memory with routers on it, for the search for the router of a network and for the devices
+/// behind it: what the client sends is answered by `routing_replies`, each answer with the time it arrives.
+/// Network 42 holds the plant (device 1001, station 9). Time is virtual and moves only while the client waits.
+namespace bacnet
+
+/// What the routers do in a test.
+@derive(Copy, Eq)
+pub enum Routing {
+    /// The router at 10.0.0.2 names networks 42 and 7 and passes everything on.
+    OneRouter
+    /// The same, and a second router at 10.0.0.3 names 42 too.
+    TwoRouters
+    /// The router names 42 twice, in two answers, one of them listing it twice.
+    NamesTwice
+    /// Nobody answers a question for routers.
+    NoRouter
+    /// The router at 10.0.0.4 rejects a message to 42 (the network is not reachable).
+    Rejecting
+    /// The router answers `LATE_ROUTER_NS` after the question, later than a test waits.
+    LateRouter
+    /// The router names 42 but answers no Who-Is and no read.
+    PassesNothing
+    /// The router names 42; besides its I-Am a host at 10.0.0.66 sends I-Ams of its own, for network 42 and for
+    /// network 99, and a router frame that names network 8.
+    Forger
+    /// The router names 42; the plant's I-Am comes a second time from a station that is not the plant's.
+    WrongStation
+}
+
+pub const LATE_ROUTER_NS: u64 = 5_000_000_000
+
+priv struct RoutedState {
+    now: u64
+    inbox: Vec<(u64, Datagram)>
+    read: u64
+}
+
+pub layer Wire.Routed(routing: Routing): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<RoutedState>> =
+        std.sync.Shared.new_mutex<RoutedState>(RoutedState { now: 0, inbox: [], read: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<RoutedState, ()>(state) { mut memory =>
+            for reply in routing_replies(routing, to, frame) { memory.inbox.push((memory.now + reply.0, reply.1.clone())) }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<RoutedState, Option<Datagram>>(state) { mut memory =>
+            let deadline = memory.now + timeout_ns
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .Some(entry) && entry.0 <= deadline {
+                memory.read += 1
+                if entry.0 > memory.now { memory.now = entry.0 }
+                return .Some(entry.1.clone())
+            }
+            memory.now = deadline
+            .None
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<RoutedState, u64>(state) { mut memory => memory.now }
+    }
+}
+
+priv fn plant_station() -> Station { Station { network: 42, address: [9] } }
+
+priv fn is_who_is_router(frame: [u8]) -> bool {
+    frame.len() >= 7 && frame[5] == 0x80 && frame[6] == 0
+}
+
+/// The network a Who-Is-Router-To-Network asks for; `.None` for every network.
+priv fn asked_network(frame: [u8]) -> Option<u16> {
+    if frame.len() >= 9 { .Some(((frame[7].to_u16()) << 8) | frame[8].to_u16()) } else { .None }
+}
+
+priv fn named(from: u8, networks: [u16]) -> (u64, Datagram) {
+    (0, Datagram { from: address(from), frame: router_frame(networks) })
+}
+
+priv fn routing_replies(routing: Routing, to: std.sys.SocketAddr, frame: [u8]) -> Vec<(u64, Datagram)> {
+    if frame.len() < 7 { return [] }
+    if is_who_is_router(frame) {
+        let asks_for_42 = asked_network(frame) is .None || asked_network(frame) == .Some(42)
+        return match routing {
+            .OneRouter | .PassesNothing | .WrongStation => [named(2, [42, 7])]
+            .Forger => [named(2, [42, 7]), (0, Datagram { from: address(66), frame: router_frame([8]) })]
+            .TwoRouters => [named(2, [42, 7]), named(3, [42])]
+            .NamesTwice => [named(2, [42]), named(2, [42, 42])]
+            .NoRouter => []
+            .Rejecting => if asks_for_42 { [(0, Datagram { from: address(4), frame: rejection_frame(1, 42) })] } else { [] }
+            .LateRouter => [(LATE_ROUTER_NS, Datagram { from: address(2), frame: router_frame([42]) })]
+        }
+    }
+    if to != address(2) || routing is .PassesNothing { return [] }
+    // a Who-Is for network 42 (destination header 0x20, then the network number)
+    if frame[5] == 0x20 && number_at(frame, 6, 2) != 42 { return [] }
+    let replies = behind_router(to, frame)
+    let timed: Vec<(u64, Datagram)> = []
+    if is_who_is(frame) && routing is .Forger {
+        timed.push((0, Datagram { from: address(66), frame: i_am(666, .Some(plant_station())) }))
+        timed.push((0, Datagram { from: address(2), frame: i_am(667, .Some(Station { network: 99, address: [1] })) }))
+    }
+    if is_who_is(frame) && routing is .WrongStation {
+        timed.push((0, Datagram { from: address(2), frame: i_am(668, .Some(Station { network: 43, address: [9] })) }))
+    }
+    for reply in replies { timed.push((0, reply.clone())) }
+    timed
+}
