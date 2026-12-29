@@ -2,5 +2,5 @@ Package {
     name: "bacnet"
     version: "0.4.0"
     caps: [.Net, .Clock]
-    test_caps: [.Fs]
+    test_caps: [.Fs, .Scheduler]
 }
