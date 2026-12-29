@@ -161,7 +161,7 @@ priv fn sim_range_answer(behaviour: SimSchedule, invoke: u8, object: ObjectId, p
     let total = if never_ends { 1_000_000 } else { elements.len() }
     let given = if first > total { 0 } else { std.num.min(count, total - first + 1) }
     let items: Vec<u8> = []
-    for at in first..first + given { items.append_cloned(sim_element(behaviour, property, elements.clone(), at)) }
+    for at in first..first + given { items.append_cloned(sim_element(behaviour, property, elements, at)) }
     let last = !never_ends && first + given > total
     let octets = std.bytes.Bytes.new()
     octets.push_byte(0x0c)

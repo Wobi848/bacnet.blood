@@ -100,7 +100,8 @@ fn decided_value() -> str {
             let at = DateTime { year: 126, month: 12, day: 24, weekday: UNSPECIFIED, hour: 12, minute: 0, second: 0, hundredth: 0 }
             schedule.value_at([holidays], at).show()
         } catch {
-            error => "failed"
+            std.sys.IoError { .. } => "network"
+            error => error.show()
         }
     }
     frames_sent(move log)

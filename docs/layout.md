@@ -25,6 +25,9 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `acknowledge_request.blood` | AcknowledgeAlarm: its parameters |
 | | `event_notification.blood` | the confirmed and unconfirmed event notifications, `EventNotification` |
 | | `event_values.blood` | `EventValues`, the typed event values of a notification |
+| | `calendar_entry.blood` | `CalendarDate`, `TimeOfDay`, `DateRange`, `WeekAndDay`, `CalendarEntry`: dates with their wildcards |
+| | `schedule_object.blood` | `Schedule`, `Calendar`, `SpecialEvent`, `TimeValue`, `PropertyReference`: their properties as typed values |
+| | `schedule_now.blood` | `Schedule.value_at`: the value of a schedule at a moment (clause 12.24), a pure function |
 | | `query.blood` | `Query`, `InstanceRange`, `RemoteNetwork`: what a search asks |
 | | `bvlc.blood` | the BACnet/IP functions of a BBMD and a foreign device, as bytes |
 | | `segment.blood` | putting the segments of an answer together |
@@ -48,10 +51,11 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `alarms.blood` | `Client.read_alarms` (GetEventInformation with its paging, GetAlarmSummary) |
 | | `acknowledge.blood` | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` |
 | | `events.blood` | `Client.accept_events`, `ignore_events`, `next_event` |
+| | `schedules.blood` | `Client.read_schedule`, `Client.read_calendar`, `Client.read_local_time`: by index and by position when a device cannot send a property whole |
 
 `examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/`, the tests of the client's faults in `client/`.
-`readme_tests.blood` holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood` and `alarm_mutation_tests.blood` the changed frames,
+`readme_tests.blood` holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.

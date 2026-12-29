@@ -35,8 +35,8 @@ frames (ReadPropertyMultiple, the BBMD functions, the network layer) is private 
 tests/simulators.sh
 ```
 
-builds the example `bacnet_reader`, then runs six parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh` and `tests/alarms.sh`. It takes
+builds the example `bacnet_reader`, then runs seven parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh` and `tests/schedules.sh`. It takes
 about a minute and a half. It first lists everything this machine lacks, then stops.
 
 What it needs:
@@ -62,7 +62,7 @@ no other machine:
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`).
 
 ## What the parts check
 
@@ -111,6 +111,17 @@ standard): the confirmed one is answered with a SimpleACK, the unconfirmed one i
 another process are neither shown nor answered. Event types other than out of range, stranger frames, routers and paging that
 never ends are covered by the unit tests (`event_notification_tests.blood`, `alarms_tests.blood`, `events_tests.blood`,
 `alarm_mutation_tests.blood`).
+
+`tests/schedules.sh` reads schedules and a calendar with `bacnet_reader schedule` and compares them with what bacnetio's web server
+reads from the same device: bacnetio's plant has a Schedule with a week from Monday to Friday and the server of bacnet-stack a
+Schedule with an empty week and a Calendar without dates. The week day by day and the number of exceptions must be the
+same, and the value that the reader works out for the device's own clock must be the Present_Value that the device reports.
+Hand-written cases with `--at` (the second of a change, Friday night into Saturday, the default, a time that does not exist) must
+come out as written, bacnetio's web server writes a new Saturday to its plant (a simulator, in the namespace) and the reader must show it and
+follow it, and a calendar that the plant does not have, and an object that is no schedule, must be refused in words. **Not checked against
+any reference device: exceptions and the dates of a calendar**, which neither device has and which this library cannot write; they are
+covered by the unit tests and the device in memory (`schedule_now_tests.blood`, `schedules_tests.blood`, `simulated/schedules_tests.blood`,
+`schedule_mutation_tests.blood`).
 
 `tests/subnets.sh` builds three subnets joined by a router (`ip_forward`, which does not forward broadcasts) and runs
 two servers of bacnet-stack 1.8.0, the first of which is a BBMD as well (it was built with BBMD support; no

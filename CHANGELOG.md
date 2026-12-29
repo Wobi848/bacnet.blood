@@ -4,6 +4,25 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Schedules and calendars, only reading (writing them is not there yet):
+
+- `Client.read_schedule` and `Client.read_calendar` read a Schedule (type 17) and a Calendar (type 6) as typed values
+  (`Schedule`, `Calendar`, `ScheduleReading`, `CalendarReading`, `SpecialEvent`, `ExceptionPeriod`, `TimeValue`,
+  `PropertyReference`, `CalendarEntry`, `CalendarDate`, `TimeOfDay`, `DateRange`, `WeekAndDay`) with the wildcards of dates and times
+  kept. What cannot be read is a `Problem` and the rest goes on; `complete` says whether what decides the value was read whole.
+  A device that cannot send a property whole is read by index (the week, the exceptions) or by position with ReadRange (the dates,
+  the references), up to `MAX_SCHEDULE_ELEMENTS`. `Client.read_local_time` reads the clock of a device.
+- `Schedule.value_at` says which value a schedule has at a date and time, by clause 12.24 (effective period, exceptions by
+  priority, calendars given by the caller, the week, the default), as a pure function (`ScheduleNow`, `ScheduleSource`). What the
+  rules do not settle here is `ScheduleNow.Unclear` with the reason, never a guess: docs/schedules.md lists the cases.
+- `bacnet_reader schedule` shows the week, the exceptions and the value now (or at `--at`) of a schedule in words, or the dates of
+  a calendar. It reads only.
+- `tests/schedules.sh`: both reference devices compared with what bacnetio reads (the week, the number of exceptions, the value
+  now against the device's Present_Value, a Saturday that bacnetio writes to its plant, a calendar). No reference device has an
+  exception or a calendar with dates: those are checked in memory only.
+- `docs/schedules.md`; the changed frames of schedules in `schedule_mutation_tests.blood`.
+- No public name was renamed or removed. `Answer` is unchanged.
+
 Alarms and events, only reading, receiving and acknowledging:
 
 - `Client.read_alarms` lists the objects of a device that are in an alarm or have one to acknowledge and gives an `AlarmList`
