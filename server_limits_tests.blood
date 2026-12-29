@@ -1,0 +1,49 @@
+/// The bounds on what a server sends.
+namespace bacnet
+
+test "a rate lets its number through in any second and no more" {
+    let rate = new_rate(3)
+    for now in [0u64, 10, 20] { assert rate_allows(mut rate, now) }
+    assert !rate_allows(mut rate, 999_999_999)
+    assert rate_allows(mut rate, 1_000_000_000)
+    assert !rate_allows(mut rate, 1_000_000_009)
+    assert rate_allows(mut rate, 1_000_000_010)
+}
+
+test "a server answers 100 requests in a second and drops the rest" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let frame = server_frame(0x0a, 4, READ_AI1)
+    let answered: u64 = 0
+    for place in 0..150u64 {
+        if ask_at(server, address_of(10), frame.view_of(), place) is .Some(_) { answered += 1 }
+    }
+    assert answered == 100
+    assert ask_at(server, address_of(10), frame.view_of(), 1_000_000_000) is .Some(_)
+}
+
+test "a server sends ten I-Am and I-Have in a second, announcements among them" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let who_is = server_frame(0x0b, 0, b"\x10\x08")
+    let who_has = server_frame(0x0b, 0, b"\x10\x07\x2c\x00\x00\x00\x01")
+    let answered: u64 = 0
+    for _ in 0..8u64 {
+        if ask(server, who_is.view_of()) is .Some(_) { answered += 1 }
+        if ask(server, who_has.view_of()) is .Some(_) { answered += 1 }
+    }
+    assert answered == 10
+    let log = sent_nothing()
+    provide { Wire.Memory(.Healthy), Wire.Recorded(log) } {
+        assert (try server.announce()) is .Ok(_)
+    }
+    assert frames_sent(move log).is_empty()
+    // searches that are not answered take nothing of the hundred: ninety reads are still answered
+    for _ in 0..200u64 { assert ask(server, who_is.view_of()) is .None }
+    let read = server_frame(0x0a, 4, READ_AI1)
+    let reads: u64 = 0
+    for _ in 0..100u64 {
+        if ask(server, read.view_of()) is .Some(_) { reads += 1 }
+    }
+    assert reads == 90
+}

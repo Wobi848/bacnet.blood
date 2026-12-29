@@ -1,7 +1,5 @@
 namespace bacnet
 
-priv const PROPERTY_SYSTEM_STATUS: u32 = 112
-priv const PROPERTY_POLARITY: u32 = 84
 priv const PROPERTY_NOTIFY_TYPE: u32 = 72
 priv const PROPERTY_ALARM_VALUE: u32 = 6
 priv const PROPERTY_EVENT_TYPE: u32 = 37

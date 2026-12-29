@@ -1,0 +1,61 @@
+/// Who-Is and Who-Has.
+namespace bacnet
+
+fn who(server: Server, function: u8, apdu: [u8]) -> Option<Outgoing> {
+    ask(server, server_frame(function, 0, apdu).view_of())
+}
+
+test "a Who-Is is answered for a range that holds the device, broadcast to a broadcast and alone to one" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let device = ObjectId.new(DEVICE_TYPE, 1001)?
+    assert who(server, 0x0b, b"\x10\x08") is .Some(sent) && sent.to == address_of(255) && sent.frame[1] == 0x0b && parse(sent.frame.view_of())?.answer is .IAm { device: found, max_apdu, vendor } && found == device && max_apdu == 1476 && vendor == 260
+    assert who(server, 0x0a, b"\x10\x08") is .Some(alone) && alone.to == address_of(10) && alone.frame[1] == 0x0a
+    // 1000 to 1002, 1001 to 1001; then 1002 to 1003 and 0 to 1000
+    assert who(server, 0x0b, b"\x10\x08\x0a\x03\xe8\x1a\x03\xea") is .Some(_)
+    assert who(server, 0x0b, b"\x10\x08\x0a\x03\xe9\x1a\x03\xe9") is .Some(_)
+    assert who(server, 0x0b, b"\x10\x08\x0a\x03\xea\x1a\x03\xeb") is .None
+    assert who(server, 0x0b, b"\x10\x08\x09\x00\x1a\x03\xe8") is .None
+}
+
+test "a Who-Is of a router or a BBMD is answered where it came from" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let routed: Vec<u8> = [0x81, 0x0b, 0, 0, 1, 0x08, 0, 5, 1, 9, 0x10, 0x08]
+    routed.put_u16_be(2, routed.len().to_u16())
+    assert ask(server, routed.view_of()) is .Some(sent) && sent.to == address_of(10) && sent.frame[1] == 0x0a && sent.frame[5..11] == b"\x20\x00\x05\x01\x09\xff"
+    let forwarded: Vec<u8> = [0x81, 0x04, 0, 0, 192, 0, 2, 7, 0xba, 0xc0, 1, 0, 0x10, 0x08]
+    forwarded.put_u16_be(2, forwarded.len().to_u16())
+    assert ask(server, forwarded.view_of()) is .Some(far) && far.to == address_of(255) && far.frame[1] == 0x0b
+    // a forwarded frame that says it is from the server itself is its own
+    let own: Vec<u8> = [0x81, 0x04, 0, 0, 192, 0, 2, 5, 0xba, 0xc0, 1, 0, 0x10, 0x08]
+    own.put_u16_be(2, own.len().to_u16())
+    assert ask(server, own.view_of()) is .None
+    let both: Vec<u8> = [0x81, 0x04, 0, 0, 192, 0, 2, 7, 0xba, 0xc0, 1, 0x08, 0, 5, 1, 9, 0x10, 0x08]
+    both.put_u16_be(2, both.len().to_u16())
+    assert ask(server, both.view_of()) is .Some(behind) && behind.to == address_of(7)
+}
+
+test "a Who-Has is answered for an object of the server by identifier or name, in range" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let device = ObjectId.new(DEVICE_TYPE, 1001)?
+    let ai = ObjectId.new(0, 1)?
+    assert who(server, 0x0b, b"\x10\x07\x2c\x00\x00\x00\x01") is .Some(sent) && sent.to == address_of(255) && parse(sent.frame.view_of())?.answer is .IHave { device: found, object, name } && found == device && object == ai && name == .Some("Supply air")
+    assert who(server, 0x0b, b"\x10\x07\x3d\x05\x00Pump") is .Some(pump) && parse(pump.frame.view_of())?.answer is .IHave { object, .. } && object == ObjectId.new(5, 1)?
+    assert who(server, 0x0b, b"\x10\x07\x3d\x0c\x00Boiler room") is .Some(boiler) && parse(boiler.frame.view_of())?.answer is .IHave { object, .. } && object == device
+    assert who(server, 0x0b, b"\x10\x07\x2c\x00\x00\x00\x02") is .None
+    assert who(server, 0x0b, b"\x10\x07\x3d\x05\x00Nope") is .None
+    assert who(server, 0x0b, b"\x10\x07\x0a\x03\xea\x1a\x03\xeb\x2c\x00\x00\x00\x01") is .None
+}
+
+test "announce sends one I-Am to the broadcast address" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let log = sent_nothing()
+    provide { Wire.Memory(.Healthy), Wire.Recorded(log) } {
+        assert (try server.announce()) is .Ok(_)
+    }
+    let sent = frames_sent(move log)
+    assert sent.len() == 1 && sent[0][1] == 0x0b && parse(sent[0].view_of())?.answer is .IAm { .. }
+}

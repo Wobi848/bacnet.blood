@@ -1,0 +1,23 @@
+/// Requests that are cut, repeated, flipped or random, to a whole server: it does not trap, every answer is a frame
+/// within its size, and it goes to no broadcast address but an I-Am or an I-Have. The seeds are fixed.
+namespace bacnet
+
+priv const SERVER_MUTATION_SEEDS: u64 = 4000
+
+test "changed requests to a server never trap and are answered within the limits" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let requests = requests_to_read()
+    let answered: u64 = 0
+    for seed in 0..SERVER_MUTATION_SEEDS {
+        let rng = std.rand.seeded(seed)
+        let changed = if rng.below(8) == 0 { random_request(mut rng) } else { mutated(requests[rng.below(requests.len())].view_of(), mut rng) }
+        // a second apart, so that the limits do not hide what is sent
+        let .Some(sent) = ask_at(server, address_of(10), changed.view_of(), seed * NANOS_PER_SECOND) else { continue }
+        answered += 1
+        assert sent.frame.len() <= 1500
+        let answer = parse(sent.frame.view_of())?.answer
+        if sent.to == address_of(255) { assert answer is .IAm { .. } || answer is .IHave { .. } }
+    }
+    assert answered > 100
+}

@@ -1,0 +1,18 @@
+/// What an object of a server holds, by its type.
+namespace bacnet
+
+test "the properties of an object depend on its type, and none is named twice" {
+    for kind in [0u32, 1, 2, 3, 4, 5] {
+        let value: Value = if kind < 3 { .Real(1.0) } else { .Enumerated(0) }
+        let object = point(kind, 1, "x", value)?
+        let numbers = object_property_numbers(object)
+        for number in numbers.required {
+            assert object_value(object, number) is .Some(_)
+            assert !numbers.optional.contains(number)
+        }
+        assert numbers.required.contains(PROPERTY_UNITS) == (kind < 3)
+        assert numbers.required.contains(PROPERTY_POLARITY) == (kind == 3 || kind == 4)
+        assert numbers.required.contains(PROPERTY_PRIORITY_ARRAY) == (kind == 1 || kind == 4)
+        assert numbers.optional.is_empty()
+    }
+}

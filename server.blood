@@ -1,0 +1,143 @@
+/// A device that others find and read: its options, its objects, and `serve`, which answers while the program calls it.
+/// The library sends nothing unasked but the I-Am the program asks for with `announce`. See docs/device.md.
+namespace bacnet
+
+/// The most objects a server holds beside its device object.
+priv const MAX_SERVER_OBJECTS: u64 = 256
+/// The most octets of a name or another text of the server.
+priv const MAX_SERVER_TEXT: u64 = 255
+
+/// What a `Server` is and where it is. The texts are at most 255 octets.
+pub struct ServerOptions {
+    /// The device instance, 0 to 4,194,302, unique on the network.
+    pub instance: u32
+    /// The name of the device object; 1 octet or more.
+    pub name: str
+    /// The vendor identifier that ASHRAE assigned to you; there is no default.
+    pub vendor_identifier: u16
+    pub vendor_name: str = ""
+    pub model_name: str
+    pub firmware_revision: str
+    pub application_software_version: str
+    pub description: str = ""
+    /// The address the server is at, the one of its `Wire`: datagrams from it are not answered.
+    pub address: std.sys.SocketAddr
+    /// Where an I-Am that is broadcast goes, the broadcast address of the subnet or 255.255.255.255.
+    pub broadcast: std.sys.SocketAddr
+    /// The largest APDU the server takes and sends: 50, 128, 206, 480, 1024 or 1476 (the sizes of clause 20.1.2.5); less on a network that is smaller, as MS/TP (480).
+    pub max_apdu: u64 = MAX_APDU_OCTETS
+}
+
+priv struct ServerState {
+    priv options: ServerOptions
+    priv objects: Vec<ServerObject>
+    /// The Database_Revision: it grows with every object added.
+    priv revision: u64
+    priv replies: Rate
+    priv announcements: Rate
+}
+
+/// The handle of a device. Build it with `Server.new` and `add`, answer with `serve` (or `Wire.Serving`), and end it with
+/// `Server.close`; the line after `Server.new` is best `defer Server.close(move server)`, because a handle that is not
+/// closed is refused by the compiler.
+pub linear struct Server {
+    priv state: std.sync.Shared<std.sync.Mutex<ServerState>>
+}
+
+/// A device without objects. It fails with `Error.OutOfRange` for an instance above 4,194,302, a name that is empty, a
+/// text above 255 octets and a `max_apdu` that is none of its sizes.
+pub fn Server.new(options: ServerOptions) -> Server fails { Error } {
+    if options.instance >= MAX_OBJECT_INSTANCE || options.name.is_empty() { fail Error.OutOfRange }
+    for text in [options.name.clone(), options.vendor_name.clone(), options.model_name.clone(), options.firmware_revision.clone(), options.application_software_version.clone(), options.description.clone()] {
+        if text.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
+    }
+    if !is_apdu_size(options.max_apdu) { fail Error.OutOfRange }
+    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND) }
+    Server { state: std.sync.Shared.new_mutex<ServerState>(state) }
+}
+
+/// Whether a request or an I-Am can name `octets` as the size of an APDU.
+priv fn is_apdu_size(octets: u64) -> bool {
+    for size in APDU_SIZES {
+        if size == octets { return true }
+    }
+    false
+}
+
+/// Ends the server and frees what it holds.
+pub fn Server.close(move server: Server) {
+    let Server { state } = move server
+    match std.sync.Shared.try_unwrap_mutex<ServerState>(move state) {
+        .Ok(_) => {}
+        .Err(handle) => std.sync.Shared.release_mutex<ServerState>(move handle)
+    }
+}
+
+/// Adds an object. It fails with `Error.OutOfRange` for a type that is not served, an instance above 4,194,302, a name
+/// that is empty, above 255 octets or in use, an identifier in use, a description above 255 octets, a present value of
+/// the wrong type and for a 257th object; with `Error.Unwritable` for a number that is not finite.
+pub fn Server.add(server: Server, object: ServerObject) fails { Error } {
+    let kind = object.id.kind()
+    if !is_served_type(kind) || object.id.instance() >= MAX_OBJECT_INSTANCE { fail Error.OutOfRange }
+    if object.name.is_empty() || object.name.len() > MAX_SERVER_TEXT || object.description.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
+    check_present_value(kind, object.present_value)?
+    std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
+        if state.objects.len() >= MAX_SERVER_OBJECTS || state.options.name == object.name { return .Err(Error.OutOfRange) }
+        for known in state.objects {
+            if known.id == object.id || known.name == object.name { return .Err(Error.OutOfRange) }
+        }
+        state.objects.push(object.clone())
+        state.revision += 1
+        .Ok(())
+    }?
+}
+
+/// Sets the Present_Value of an input or a value object, as the program reads it from its sensor. It fails with
+/// `Error.OutOfRange` for an object the server does not have, for an output (which its Relinquish_Default and its
+/// priority array decide) and for a value of the wrong type, with `Error.Unwritable` for a number that is not finite.
+pub fn Server.set_value(server: Server, object: ObjectId, value: Value) fails { Error } {
+    if is_output_type(object.kind()) { fail Error.OutOfRange }
+    check_present_value(object.kind(), value)?
+    std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
+        let .Some(place) = server_place(state, object) else { return .Err(Error.OutOfRange) }
+        state.objects[place].present_value = value.clone()
+        .Ok(())
+    }?
+}
+
+/// Sends one I-Am to the broadcast address, unless ten I-Am and I-Have were sent in the second before.
+pub fn Server.announce(server: Server) needs { Wire } fails { std.sys.IoError } {
+    let now = Wire.now()
+    let outgoing = std.sync.Shared.with_mutex<ServerState, Option<Outgoing>>(server.state) { mut state =>
+        if !rate_allows(mut state.announcements, now) || !rate_allows(mut state.replies, now) { return .None }
+        .Some(Outgoing { to: state.options.broadcast, frame: i_am_of(state, .Broadcast, .None) })
+    }
+    if outgoing is .Some(datagram) { Wire.send(datagram.to, datagram.frame.view_of())? }
+}
+
+/// Receives and answers until `timeout_ns` have passed on the clock of the `Wire`. While the program does not call it,
+/// nobody is answered. An answer that cannot be sent is lost, like one on the network; a `Wire` that cannot receive fails.
+pub fn Server.serve(server: Server, timeout_ns: u64) needs { Wire } fails { std.sys.IoError } {
+    let start = Wire.now()
+    let end = if timeout_ns > std.u64.MAX - start { std.u64.MAX } else { start + timeout_ns }
+    loop {
+        let now = Wire.now()
+        if now >= end { return }
+        if Wire.receive(end - now)? is .Some(datagram) { answer_datagram(server, datagram, false) }
+    }
+}
+
+/// Answers one datagram over the `Wire`, when there is something to answer. `layered`: a client shares the `Wire`.
+priv fn answer_datagram(server: Server, datagram: Datagram, layered: bool) needs { Wire } {
+    let now = Wire.now()
+    let outgoing = std.sync.Shared.with_mutex<ServerState, Option<Outgoing>>(server.state) { mut state =>
+        server_answer(mut state, datagram.from, datagram.frame.view_of(), now, layered)
+    }
+    // the sender of a request may be made up, and its address one that cannot be sent to
+    if outgoing is .Some(reply) {
+        match try Wire.send(reply.to, reply.frame.view_of()) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    }
+}

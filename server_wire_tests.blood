@@ -1,0 +1,73 @@
+/// The server beside a client: `Wire.Serving` answers what is for the device and hands everything on.
+namespace bacnet
+
+/// A ConfirmedCOVNotification, which is for a client.
+const NOTIFICATION: [u8; 6] = [0x00, 0x05, 0x02, 0x01, 0x09, 0x00]
+
+/// A network that delivers a Who-Is, a read and a notification, and notes what is sent.
+layer Wire.Asking(log: std.sync.Shared<std.sync.Mutex<Vec<Datagram>>>): Wire {
+    let waiting: std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>> = std.sync.Shared.new_mutex<Vec<Vec<u8>>>([server_frame(0x0a, 4, NOTIFICATION), server_frame(0x0a, 4, READ_AI1), server_frame(0x0b, 0, b"\x10\x08")])
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<Vec<Datagram>, ()>(log) { mut sent => sent.push(Datagram { from: to, frame: frame.to_vec() }) }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<Vec<Vec<u8>>, Option<Datagram>>(waiting) { mut frames =>
+            if frames.is_empty() { return .None }
+            .Some(Datagram { from: address_of(10), frame: frames.pop() ?? [] })
+        }
+    }
+    fn now() -> u64 { 0 }
+}
+
+test "the layer answers what arrives and passes every datagram on unchanged" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let log: std.sync.Shared<std.sync.Mutex<Vec<Datagram>>> = std.sync.Shared.new_mutex<Vec<Datagram>>([])
+    provide { Wire.Asking(log), Wire.Serving(server) } {
+        assert (try Wire.receive(10)) is .Ok(.Some(first)) && first.frame == server_frame(0x0b, 0, b"\x10\x08")
+        assert (try Wire.receive(10)) is .Ok(.Some(second)) && second.frame == server_frame(0x0a, 4, READ_AI1)
+        assert (try Wire.receive(10)) is .Ok(.Some(third)) && third.frame == server_frame(0x0a, 4, NOTIFICATION)
+        assert (try Wire.receive(10)) is .Ok(.None)
+        assert (try Wire.send(address_of(20), b"\x01")) is .Ok(_)
+    }
+    let sent = std.sync.Shared.with_mutex<Vec<Datagram>, Vec<Datagram>>(log) { mut all => all.clone() }
+    std.sync.Shared.release_mutex<Vec<Datagram>>(move log)
+    assert sent.len() == 3 && sent[0].from == address_of(255) && sent[1].from == address_of(10) && sent[2].from == address_of(20)
+}
+
+test "serve answers until the time is up" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let log = sent_nothing()
+    provide { Wire.Memory(.Healthy), Wire.Recorded(log) } {
+        assert (try server.serve(5_000)) is .Ok(_)
+        assert Wire.now() == 5_000
+    }
+    assert frames_sent(move log).is_empty()
+}
+
+test "serve sends the answers of what arrives" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let log: std.sync.Shared<std.sync.Mutex<Vec<Datagram>>> = std.sync.Shared.new_mutex<Vec<Datagram>>([])
+    provide { Wire.Asking(log), Wire.Ticking } {
+        assert (try server.serve(10)) is .Ok(_)
+    }
+    let sent = std.sync.Shared.with_mutex<Vec<Datagram>, Vec<Datagram>>(log) { mut all => all.clone() }
+    std.sync.Shared.release_mutex<Vec<Datagram>>(move log)
+    // without a client beside it, the notification is rejected
+    assert sent.len() == 3
+}
+
+/// Time that moves one nanosecond with every look at the clock.
+layer Wire.Ticking: Wire needs { Wire } {
+    let clock: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } { Wire.send(to, frame)? }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } { Wire.receive(timeout_ns)? }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<u64, u64>(clock) { mut time =>
+            time += 1
+            time
+        }
+    }
+}
