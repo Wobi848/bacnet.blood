@@ -59,6 +59,9 @@ test "a schedule that the device cannot send whole is read by index and by posit
         let (word, problems, frames) = read_schedule_of(behaviour)
         if behaviour == .Small {
             assert word == WHOLE_SCHEDULE && problems.is_empty()
+        } else {
+            // the gap is in the third exception: the rest is read on, and the schedule says it is not whole
+            assert word.ends_with("; false") && problems.len() == 1
         }
     }
     let (_, _, frames) = read_schedule_of(.Small)
@@ -205,4 +208,43 @@ fn clock_of(behaviour: SimSchedule) -> str {
 test "the clock of a device is its local date and time" {
     assert clock_of(.Whole) == "2026-11-02 (Mon) 06:00:00.00"
     assert clock_of(.Silent) == "no answer"
+}
+
+test "a ReadRange answer whose count does not fit its items is a problem, and the count is not trusted" {
+    for behaviour in [SimSchedule.CountHuge, SimSchedule.CountZero, SimSchedule.CountMore] {
+        let (word, problems, frames) = read_calendar_of(behaviour)
+        assert word == "; now true; false"
+        assert problems == ["calendar 1: property 23[1]: the answer cannot be read (the count of elements does not fit the elements)"]
+        // the whole list, then 16, 8 and 4 dates, then the present value: no more is asked after the lie
+        assert frames == 5
+        let (_, schedule_problems, _) = read_schedule_of(behaviour)
+        assert schedule_problems == ["schedule 1: property 54[1]: the answer cannot be read (the count of elements does not fit the elements)"]
+    }
+}
+
+test "a week that does not have seven days, or a day that comes with no values, is a problem and the schedule is not whole" {
+    let (short, short_problems, _) = read_schedule_of(.ShortWeek)
+    assert short.ends_with("; false")
+    assert short_problems == ["schedule 1: property 123: the answer cannot be read (a week of 6 days)"]
+    let (long, long_problems, _) = read_schedule_of(.LongWeek)
+    assert long.ends_with("; false")
+    assert long_problems == ["schedule 1: property 123: the answer cannot be read (a week of 8 days)"]
+    let (empty, empty_problems, _) = read_schedule_of(.EmptyDay)
+    assert empty.ends_with("; false")
+    assert empty_problems == ["schedule 1: property 123[3]: the answer cannot be read (an element without values)"]
+}
+
+test "a date that changes while the clock is read is read again, and a clock that never settles is an error" {
+    // at midnight the date is the first, then the second: the time that was read between belongs to the second
+    assert clock_of(.Midnight) == "2026-11-02 (Mon) 06:00:00.00"
+    assert clock_of(.Turning).contains("changes while it is read")
+}
+
+test "a clock that does not change is asked for its date, its time and its date again" {
+    let log = sent_nothing()
+    provide { Wire.Scheduled(.Whole), Wire.Recorded(log) } {
+        let client = Client.new()
+        let _: Option<DateTime> = try client.read_local_time(schedule_device())
+    }
+    assert frames_sent(move log).len() == 3
 }

@@ -124,7 +124,7 @@ priv fn records_of_page(page: RangePage, object: ObjectId) -> Vec<LogRecord> fai
     } catch {
         BadMessage { why } => fail Error.BadMessage { why: why.clone() }
     }
-    if records.len() != page.item_count { fail Error.BadMessage { why: "the count of records does not fit the records" } }
+    check_item_count(page, records.len(), "records")?
     records
 }
 

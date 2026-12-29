@@ -33,6 +33,13 @@ pub enum RangeBy {
     Time { time: DateTime, count: i16 }
 }
 
+/// A page's count of items must be that of the items it holds: a device that says otherwise is not trusted, and what the
+/// count would have steered (where the next request starts, whether the list is at its end) is not decided from it.
+/// `what` names the items in the reason.
+priv fn check_item_count(page: RangePage, found: u64, what: str) fails { Error } {
+    if found != page.item_count { fail Error.BadMessage { why: "the count of $what does not fit the $what" } }
+}
+
 /// What a device answered to a ReadRange.
 pub struct RangePage {
     /// The result holds the first item of the list.

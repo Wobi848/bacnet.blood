@@ -31,13 +31,16 @@ months 13 and 14 (odd, even) and the days 32, 33 and 34 (last, odd, even) are ke
 gives `*-even-last`. A `CalendarEntry` is a date, a `Range` of dates or a `WeekAndDay`; an exception's period is such an
 entry or the object of a Calendar (`ExceptionPeriod.Calendar`).
 
+A week that does not have seven days, or a day that is answered with no values, is a problem and the schedule is not complete.
 A device that cannot send the exceptions, the week, the date list or the references whole (it aborts, or says the answer is
 too large) is not given up: an array (the week, the exceptions) is read by index, the length first, and a list (the
 dates, the references) by position with ReadRange, 16 elements at a time and fewer when that is still too much. Not more than
 `MAX_SCHEDULE_ELEMENTS` (256) elements are read piece by piece; a longer one is read as far as that and is a problem, so
 that the schedule or calendar is not complete. A device that does not answer, cannot be reached, or has no such object
 fails the whole call, as `Client.read` does; an object of another type fails with `Error.OutOfRange` and nothing is
-sent. `client.read_local_time(device)` gives the clock the schedules of the device go by (Local_Date and Local_Time).
+sent. A ReadRange answer whose count of items does not fit the items it holds is not trusted: it is a problem and the list is
+read no further. `client.read_local_time(device)` gives the clock the schedules of the device go by (Local_Date and Local_Time);
+the date is read again after the time and all is read again, three times at most, when it changed in between (at midnight).
 
 ## The value at a moment
 
@@ -52,36 +55,43 @@ fn value_now(mut client: bacnet.Client, device: bacnet.Device, schedule: bacnet.
 
 `schedule.value_at(calendars, moment)` is a pure function: no network, no clock. The moment is a `DateTime` of the
 device's local time with every field but the weekday given (the weekday is worked out from the date); the calendars are
-those the caller has read for the exceptions that name one. The answer is `ScheduleNow.Value { value, source }`, with
-the source (`OutsideEffectivePeriod`, `Default`, `Weekly { weekday }` or `Exception { index, priority }`), or
-`ScheduleNow.Unclear(why)`. The rules it follows, from clause 12.24 of ASHRAE 135:
+those the caller has read for the exceptions that name one. The answer is one of
 
-- Outside the effective period (its first and last day are in it) the schedule has its default value. A bound that is all
-  wildcards means no bound.
-- On a day for which exceptions apply, the one with the lowest priority number counts (1 is the highest), and in it the
-  latest change that has come. An exception applies on the dates of its entry or, when it names a Calendar, on
-  any date of that calendar. A date entry matches field by field with its wildcards (month 13 odd, 14 even; day 32 the last
-  day of the month, 33 odd, 34 even); a week of the month is 1 for the days 1 to 7, 2 for 8 to 14 and so on to 5.
-- Otherwise the changes of the day of the week count, the latest that has come. A change counts from its own time on, to
-  the hundredth of a second. A day does not take over the last value of the day before.
-- Where nothing has come, the schedule has its default value.
+- `ScheduleNow.Value { value, source }`, the source being `Default`, `Weekly { weekday }` or `Exception { index, priority }`;
+- `ScheduleNow.NotActive`: the date is outside the effective period (see below);
+- `ScheduleNow.Unclear(why)`.
+
+The rules are those of clause 12.24 of ASHRAE 135, as explained in the interpretations IC 135-2008-2, IC 135-2010-1 and
+IC 135-2010-8 and in addendum 135-2020bv; they are put here in our own words:
+
+- The **current value of a list** of changes (the changes of a day of the week, or of an exception) is its latest change at
+  or before the moment; a change counts from its own time on, to the hundredth of a second. When no change has come yet, or the
+  latest one is a change to `Null`, the list has **no** current value.
+- Inside the effective period (its first and last day are in it; a bound that is all wildcards means no bound) all exceptions
+  that apply to the day are tried by priority, 1 first, and those of one priority by their place in the list, the lower first.
+  **The first with a current value decides.** One without (nothing yet, or `Null`) is passed over to the next exception, then
+  the day of the week, then the default value.
+- An exception applies on the dates of its entry or, when it names a Calendar, on any date of that calendar. A date entry
+  matches field by field with its wildcards (month 13 odd, 14 even; day 32 the last day of the month, 33 odd, 34 even). A week
+  of the month is 1 for the days 1 to 7, 2 for 8 to 14 and so on to 5; **6 is the last seven days of the month**, whatever its
+  length (22 to 28 of 28 days, 25 to 31 of 31).
+- The day of the week works the same way: its current value, else the default value. A day never takes over the value of
+  the day before. A default value of `Null` is a value, `Value.Null`.
+- **Outside the effective period** the schedule is not active. By IC 135-2010-8 it then does not work out its value and its
+  Present_Value stays what it was; so `value_at` gives `NotActive` and not a value, and the reader says so in words.
 
 What it does **not** decide, and says so with `Unclear` instead of guessing; there is no test that says otherwise:
 
 - a schedule that was not read whole, or a moment that is not one existing date and time (a wildcard, February 30, 24:00);
-- an exception that names a Calendar that was not given, or was not read whole;
-- a date range of which one bound is only partly a wildcard, and a date entry with a code the function does not know, among
-  them the code 6 of the week of the month (the last seven days), whose reading is not settled here;
-- two exceptions of the same priority on the same day;
-- an exception that applies to the day but has no change yet at this time: the standard's rule for what counts then is not
-  settled here, so the function does not fall back to a lower priority or to the week;
-- two changes of one list at the same time, and a change time with a wildcard;
-- nothing applies and the schedule has no default value;
-- what a change to `Null` does: it is given as `Value.Null`, and that it lets go of what the schedule controls is
-  not worked out.
+- a date range of which one bound is only partly a wildcard (also for the effective period);
+- a change time with a wildcard in a list that is looked at, and two changes of that list at the same latest time;
+- an exception that could matter but cannot be told: its calendar was not given or not read whole, or its date entry has a
+  code unknown here, among them the codes 7 to 9 of the week of the month. It matters only when no exception that ranks before
+  it has already decided, so the same exception is harmless behind one that decides (the tests try both orders);
+- nothing has a current value and the schedule has no default value.
 
 The cases of the tests are written out by hand (the week boundary from Sunday to Monday, the second at which a change
-counts, the first and last day of a period, leap years, the wildcards above).
+counts, the first and last day of a period, leap years, the months of 28 to 31 days, the wildcards above).
 
 ## The reader
 
@@ -92,14 +102,16 @@ bacnet_reader schedule ADDRESS calendar,1
 
 The first shows the effective period, the default, what it controls, the week day by day, the exceptions by number and the
 value, at `--at` (the device's date and time) or at the device's own clock; the calendars that the exceptions name are
-read for that. The second lists the dates of a Calendar. Problems and calendars that cannot be read are lines on stderr.
+read for that. The second lists the dates of a Calendar. Problems, and calendars that cannot be read (with the reason), are
+lines on stderr. Outside the effective period the value line says "not active".
 Neither writes anything.
 
 ## What was checked
 
 In memory, with a device built octet by octet (`simulated/schedules_tests.blood`): all properties, a device that
 sends too much for one answer, a day and an exception that cannot be read, no exceptions, silence, no such object, an
-exception schedule of 100,000 exceptions and a date list that never ends, and the frames changed (`schedule_mutation_tests.blood`).
+exception schedule of 100,000 exceptions and a date list that never ends, counts of items that lie, a week of six or eight days,
+a day with no values, a clock that turns over midnight, and the frames changed (`schedule_mutation_tests.blood`).
 Against the reference devices (`tests/schedules.sh`, [testing](testing.md)): bacnetio's plant (a week from Monday to
 Friday) and the server of bacnet-stack (an empty week and a Calendar without dates) are read, the week and the number of
 exceptions are compared with what bacnetio reads, and the value for the device's own clock with the Present_Value

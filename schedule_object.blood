@@ -171,15 +171,16 @@ priv fn priority_of(octets: [u8]) -> u8 fails { BadMessage } {
 }
 
 /// The properties a schedule writes to: object (tag 0), property (1), perhaps an index (2) and a device (3), one list
-/// element after the other. An element that cannot be read is a problem, and the rest of the values are not read.
-priv fn references_of(object: ObjectId, values: Vec<Value>, mut problems: Vec<Problem>) -> Vec<PropertyReference> {
+/// element after the other; the first of them is the element `first_index` of the list. An element that cannot be read is a
+/// problem, and the rest of the values are not read.
+priv fn references_of(object: ObjectId, values: Vec<Value>, first_index: u32, mut problems: Vec<Problem>) -> Vec<PropertyReference> {
     let references: Vec<PropertyReference> = []
     let at: u64 = 0
     while at < values.len() {
         match try take_reference(values, mut at) {
             .Ok(reference) => references.push(reference)
             .Err(error) => {
-                problems.push(element_problem(object, PROPERTY_LIST_OF_OBJECT_PROPERTY_REFERENCES, (references.len() + 1).to_u32(), error))
+                problems.push(element_problem(object, PROPERTY_LIST_OF_OBJECT_PROPERTY_REFERENCES, first_index + references.len().to_u32(), error))
                 return references
             }
         }

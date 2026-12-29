@@ -24,6 +24,22 @@ pub enum SimSchedule {
     Unending
     /// As `Small`, and the answer for the third exception is an Error PDU.
     GapInArray
+    /// As `Small`, and every ReadRange answer says its count is the greatest number there is.
+    CountHuge
+    /// As `Small`, and every ReadRange answer says it has no items though it gives some.
+    CountZero
+    /// As `Small`, and every ReadRange answer says it has twelve more items than it gives.
+    CountMore
+    /// The week has six days, sent whole.
+    ShortWeek
+    /// The week has eight days, sent whole.
+    LongWeek
+    /// As `Small`, and the third day of the week is answered with no values.
+    EmptyDay
+    /// The date of the clock is the first of November in its first answer and the second in all that follow, as at midnight.
+    Midnight
+    /// The date of the clock is a day later with every answer.
+    Turning
 }
 
 const SCHEDULE_OBJECT: u32 = 17
@@ -49,6 +65,8 @@ priv fn sim_week(behaviour: SimSchedule) -> Vec<Vec<u8>> {
     let days = [sim_working_day(), sim_working_day(), sim_working_day(), sim_working_day(), sim_working_day(), b"\x0e\x0f".to_vec(), b"\x0e\x0f".to_vec()]
     // a time without its value
     if behaviour == .Flawed { days[1] = b"\x0e\xb4\x06\x00\x00\x00\x0f".to_vec() }
+    if behaviour == .ShortWeek { return days[0..6].to_vec() }
+    if behaviour == .LongWeek { return [days[0].clone(), days[1].clone(), days[2].clone(), days[3].clone(), days[4].clone(), days[5].clone(), days[6].clone(), days[0].clone()] }
     days.to_vec()
 }
 
@@ -108,7 +126,7 @@ priv fn sim_is_big(property: u8) -> bool {
 }
 
 priv fn sim_is_small(behaviour: SimSchedule) -> bool {
-    behaviour == .Small || behaviour == .Endless || behaviour == .Unending || behaviour == .GapInArray
+    behaviour == .Small || behaviour == .Endless || behaviour == .Unending || behaviour == .GapInArray || behaviour == .CountHuge || behaviour == .CountZero || behaviour == .CountMore || behaviour == .EmptyDay
 }
 
 /// The length that the device says an array has: 100000 for the exceptions of an `Endless` device.
@@ -150,6 +168,7 @@ priv fn sim_read_answer(behaviour: SimSchedule, invoke: u8, object: ObjectId, pr
     if at == 0 { return complex_ack(invoke, object, property, .Some(0), sim_unsigned(length).view_of(), .None) }
     if at > length { return error_ack(invoke, 2, 42) }
     if behaviour == .GapInArray && property == 38 && at == 3 { return error_ack(invoke, 2, 27) }
+    if behaviour == .EmptyDay && property == 123 && at == 3 { return complex_ack(invoke, object, property, .Some(at), [], .None) }
     complex_ack(invoke, object, property, .Some(at), sim_element(behaviour, property, elements, at).view_of(), .None)
 }
 
@@ -172,22 +191,39 @@ priv fn sim_range_answer(behaviour: SimSchedule, invoke: u8, object: ObjectId, p
     if last { flags |= 0x40 }
     if !last { flags |= 0x20 }
     octets.push_byte(flags)
-    octets.push_byte(0x49)
-    octets.push_byte(given.to_u8())
+    match behaviour {
+        .CountHuge => {
+            octets.push_bytes([0x4d, 8])
+            octets.push_bytes([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])
+        }
+        .CountZero => octets.push_bytes([0x49, 0])
+        .CountMore => octets.push_bytes([0x49, (given + 12).to_u8()])
+        _ => octets.push_bytes([0x49, given.to_u8()])
+    }
     octets.push_byte(0x5e)
     octets.push_bytes(items.view_of())
     octets.push_byte(0x5f)
     ack(invoke, 26, octets.view_of(), .None)
 }
 
+/// The date of the clock at its `reads`-th answer (from 0), 2026-11-01 being a Sunday.
+priv fn sim_clock_date(behaviour: SimSchedule, reads: u64) -> Vec<u8> {
+    let day = if behaviour == .Turning { 1 + reads } else if reads == 0 { 1 } else { 2 }
+    [0xa4u8, 0x7e, 0x0b, day.to_u8(), ((day + 5) % 7 + 1).to_u8()].to_vec()
+}
+
 /// What the device answers to a request, or `.None`.
-priv fn sim_schedule_answers(behaviour: SimSchedule, frame: [u8]) -> Option<Vec<u8>> {
+priv fn sim_schedule_answers(behaviour: SimSchedule, frame: [u8], mut date_reads: u64) -> Option<Vec<u8>> {
     if behaviour == .Silent { return .None }
     let start = apdu_start(frame)
     let invoke = invoke_of(frame)
     let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
     let property = frame[start + 10]
     if behaviour == .NoObject || (object.kind() != SCHEDULE_OBJECT && object.kind() != CALENDAR_OBJECT && object.kind() != DEVICE_OBJECT) { return .Some(error_ack(invoke, 1, 31)) }
+    if is_read_property(frame) && object.kind() == DEVICE_OBJECT && property == 56 && (behaviour == .Midnight || behaviour == .Turning) {
+        date_reads += 1
+        return .Some(complex_ack(invoke, object, property, .None, sim_clock_date(behaviour, date_reads - 1).view_of(), .None))
+    }
     if is_read_property(frame) {
         let index_length = if frame.len() > start + 11 && frame[start + 11] & 0xf8 == 0x28 { (frame[start + 11] & 7).to_u64() } else { 0 }
         let index: Option<u64> = if index_length > 0 && frame.len() >= start + 12 + index_length { .Some(number_at(frame, start + 12, index_length)) } else { .None }
@@ -206,14 +242,16 @@ priv struct SchedulerState {
     now: u64
     inbox: Vec<Datagram>
     read: u64
+    /// How many times the date of the clock was asked.
+    date_reads: u64
 }
 
 /// The network with the one device that has the schedule and the calendar, at the plant's address.
 pub layer Wire.Scheduled(behaviour: SimSchedule): Wire {
-    let state: std.sync.Shared<std.sync.Mutex<SchedulerState>> = std.sync.Shared.new_mutex<SchedulerState>(SchedulerState { now: 0, inbox: [], read: 0 })
+    let state: std.sync.Shared<std.sync.Mutex<SchedulerState>> = std.sync.Shared.new_mutex<SchedulerState>(SchedulerState { now: 0, inbox: [], read: 0, date_reads: 0 })
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
         std.sync.Shared.with_mutex<SchedulerState, ()>(state) { mut memory =>
-            if sim_schedule_answers(behaviour, frame) is .Some(answer) { memory.inbox.push(Datagram { from: to, frame: answer.clone() }) }
+            if sim_schedule_answers(behaviour, frame, mut memory.date_reads) is .Some(answer) { memory.inbox.push(Datagram { from: to, frame: answer.clone() }) }
         }
     }
     fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {

@@ -118,13 +118,16 @@ priv fn read_calendars(mut client: bacnet.Client, device: bacnet.Device, schedul
     let calendars: Vec<bacnet.Calendar> = []
     for named in calendars_named(schedule) {
         if calendars.len() >= MOST_CALENDARS { break }
-        let reading: Option<bacnet.CalendarReading> = try client.read_calendar(device, named)
-        if reading is .Some(read) {
-            for problem in read.problems { std.sys.Stdio.eprintln("bacnet_reader: ${problem.show()}") }
+        let failure = try {
+            let read = client.read_calendar(device, named)?
+            for problem in read.problems { std.sys.Stdio.eprintln("bacnet_reader: ${bacnet.printable_text(problem.show())}") }
             calendars.push(read.calendar.clone())
-        } else {
-            std.sys.Stdio.eprintln("bacnet_reader: the calendar ${named.show()} cannot be read")
+            ""
+        } catch {
+            std.sys.IoError { .. } => "the network failed"
+            error => error.show()
         }
+        if !failure.is_empty() { std.sys.Stdio.eprintln("bacnet_reader: the calendar ${named.show()} cannot be read: ${bacnet.printable_text(failure)}") }
     }
     calendars
 }

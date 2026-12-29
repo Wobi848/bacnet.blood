@@ -78,7 +78,7 @@ test "values that are no whole number of exceptions are a problem" {
 test "the properties a schedule writes to have an object, a property, perhaps an index and a device" {
     let problems: Vec<Problem> = []
     let octets = b"\x0c\x00\x40\x00\x01\x19\x55\x0c\x00\x40\x00\x02\x19\x55\x29\x03\x3c\x02\x00\x03\xe9".to_vec()
-    let references = references_of(object_of(17, 1), schedule_values(octets.view_of()), mut problems)
+    let references = references_of(object_of(17, 1), schedule_values(octets.view_of()), 1, mut problems)
     assert problems.is_empty() && references.len() == 2
     assert references[0].show() == "analog-output 1 property 85"
     assert references[1].show() == "analog-output 2 property 85[3] of device 1001"
@@ -87,8 +87,16 @@ test "the properties a schedule writes to have an object, a property, perhaps an
 test "a reference that cannot be read ends the list with a problem" {
     let problems: Vec<Problem> = []
     let octets = b"\x0c\x00\x40\x00\x01\x19\x55\x0c\x00\x40\x00\x02".to_vec()
-    let references = references_of(object_of(17, 1), schedule_values(octets.view_of()), mut problems)
+    let references = references_of(object_of(17, 1), schedule_values(octets.view_of()), 1, mut problems)
     assert references.len() == 1 && problems.len() == 1 && problems[0].index == .Some(2)
+}
+
+test "the problem of a reference read in pieces has the index of the element in the whole list" {
+    let problems: Vec<Problem> = []
+    let octets = b"\x0c\x00\x40\x00\x01\x19\x55\x0c\x00\x40\x00\x02".to_vec()
+    // this piece starts at the element 5, so its second element is the sixth
+    let references = references_of(object_of(17, 1), schedule_values(octets.view_of()), 5, mut problems)
+    assert references.len() == 1 && problems.len() == 1 && problems[0].index == .Some(6)
 }
 
 test "the dates of a calendar are read one by one, and a bad one is a problem" {

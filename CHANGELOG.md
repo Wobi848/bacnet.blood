@@ -12,9 +12,13 @@ Schedules and calendars, only reading (writing them is not there yet):
   kept. What cannot be read is a `Problem` and the rest goes on; `complete` says whether what decides the value was read whole.
   A device that cannot send a property whole is read by index (the week, the exceptions) or by position with ReadRange (the dates,
   the references), up to `MAX_SCHEDULE_ELEMENTS`. `Client.read_local_time` reads the clock of a device.
-- `Schedule.value_at` says which value a schedule has at a date and time, by clause 12.24 (effective period, exceptions by
-  priority, calendars given by the caller, the week, the default), as a pure function (`ScheduleNow`, `ScheduleSource`). What the
-  rules do not settle here is `ScheduleNow.Unclear` with the reason, never a guess: docs/schedules.md lists the cases.
+- `Schedule.value_at` says which value a schedule has at a date and time, by clause 12.24 (exceptions by priority, the first
+  with a current value deciding, calendars given by the caller, the week, the default), as a pure function (`ScheduleNow`,
+  `ScheduleSource`). Outside the effective period it gives `ScheduleNow.NotActive`, not a value. What the rules do not settle
+  here is `ScheduleNow.Unclear` with the reason, never a guess: docs/schedules.md lists the cases.
+- A ReadRange answer whose count does not fit its items is a problem (for schedules, calendars and now also for trend logs),
+  a week without seven days or a day without values makes a schedule incomplete, and `Client.read_local_time` reads again
+  when the date changed while it was read.
 - `bacnet_reader schedule` shows the week, the exceptions and the value now (or at `--at`) of a schedule in words, or the dates of
   a calendar. It reads only.
 - `tests/schedules.sh`: both reference devices compared with what bacnetio reads (the week, the number of exceptions, the value
