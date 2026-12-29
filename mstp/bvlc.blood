@@ -30,7 +30,16 @@ pub fn address_of(station: u8) -> std.sys.SocketAddr {
     std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: station.to_u32() }, NAMED_PORT)
 }
 
-/// The station an address of `address_of` names; `BROADCAST` for an address of another family.
+/// The station an address of `address_of` names, `.None` for every other address: the layer refuses to send to
+/// those, so that nothing meant for one host goes to the whole trunk.
+priv fn station_at(address: std.sys.SocketAddr) -> Option<u8> {
+    let .V4 { ip, port } = address else { return .None }
+    if port != NAMED_PORT || ip.addr > BROADCAST.to_u32() { return .None }
+    .Some(ip.addr.to_u8())
+}
+
+/// The station an address of `address_of` names; `BROADCAST` for an address of another family. It does not
+/// tell whether `address_of` made the address: an IPv4 address of a host gives the number of its last octet.
 pub fn station_of(address: std.sys.SocketAddr) -> u8 {
     match address {
         .V4 { ip, .. } => (ip.addr & 0xff).to_u8()
