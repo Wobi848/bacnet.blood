@@ -1,0 +1,186 @@
+namespace bacnet
+
+// `Client.restore_device` against the device in memory of simulated/backup_tests.blood.
+
+/// A backup of the device of `sim_backup`, with other content.
+priv fn wanted_backup() -> Backup {
+    let files: Vec<BackupFile> = [
+        BackupFile { file: object_of(10, 1), content: .Octets(b"new configuration".to_vec()) }
+        BackupFile { file: object_of(10, 2), content: .Records(two_backed_records()) }
+    ]
+    Backup { device: object_of(8, PLANT_INSTANCE), vendor: 7, model: "Box", files }
+}
+
+priv fn two_backed_records() -> Vec<Vec<u8>> {
+    let records: Vec<Vec<u8>> = []
+    records.push(b"one".to_vec())
+    records.push(b"two".to_vec())
+    records
+}
+
+/// What a restore comes to, in words.
+priv fn restore_word(mut client: Client, device: Device, backup: Backup, target: RestoreTarget) -> str needs { Wire } {
+    try {
+        "restored, ${mode_word(client.restore_device(device, backup, .None, target, BackupLimits.default())?)}"
+    } catch {
+        failure => backup_failure_words(failure)
+    }
+}
+
+/// What the files of the device hold: each as it is read.
+priv fn held_files(mut client: Client) -> str needs { Wire } {
+    try {
+        let first = client.read_file(backed_device(), object_of(10, 1), 10_000)?
+        let second = client.read_record_file(backed_device(), object_of(10, 2), 10_000)?
+        "${std.text.from_utf8_lossy(first.view_of())}|${["${std.text.from_utf8_lossy(record.view_of())}" for record in second].len()}"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+/// What a restore of `backup` into `device` comes to, the mode afterwards, the states sent and the number of writes.
+priv fn restore_of(device: SimBackup, backup: Backup, target: RestoreTarget) -> (str, u64, Vec<u8>, u64) {
+    let mode = counted()
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Backed(device, mode), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        word = restore_word(mut client, backed_device(), backup, target)
+    }
+    let frames = frames_sent(move log)
+    let states = states_sent(frames)
+    let writes = [1u8 for frame in frames if is_request_for(frame.view_of(), 7) || is_request_for(frame.view_of(), 15) || is_request_for(frame.view_of(), 10)].len()
+    (word, final_count(move mode), states, writes)
+}
+
+test "a restore starts, empties and writes every file, and ends" {
+    let mode = counted()
+    let word = ""
+    let held = ""
+    provide { Wire.Backed(sim_backup(), mode) } {
+        let client = Client.new()
+        word = restore_word(mut client, backed_device(), wanted_backup(), .SameDevice)
+        held = held_files(mut client)
+    }
+    assert word == "restored, left"
+    assert held == "new configuration|2"
+    assert final_count(move mode) == 0
+}
+
+test "a restore sends start restore and end restore" {
+    let (word, mode, states, _) = restore_of(sim_backup(), wanted_backup(), .SameDevice)
+    assert word == "restored, left" && mode == 0 && states == [4, 5]
+}
+
+test "another device is refused before anything is changed" {
+    let device = sim_backup()
+    device.vendor = 8
+    let (word, mode, states, writes) = restore_of(device, wanted_backup(), .SameDevice)
+    assert word == "identity, other device 8 Box, not started" && mode == 0 && states.len() == 0 && writes == 0
+
+    let other = sim_backup()
+    other.model = "Crate"
+    let (model, _, sent, none) = restore_of(other, wanted_backup(), .SameDevice)
+    assert model == "identity, other device 7 Crate, not started" && sent.len() == 0 && none == 0
+
+    let elsewhere = wanted_backup()
+    elsewhere.device = object_of(8, 4)
+    let (identifier, _, started, _) = restore_of(sim_backup(), elsewhere, .SameDevice)
+    assert identifier == "identity, other device 7 Box, not started" && started.len() == 0
+}
+
+test "the caller's yes writes into another device" {
+    let device = sim_backup()
+    device.vendor = 8
+    let (word, _, states, _) = restore_of(device, wanted_backup(), .AnyDevice)
+    assert word == "restored, left" && states == [4, 5]
+}
+
+test "a file the device does not have is created" {
+    let device = sim_backup()
+    device.instances = [1]
+    let files: Vec<SimFile> = [sim_file(10)]
+    device.files = files
+    let backup = wanted_backup()
+    let added: Vec<BackupFile> = [BackupFile { file: object_of(10, 9), content: .Octets(b"made".to_vec()) }]
+    backup.files = added
+    let (word, mode, states, writes) = restore_of(device, backup, .SameDevice)
+    assert word == "restored, left" && mode == 0 && states == [4, 5] && writes == 2
+}
+
+test "a file that cannot be emptied and stays longer fails the restore, which is aborted" {
+    let device = sim_backup()
+    device.fixed_size = true
+    let (word, mode, states, _) = restore_of(device, wanted_backup(), .SameDevice)
+    assert word == "files 1, other size 17 700, left" && mode == 0 && states == [4, 6]
+}
+
+test "a file that cannot be emptied but grows is written" {
+    let device = sim_backup()
+    device.fixed_size = true
+    let backup = wanted_backup()
+    backup.files = [BackupFile { file: object_of(10, 1), content: .Octets(sim_file(900).octets.clone()) }]
+    let (word, _, _, _) = restore_of(device, backup, .SameDevice)
+    assert word == "restored, left"
+}
+
+test "a file of the other access fails the restore" {
+    let backup = wanted_backup()
+    backup.files = [BackupFile { file: object_of(10, 1), content: .Records(two_backed_records()) }]
+    let (word, mode, states, writes) = restore_of(sim_backup(), backup, .SameDevice)
+    assert word == "files 1, other access, left" && mode == 0 && states == [4, 6] && writes == 0
+}
+
+test "a refused start sends nothing more" {
+    let device = sim_backup()
+    device.start = .Refuses
+    let (word, _, states, writes) = restore_of(device, wanted_backup(), .SameDevice)
+    assert std.text.contains(word, "start, ") && std.text.contains(word, "not started") && states == [4] && writes == 0
+}
+
+test "an end that nothing answers is not a failure: the mode is what the device left" {
+    let device = sim_backup()
+    device.end = .Loses
+    let (word, mode, states, _) = restore_of(device, wanted_backup(), .SameDevice)
+    assert word == "restored, unknown" && mode == 0 && states == [4, 5]
+}
+
+test "a refused end aborts the restore" {
+    let device = sim_backup()
+    device.end = .Refuses
+    let (word, mode, states, _) = restore_of(device, wanted_backup(), .SameDevice)
+    assert std.text.contains(word, "end, ") && std.text.contains(word, ", left") && mode == 0 && states == [4, 5, 6]
+}
+
+test "whichever request the device refuses or from which it is gone, no mode is claimed that is not so" {
+    for number in 1..30u64 {
+        let device = sim_backup()
+        device.refused_request = number
+        let (word, mode, _, _) = restore_of(device, wanted_backup(), .SameDevice)
+        assert mode == 0 || std.text.contains(word, "unknown")
+
+        let lost = sim_backup()
+        lost.gone_after = number
+        let (after, left, _, _) = restore_of(lost, wanted_backup(), .SameDevice)
+        assert left == 0 || std.text.contains(after, "unknown")
+    }
+}
+
+test "a backup that cannot be written is refused before anything is sent" {
+    let twice = wanted_backup()
+    twice.files = [BackupFile { file: object_of(10, 1), content: .Octets([1]) }, BackupFile { file: object_of(10, 1), content: .Octets([2]) }]
+    let other = wanted_backup()
+    other.files = [BackupFile { file: object_of(8, 1), content: .Octets([1]) }]
+    for backup in [twice, other] {
+        let (word, mode, states, writes) = restore_of(sim_backup(), backup, .SameDevice)
+        assert word == "check, a value is out of range, not started" && mode == 0 && states.len() == 0 && writes == 0
+    }
+    let long = wanted_backup()
+    let records: Vec<Vec<u8>> = []
+    records.push(std.bytes.of_str(std.text.repeat("x", 300)))
+    long.files = [BackupFile { file: object_of(10, 2), content: .Records(records) }]
+    let (word, _, states, _) = restore_of(sim_backup(), long, .SameDevice)
+    assert word == "check, the answer is too large, not started" && states.len() == 0
+}

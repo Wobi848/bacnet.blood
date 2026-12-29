@@ -1,0 +1,229 @@
+namespace bacnet
+
+// `Client.backup_device` against the device in memory of simulated/backup_tests.blood.
+
+priv fn backed_device() -> Device {
+    Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(206) }
+}
+
+priv fn mode_word(mode: DeviceMode) -> str {
+    match mode {
+        .NotStarted => "not started"
+        .Left => "left"
+        .Unknown => "unknown"
+    }
+}
+
+priv fn step_word(step: BackupStep) -> str {
+    match step {
+        .Check => "check"
+        .Identity => "identity"
+        .Start => "start"
+        .Prepare => "prepare"
+        .Files => "files"
+        .End => "end"
+    }
+}
+
+priv fn cause_word(cause: BackupCause) -> str {
+    match cause {
+        .Failed(error) => error.show()
+        .Network(_) => "network"
+        .NotReady(state) => "not ready ${state ?? 99}"
+        .OtherDevice { vendor, model, .. } => "other device $vendor $model"
+        .OtherAccess => "other access"
+        .OtherSize { expected, found } => "other size $expected $found"
+    }
+}
+
+priv fn backup_failure_words(failure: BackupError) -> str {
+    let file = if failure.file is .Some(id) { " ${id.instance()}" } else { "" }
+    "${step_word(failure.step)}$file, ${cause_word(failure.cause)}, ${mode_word(failure.mode)}"
+}
+
+/// What a backup comes to, in words: the files with their lengths, or why it failed.
+priv fn backup_word(mut client: Client, device: Device, limits: BackupLimits) -> str needs { Wire } {
+    try {
+        let made = client.backup_device(device, .None, limits)?
+        let sizes = ["${entry.file.instance()}:${content_length(entry.content)}" for entry in made.backup.files]
+        "${made.backup.vendor} ${made.backup.model} ${std.text.join(sizes, " ")}, ${mode_word(made.mode)}"
+    } catch {
+        failure => backup_failure_words(failure)
+    }
+}
+
+priv fn content_length(content: BackupContent) -> u64 {
+    match content {
+        .Octets(octets) => octets.len()
+        .Records(records) => records.len()
+    }
+}
+
+/// What a backup of `device` comes to, the mode the device is in afterwards and the ReinitializeDevice states sent.
+priv fn backup_of(device: SimBackup, attempts: u64) -> (str, u64, Vec<u8>) {
+    let mode = counted()
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Backed(device, mode), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.attempts = attempts
+        word = backup_word(mut client, backed_device(), BackupLimits.default())
+    }
+    (word, final_count(move mode), states_sent(frames_sent(move log)))
+}
+
+priv fn states_sent(frames: Vec<Vec<u8>>) -> Vec<u8> {
+    [frame[11] for frame in frames if is_request_for(frame.view_of(), 20)]
+}
+
+test "a backup starts, reads every file of Configuration_Files and ends" {
+    let (word, mode, states) = backup_of(sim_backup(), 3)
+    assert word == "7 Box 1:700 2:5, left"
+    assert mode == 0 && states == [2, 3]
+}
+
+test "what was read is what the files hold" {
+    let mode = counted()
+    provide { Wire.Backed(sim_backup(), mode) } {
+        let client = Client.new()
+        let limits = BackupLimits.default()
+        let same = false
+        try {
+            let made = client.backup_device(backed_device(), .None, limits)?
+            same = made.backup.device == backed_device().id && made.backup.files[0].content == .Octets(sim_file(700).octets.clone()) && made.backup.files[1].content == .Records(sim_record_file(5).records.clone())
+        } catch {
+            _ => assert false
+        }
+        assert same
+    }
+    assert final_count(move mode) == 0
+}
+
+test "a device that prepares is waited for, one without the state for its preparation time" {
+    let device = sim_backup()
+    device.preparing = 3
+    let (word, mode, _) = backup_of(device, 3)
+    assert word == "7 Box 1:700 2:5, left" && mode == 0
+
+    let older = sim_backup()
+    older.has_state = false
+    older.preparation_seconds = 4
+    let (waited, _, states) = backup_of(older, 3)
+    assert waited == "7 Box 1:700 2:5, left" && states == [2, 3]
+}
+
+test "a device that goes on preparing is given up after the caller's limit, and left out of the mode" {
+    let device = sim_backup()
+    device.preparing = 1000
+    let mode = counted()
+    let word = ""
+    provide { Wire.Backed(device, mode) } {
+        let client = Client.new()
+        word = backup_word(mut client, backed_device(), BackupLimits { max_octets: 10_000, max_wait_seconds: 5 })
+    }
+    assert word == "prepare, not ready 1, left"
+    assert final_count(move mode) == 0
+}
+
+test "a refused start is not followed by an end: the mode may be someone else's" {
+    let device = sim_backup()
+    device.start = .Refuses
+    let (word, mode, states) = backup_of(device, 3)
+    assert word == "start, ${Error.Device { class: 4, code: 26 }.show()}, not started"
+    assert mode == 0 && states == [2]
+}
+
+test "a start without an answer goes on when the state says the device is in the mode" {
+    let device = sim_backup()
+    device.start = .Loses
+    let (word, mode, states) = backup_of(device, 1)
+    assert word == "7 Box 1:700 2:5, left" && mode == 0 && states == [2, 3]
+}
+
+test "a start that never arrived is said so, and nothing is ended" {
+    let device = sim_backup()
+    device.start = .Ignores
+    let (word, _, states) = backup_of(device, 1)
+    assert word == "start, no answer, not started" && states == [2]
+}
+
+test "a start without an answer on a device without the state is ended" {
+    let device = sim_backup()
+    device.start = .Loses
+    device.has_state = false
+    let (word, mode, states) = backup_of(device, 1)
+    assert word == "start, no answer, left" && mode == 0 && states == [2, 3]
+}
+
+test "a file longer than the caller's limit fails the backup, which still ends the mode" {
+    let mode = counted()
+    let word = ""
+    provide { Wire.Backed(sim_backup(), mode) } {
+        let client = Client.new()
+        word = backup_word(mut client, backed_device(), BackupLimits { max_octets: 705, max_wait_seconds: 5 })
+    }
+    assert word == "files 2, the answer is too large, left"
+    assert final_count(move mode) == 0
+}
+
+test "whichever request the device refuses, it is left out of the mode or said to be perhaps in it" {
+    for number in 1..16u64 {
+        let device = sim_backup()
+        device.refused_request = number
+        let (word, mode, _) = backup_of(device, 3)
+        assert mode == 0 || std.text.contains(word, "unknown")
+    }
+}
+
+test "when the device goes away in the middle, the mode it is left in is said to be unknown" {
+    for number in 1..16u64 {
+        let device = sim_backup()
+        device.gone_after = number
+        let (word, mode, _) = backup_of(device, 1)
+        // never "left" or "not started" for a device that is still in backup mode
+        assert mode == 0 || std.text.contains(word, "unknown")
+    }
+    let device = sim_backup()
+    device.gone_after = 6
+    let (word, mode, _) = backup_of(device, 1)
+    assert mode == 3 && std.text.contains(word, "unknown")
+}
+
+test "an end that nothing answers leaves a complete backup and an unknown mode" {
+    let device = sim_backup()
+    device.end = .Ignores
+    let (word, mode, _) = backup_of(device, 1)
+    assert word == "7 Box 1:700 2:5, unknown" && mode == 3
+}
+
+test "a list of files that does not fit one answer is read element by element" {
+    let device = sim_backup()
+    device.large_list = true
+    let (word, _, _) = backup_of(device, 1)
+    assert word == "7 Box 1:700 2:5, left"
+}
+
+test "a list that names a file twice is refused" {
+    let device = sim_backup()
+    device.listed = [1, 1]
+    let (word, mode, _) = backup_of(device, 1)
+    assert word == "files, the answer cannot be read (a configuration file that is no File object, or named twice), left" && mode == 0
+}
+
+test "nothing is sent to the wildcard device, a broadcast or with a bad password" {
+    let wildcard = Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }
+    let everyone = Device { id: object_of(8, 1), address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+    let file = Device { id: object_of(10, 1), address: plant_address(), station: .None, max_apdu: .None }
+    for target in [wildcard, everyone, file] {
+        let log = sent_nothing()
+        let word = ""
+        let mode = counted()
+        provide { Wire.Backed(sim_backup(), mode), Wire.Recorded(log) } {
+            let client = Client.new()
+            word = backup_word(mut client, target, BackupLimits.default())
+        }
+        assert word == "check, a value is out of range, not started"
+        assert frames_sent(move log).len() == 0
+        assert final_count(move mode) == 0
+    }
+}

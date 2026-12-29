@@ -1,0 +1,28 @@
+/// The code of docs/backup.md, compiled and run here; `readme_tests.blood` checks that the page shows it word for word.
+namespace bacnet
+
+fn keep_a_backup(mut client: bacnet.Client, device: bacnet.Device, password: str) -> Vec<u8> needs { bacnet.Wire } fails { bacnet.BackupError } {
+    let made = client.backup_device(device, .Some(password.clone()), bacnet.BackupLimits.default())?
+    made.backup.encode()
+}
+
+fn put_it_back(mut client: bacnet.Client, device: bacnet.Device, stored: Vec<u8>, password: str) -> bacnet.DeviceMode needs { bacnet.Wire } fails { bacnet.BackupError, bacnet.Error } {
+    let backup = bacnet.Backup.decode(stored.view_of())?
+    client.restore_device(device, backup, .Some(password.clone()), bacnet.RestoreTarget.SameDevice, bacnet.BackupLimits.default())?
+}
+
+test "the backup example stores a backup and puts it back" {
+    let mode = counted()
+    provide { Wire.Backed(sim_backup(), mode) } {
+        let client = Client.new()
+        let back = false
+        try {
+            let stored = keep_a_backup(mut client, backed_device(), "secret")?
+            back = put_it_back(mut client, backed_device(), stored, "secret")? == .Left
+        } catch {
+            _ => assert false
+        }
+        assert back
+    }
+    assert final_count(move mode) == 0
+}

@@ -1,0 +1,37 @@
+namespace bacnet
+
+// The parts of mutation_tests.blood that belong to backup and restore: the frames that arrive are changed.
+
+priv fn operations_of_a_procedure(seed: u64, restoring: bool) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    let mode = counted()
+    provide { Wire.Backed(sim_backup(), mode), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let limits = BackupLimits { max_octets: 2000, max_wait_seconds: 3 }
+        try {
+            if restoring {
+                let _ = client.restore_device(backed_device(), wanted_backup(), .None, .SameDevice, limits)?
+            } else {
+                let made = client.backup_device(backed_device(), .None, limits)?
+                assert made.backup.files.len() <= MAX_BACKUP_FILES
+            }
+        } catch {
+            // whatever it fails with: it failed and did not crash
+            failure => assert failure.step != .Check
+        }
+    }
+    let _ = final_count(move state)
+    let _ = final_count(move mode)
+    final_count(move counter)
+}
+
+test "a backup and a restore over a network that changes what arrives do not crash and come to an end" {
+    for seed in 0..SEEDS / 10 {
+        let backing_up = operations_of_a_procedure(seed, false)
+        let restoring = operations_of_a_procedure(seed, true)
+        assert backing_up > 0 && backing_up <= OPERATION_BUDGET
+        assert restoring > 0 && restoring <= OPERATION_BUDGET
+    }
+}
