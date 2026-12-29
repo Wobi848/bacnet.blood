@@ -1,0 +1,144 @@
+/// A device in memory that takes SubscribeCOV and sends notifications. Built octet by octet, apart from the code
+/// under test.
+namespace bacnet
+
+/// What the device does with a subscription.
+@derive(Copy, Eq)
+pub enum SimCov {
+    /// SimpleACK, then a confirmed notification.
+    Confirms
+    /// SimpleACK, then an unconfirmed notification.
+    Notifies
+    /// The notification overtakes the SimpleACK.
+    Early
+    /// A refusal, and a notification all the same.
+    Refuses
+    /// No answer.
+    Silent
+    /// SimpleACK, then notifications from the wrong sender or about something else, and then the right one.
+    Strays
+    /// SimpleACK, then more notifications than may wait.
+    Floods
+    /// SimpleACK; the notification comes before the answer to the next read.
+    DuringRead
+    /// As `Confirms`, from behind a router.
+    Routed
+}
+
+/// The station of the device behind a router.
+pub fn sim_station() -> Station {
+    let address: Vec<u8> = [9]
+    Station { network: 5, address }
+}
+
+/// A notification of `process` about `object` of `device` with the present value `value`; confirmed with `invoke`.
+priv fn notification_frame(source: Option<Station>, invoke: Option<u8>, process: u8, device: ObjectId, object: ObjectId, value: u8) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    if invoke is .Some(id) {
+        apdu.push_bytes(b"\x00\x05")
+        apdu.push_byte(id)
+        apdu.push_byte(1)
+    } else {
+        apdu.push_bytes(b"\x10\x02")
+    }
+    apdu.push_byte(0x09)
+    apdu.push_byte(process)
+    apdu.push_byte(0x1c)
+    apdu.push_u32_be(device.bits())
+    apdu.push_byte(0x2c)
+    apdu.push_u32_be(object.bits())
+    apdu.push_bytes(b"\x39\x3c\x4e\x09\x55\x2e\x21")
+    apdu.push_byte(value)
+    apdu.push_bytes(b"\x2f\x4f")
+    to_client(source, apdu.view_of())
+}
+
+priv fn sim_device_id() -> ObjectId { object_of(8, PLANT_INSTANCE) }
+priv fn sim_object() -> ObjectId { object_of(2, 5) }
+
+priv fn from_device(move frame: Vec<u8>) -> Datagram {
+    Datagram { from: plant_address(), frame }
+}
+
+priv fn right_notification(behaviour: SimCov, invoke: u8, value: u8) -> Datagram {
+    let source: Option<Station> = if behaviour == .Routed { .Some(sim_station()) } else { .None }
+    let confirmed: Option<u8> = if behaviour == .Notifies { .None } else { .Some(invoke) }
+    from_device(notification_frame(source, confirmed, 7, sim_device_id(), sim_object(), value))
+}
+
+/// What differs from the right notification in one thing each.
+priv fn stray_notifications() -> Vec<Datagram> {
+    [
+        Datagram { from: address(66), frame: notification_frame(.None, .Some(1), 7, sim_device_id(), sim_object(), 1) }
+        from_device(notification_frame(.Some(sim_station()), .Some(2), 7, sim_device_id(), sim_object(), 2))
+        from_device(notification_frame(.None, .Some(3), 8, sim_device_id(), sim_object(), 3))
+        from_device(notification_frame(.None, .Some(4), 7, sim_device_id(), object_of(2, 6), 4))
+        from_device(notification_frame(.None, .Some(5), 7, object_of(8, 999), sim_object(), 5))
+    ]
+}
+
+/// What the device answers to a SubscribeCOV; a cancellation (no terms after the object) is only acknowledged.
+priv fn subscription_answers(behaviour: SimCov, frame: [u8]) -> Vec<Datagram> {
+    let source: Option<Station> = if behaviour == .Routed { .Some(sim_station()) } else { .None }
+    let invoke = invoke_of(frame)
+    let accepted: Vec<u8> = [0x20, invoke, 5]
+    let ack = from_device(to_client(source, accepted.view_of()))
+    let is_cancellation = frame.len() == apdu_start(frame) + 11
+    if is_cancellation { return [ack] }
+    match behaviour {
+        .Confirms | .Notifies | .Routed => [ack, right_notification(behaviour, 40, 20)]
+        .Early => [right_notification(behaviour, 40, 20), ack]
+        .Refuses => [from_device(write_error_of(invoke, 5)), right_notification(behaviour, 40, 20)]
+        .Silent => []
+        .Strays => {
+            let answers = [ack]
+            for stray in stray_notifications() { answers.push(stray.clone()) }
+            answers.push(right_notification(behaviour, 40, 20))
+            answers
+        }
+        .Floods => {
+            let answers = [ack]
+            for i in 0..70 { answers.push(right_notification(behaviour, i.to_u8(), i.to_u8())) }
+            answers
+        }
+        .DuringRead => [ack]
+    }
+}
+
+/// The Error PDU "services, other" for the confirmed request `invoke` of `service`.
+priv fn write_error_of(invoke: u8, service: u8) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x50, invoke, service, 0x91, 5, 0x91, 0]
+    to_client(.None, apdu.view_of())
+}
+
+priv struct SubscriberState {
+    now: u64
+    inbox: Vec<Datagram>
+    read: u64
+}
+
+/// The network with the one device that takes subscriptions, at the plant's address.
+pub layer Wire.Subscribed(behaviour: SimCov): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<SubscriberState>> =
+        std.sync.Shared.new_mutex<SubscriberState>(SubscriberState { now: 0, inbox: [], read: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<SubscriberState, ()>(state) { mut memory =>
+            if is_request_for(frame, 5) {
+                for answer in subscription_answers(behaviour, frame) { memory.inbox.push(answer.clone()) }
+            } else if is_read_property(frame) {
+                if behaviour == .DuringRead { memory.inbox.push(right_notification(behaviour, 40, 20)) }
+                for answer in plant_answers(to, frame) { memory.inbox.push(answer.clone()) }
+            }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<SubscriberState, Option<Datagram>>(state) { mut memory =>
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .Some(_) { memory.read += 1 } else { memory.now += timeout_ns }
+            next
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<SubscriberState, u64>(state) { mut memory => memory.now }
+    }
+}

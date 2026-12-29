@@ -1,0 +1,132 @@
+/// Change of Value (ASHRAE 135, clauses 13.1, 13.14.1, 13.14.6 and 13.14.7) as bytes: SubscribeCOV, the confirmed and
+/// unconfirmed COV notifications, and the SimpleACK of a confirmed one. It knows no network; `Client.subscribe_cov`
+/// and `Client.next_cov` send and receive what it builds and reads.
+namespace bacnet
+
+priv const CONFIRMED_COV_NOTIFICATION: u8 = 1
+priv const UNCONFIRMED_COV_NOTIFICATION: u8 = 2
+priv const SUBSCRIBE_COV: u8 = 5
+priv const SIMPLE_ACK: u8 = 0x20
+/// The flag of a confirmed request that comes in segments.
+priv const SEGMENTED_REQUEST: u64 = 0x08
+
+/// What a device says about an object that is subscribed to.
+pub struct CovNotification {
+    /// The process identifier of the subscription this answers.
+    pub process: u32
+    /// The device that sends it.
+    pub device: ObjectId
+    /// The object that is subscribed to.
+    pub object: ObjectId
+    /// The seconds the subscription still runs; 0 says it has no end.
+    pub time_remaining_s: u32
+    /// The device wants a SimpleACK for it (`Client` sends it).
+    pub confirmed: bool
+    /// The properties the device reports, for most objects the present value and the status flags.
+    pub values: Vec<CovValue>
+}
+
+/// One property of a COV notification.
+pub struct CovValue {
+    pub property: u32
+    pub index: Option<u32>
+    pub values: Vec<Value>
+    pub priority: Option<u8>
+}
+
+/// What a subscription says after the object: how long it runs and how the device is to notify.
+@derive(Copy, Eq)
+priv struct CovTerms {
+    priv lifetime_s: u32
+    priv confirmed: bool
+}
+
+/// The parameters of a SubscribeCOV; without `terms` the subscription is cancelled (clause 13.14.1.1).
+priv fn subscribe_cov_parameters(object: ObjectId, process: u32, terms: Option<CovTerms>) -> Vec<u8> {
+    let parameters = std.bytes.Bytes.new()
+    push_context_number(mut parameters, 0, process)
+    parameters.push_byte(0x1c)
+    parameters.push_u32_be(object.bits())
+    if terms is .Some(asked) {
+        parameters.push_byte(0x29)
+        parameters.push_byte(if asked.confirmed { 1 } else { 0 })
+        push_context_number(mut parameters, 3, asked.lifetime_s)
+    }
+    std.bytes.Bytes.into_vec(move parameters)
+}
+
+/// What an APDU that is a confirmed request says, after its first two octets: a COV notification that came in one
+/// piece, else nothing this library asked for.
+priv fn take_confirmed_request(data: [u8], mut at: u64, first: u64) -> Answer fails { BadMessage } {
+    let invoke = take_number(data, mut at, 1)?.to_u8()
+    let service = take_number(data, mut at, 1)?.to_u8()
+    if first & SEGMENTED_REQUEST != 0 || service != CONFIRMED_COV_NOTIFICATION { return .Other }
+    .CovNotification { invoke: .Some(invoke), notification: take_cov_notification(data, mut at, true)? }
+}
+
+/// The parameters of a COV notification: the process (context tag 0), the device (1), the object (2), the time that
+/// remains (3) and the values between the tags 4.
+priv fn take_cov_notification(data: [u8], mut at: u64, confirmed: bool) -> CovNotification fails { BadMessage } {
+    let process = take_context_u32(data, mut at, 0)?
+    let device = take_object_context(data, mut at, 1)?
+    let object = take_object_context(data, mut at, 2)?
+    let time_remaining_s = take_context_u32(data, mut at, 3)?
+    take_opening(data, mut at, 4)?
+    let values: Vec<CovValue> = []
+    while !is_closing(data, at)? {
+        values.push(take_cov_value(data, mut at)?)
+    }
+    if take_tag(data, mut at)?.number != 4 || at != data.len() { fail BadMessage { why: "a notification that does not end with its values" } }
+    CovNotification { process, device, object, time_remaining_s, confirmed, values }
+}
+
+/// One BACnetPropertyValue: the property (context tag 0), perhaps an array index (1), the value between the tags 2
+/// and perhaps a priority (3).
+priv fn take_cov_value(data: [u8], mut at: u64) -> CovValue fails { BadMessage } {
+    let property = take_property_number(data, mut at, 0)?
+    let index: Option<u32> = .None
+    if next_is_context(data, at, 1)? {
+        let length = take_context(data, mut at, 1)?
+        index = .Some(take_array_index(data, mut at, length)?)
+    }
+    take_opening(data, mut at, 2)?
+    let values: Vec<Value> = []
+    while !is_closing(data, at)? {
+        values.push(take_value(data, mut at)?)
+    }
+    if take_tag(data, mut at)?.number != 2 { fail BadMessage { why: "a value that is not closed" } }
+    let priority: Option<u8> = .None
+    if next_is_context(data, at, 3)? {
+        let length = take_context(data, mut at, 3)?
+        if length != 1 { fail BadMessage { why: "a priority of an impossible length" } }
+        priority = .Some(take_number(data, mut at, length)?.to_u8())
+    }
+    CovValue { property, index, values, priority }
+}
+
+priv fn take_context_u32(data: [u8], mut at: u64, number: u8) -> u32 fails { BadMessage } {
+    let length = take_context(data, mut at, number)?
+    if length == 0 || length > 4 { fail BadMessage { why: "a number of an impossible length" } }
+    take_number(data, mut at, length)?.to_u32()
+}
+
+priv fn take_opening(data: [u8], mut at: u64, number: u8) fails { BadMessage } {
+    if take_tag(data, mut at)? != (Tag { number, context: true, body: .Opening }) { fail BadMessage { why: "an opening tag is missing" } }
+}
+
+/// Whether the tag at `at` is the context tag `number` with content; false at the end.
+priv fn next_is_context(data: [u8], at: u64, number: u8) -> bool fails { BadMessage } {
+    if at >= data.len() { return false }
+    let ahead = at
+    let tag = take_tag(data, mut ahead)?
+    tag.context && tag.number == number && tag.body is .Content(_)
+}
+
+/// The SimpleACK that answers the confirmed notification `invoke`.
+priv fn cov_acknowledgement(station: Option<Station>, invoke: u8) -> std.bytes.Bytes {
+    let body = network_header(station, false)
+    body.push_byte(SIMPLE_ACK)
+    body.push_byte(invoke)
+    body.push_byte(CONFIRMED_COV_NOTIFICATION)
+    framed(UNICAST, body.view_of())
+}

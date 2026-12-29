@@ -1,0 +1,57 @@
+/// Change of Value: `Client.subscribe_cov`, `Client.cancel_cov` and `Client.next_cov`. A device is subscribed to
+/// only when the caller asks, always for a limited time.
+namespace bacnet
+
+/// Asks `device` to report changes of `object` for `lifetime_s` seconds, with confirmed or unconfirmed
+/// notifications, which `Client.next_cov` gives. The device reports the present state right away, and whenever it
+/// counts a change. Calling it again with the same `device`, `object` and `process` renews the subscription.
+/// `process` is the caller's number for it, which the device repeats in every notification; a device keeps one
+/// subscription for an address, a process and an object.
+///
+/// Nothing is sent, and the call fails with `Error.OutOfRange`, when `lifetime_s` is 0 (a subscription without an
+/// end), or `device` is a broadcast or `object` the wildcard device, as for `Client.write`. A device's refusal and
+/// silence fail as for `Client.read`; after a silence the device may hold the subscription until its time runs out.
+pub fn Client.subscribe_cov(mut client: Client, device: Device, object: ObjectId, process: u32, lifetime_s: u32, confirmed: bool) needs { Wire } fails { std.sys.IoError, Error } {
+    if lifetime_s == 0 { fail Error.OutOfRange }
+    check_write_target(device, object)?
+    // expected before the request: the first notification may overtake the SimpleACK
+    let is_new = expect_cov(mut client.cov, device.clone(), object, process)
+    let parameters = subscribe_cov_parameters(object, process, .Some(CovTerms { lifetime_s, confirmed }))
+    if send_subscription(mut client, device, parameters)? is .Some(error) {
+        if is_new { forget_cov(mut client.cov, device, object, process) }
+        fail error
+    }
+}
+
+/// Ends a subscription of `Client.subscribe_cov`. Its notifications are not taken from now on, also when the device
+/// does not answer (`Error.NoAnswer`) or refuses; the subscription then ends when its time runs out.
+pub fn Client.cancel_cov(mut client: Client, device: Device, object: ObjectId, process: u32) needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, object)?
+    forget_cov(mut client.cov, device, object, process)
+    if send_subscription(mut client, device, subscribe_cov_parameters(object, process, .None))? is .Some(error) { fail error }
+}
+
+/// The next notification of a subscription of this client, or `.None` when `timeout_ns` pass first. Only what comes
+/// from the address (and station) of the subscribed device, with its process identifier, object and device, counts;
+/// a confirmed notification is answered with a SimpleACK when it is taken. Notifications that arrive while the client
+/// waits for the answer to a request are kept for this call (at most `MAX_WAITING_NOTIFICATIONS`); during a search
+/// they are not taken. A device sends a confirmed notification again when the SimpleACK is lost, so it may be given
+/// twice.
+pub fn Client.next_cov(mut client: Client, timeout_ns: u64) -> Option<CovNotification> needs { Wire } fails { std.sys.IoError } {
+    let end = Wire.now().saturating_add(timeout_ns)
+    loop {
+        if take_waiting(mut client.cov) is .Some(notification) { return .Some(notification) }
+        let .Some(heard) = next_heard(end)? else { return .None }
+        let station = heard.incoming.station.clone()
+        let _ = take_notification(mut client, heard.address, station, move heard.incoming.answer)?
+    }
+}
+
+/// Sends a SubscribeCOV; why the device did not do it, or `.None`.
+priv fn send_subscription(mut client: Client, device: Device, move parameters: Vec<u8>) -> Option<Error> needs { Wire } fails { std.sys.IoError } {
+    match move exchange(mut client, device, Request.Subscribe(parameters))? {
+        .Done => .None
+        .Failed(error) => .Some(error)
+        _ => .Some(unasked_answer())
+    }
+}

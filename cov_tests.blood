@@ -1,0 +1,207 @@
+namespace bacnet
+
+priv const COV_WAIT_NS: u64 = 1_000_000_000
+
+fn cov_device(behaviour: SimCov) -> Device {
+    let station: Option<Station> = if behaviour == .Routed { .Some(sim_station()) } else { .None }
+    Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station, max_apdu: .None }
+}
+
+/// The present value of the next notification as text, or "none".
+fn next_value(mut client: Client) -> str needs { Wire } {
+    try {
+        match client.next_cov(COV_WAIT_NS)? {
+            .Some(notification) => Value.show_list(notification.values[0].values.clone())
+            .None => "none"
+        }
+    } catch {
+        std.sys.IoError { .. } => "network"
+    }
+}
+
+/// What a subscription comes to, in words.
+fn subscribe_word(mut client: Client, device: Device, lifetime_s: u32, confirmed: bool) -> str needs { Wire } {
+    try {
+        client.subscribe_cov(device, object_of(2, 5), 7, lifetime_s, confirmed)?
+        "subscribed"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+fn cancel_word(mut client: Client) -> str needs { Wire } {
+    try {
+        client.cancel_cov(cov_device(.Confirms), object_of(2, 5), 7)?
+        "cancelled"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+/// The frames among `frames` that are SimpleACKs of a notification.
+fn acknowledgements(frames: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let found: Vec<Vec<u8>> = []
+    for frame in frames {
+        if frame[apdu_start(frame.view_of())] == 0x20 { found.push(frame.clone()) }
+    }
+    found
+}
+
+/// Whether the values taken, the acknowledgements sent and the last value are what is expected for `behaviour`.
+fn notifications_from(behaviour: SimCov, confirmed: bool) -> (str, str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let first = ""
+    let second = ""
+    provide { Wire.Subscribed(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert subscribe_word(mut client, cov_device(behaviour), 300, confirmed) == "subscribed"
+        first = next_value(mut client)
+        second = next_value(mut client)
+    }
+    (first, second, frames_sent(move log))
+}
+
+test "a subscription sends the standard's request, once, and its first notification is taken" {
+    let (first, second, frames) = notifications_from(.Confirms, true)
+    assert first == "20"
+    assert second == "none"
+    let request = frames[0].clone()
+    let invoke = request[8]
+    let expected = b"\x81\x0a\x00\x16\x01\x04\x02\x65\x00\x05\x09\x07\x1c\x00\x80\x00\x05\x29\x01\x3a\x01\x2c".to_vec()
+    expected.items.set(8, invoke)
+    assert request == expected
+}
+
+test "a confirmed notification is answered with a SimpleACK, an unconfirmed one is not" {
+    let (_, _, frames) = notifications_from(.Confirms, true)
+    assert acknowledgements(frames) == [b"\x81\x0a\x00\x09\x01\x00\x20\x28\x01".to_vec()]
+    let (first, _, frames) = notifications_from(.Notifies, false)
+    assert first == "20"
+    assert acknowledgements(frames).len() == 0
+}
+
+test "a device behind a router is acknowledged at its station" {
+    let (first, _, frames) = notifications_from(.Routed, true)
+    assert first == "20"
+    assert acknowledgements(frames) == [b"\x81\x0a\x00\x0e\x01\x20\x00\x05\x01\x09\xff\x20\x28\x01".to_vec()]
+}
+
+test "a notification that overtakes the SimpleACK of the subscription is kept" {
+    let (first, _, frames) = notifications_from(.Early, true)
+    assert first == "20"
+    assert acknowledgements(frames).len() == 1
+}
+
+test "a notification from another address or station, of another process, object or device is neither taken nor answered" {
+    let (first, second, frames) = notifications_from(.Strays, true)
+    assert first == "20"
+    assert second == "none"
+    assert acknowledgements(frames).len() == 1
+}
+
+test "a notification that arrives while something is read is kept and answered" {
+    let log = sent_nothing()
+    let value = ""
+    provide { Wire.Subscribed(.DuringRead), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert subscribe_word(mut client, cov_device(.DuringRead), 300, true) == "subscribed"
+        let _: Option<Vec<Value>> = try client.read(cov_device(.DuringRead), object_of(2, 5), PROPERTY_PRESENT_VALUE, .None)
+        value = next_value(mut client)
+    }
+    assert value == "20"
+    assert acknowledgements(frames_sent(move log)).len() == 1
+}
+
+test "a notification that arrives while several devices are read at once is kept and answered" {
+    let log = sent_nothing()
+    let value = ""
+    provide { Wire.Subscribed(.DuringRead), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert subscribe_word(mut client, cov_device(.DuringRead), 300, true) == "subscribed"
+        let reads: Vec<DeviceRead> = [DeviceRead { device: cov_device(.DuringRead), object: object_of(2, 5), property: PROPERTY_PRESENT_VALUE, index: .None }]
+        let _: Option<Vec<Outcome>> = try client.read_at_once(reads)
+        value = next_value(mut client)
+    }
+    assert value == "20"
+    assert acknowledgements(frames_sent(move log)).len() == 1
+}
+
+test "no more notifications wait than MAX_WAITING_NOTIFICATIONS, and the others are not answered" {
+    let log = sent_nothing()
+    let taken: u64 = 0
+    provide { Wire.Subscribed(.Floods), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert subscribe_word(mut client, cov_device(.Floods), 300, true) == "subscribed"
+        let _: Option<Vec<Value>> = try client.read(cov_device(.Floods), object_of(2, 5), PROPERTY_PRESENT_VALUE, .None)
+        while next_value(mut client) != "none" { taken += 1 }
+    }
+    assert taken == MAX_WAITING_NOTIFICATIONS
+    assert acknowledgements(frames_sent(move log)).len() == MAX_WAITING_NOTIFICATIONS
+}
+
+test "a subscription without an end, or to more than one device, is not sent" {
+    let log = sent_nothing()
+    provide { Wire.Subscribed(.Confirms), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert subscribe_word(mut client, cov_device(.Confirms), 0, true) == Error.OutOfRange.show()
+        let everyone = Device { id: ANY_DEVICE, address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+        assert subscribe_word(mut client, everyone, 300, true) == Error.OutOfRange.show()
+    }
+    assert frames_sent(move log).len() == 0
+}
+
+test "a refused subscription fails with the device's error and takes no notification" {
+    let log = sent_nothing()
+    provide { Wire.Subscribed(.Refuses), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert subscribe_word(mut client, cov_device(.Refuses), 300, true) == Error.Device { class: 5, code: 0 }.show()
+        assert next_value(mut client) == "none"
+    }
+    assert acknowledgements(frames_sent(move log)).len() == 0
+}
+
+test "a subscription that is not answered is sent as often as a read, and then fails" {
+    let log = sent_nothing()
+    provide { Wire.Subscribed(.Silent), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert subscribe_word(mut client, cov_device(.Silent), 300, true) == "no answer"
+    }
+    assert frames_sent(move log).len() == 3
+}
+
+test "a cancellation is sent without terms, and nothing is taken after it" {
+    let log = sent_nothing()
+    provide { Wire.Subscribed(.Confirms), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert subscribe_word(mut client, cov_device(.Confirms), 300, true) == "subscribed"
+        assert cancel_word(mut client) == "cancelled"
+        assert next_value(mut client) == "none"
+    }
+    let frames = frames_sent(move log)
+    let cancellation = frames[1].clone()
+    let expected = b"\x81\x0a\x00\x11\x01\x04\x02\x65\x00\x05\x09\x07\x1c\x00\x80\x00\x05".to_vec()
+    expected.items.set(8, cancellation[8])
+    assert cancellation == expected
+}
+
+test "a device subscribed to as any device is taken with the instance it names" {
+    let value = ""
+    provide { Wire.Subscribed(.Confirms) } {
+        let client = Client.new()
+        let device = Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }
+        assert subscribe_word(mut client, device, 300, true) == "subscribed"
+        value = next_value(mut client)
+    }
+    assert value == "20"
+}
+
+test "without a subscription nothing is sent and no notification is taken" {
+    let log = sent_nothing()
+    provide { Wire.Memory(.Silent), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert next_value(mut client) == "none"
+    }
+    assert frames_sent(move log).len() == 0
+}

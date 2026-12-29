@@ -35,9 +35,9 @@ frames (ReadPropertyMultiple, the BBMD functions, the network layer) is private 
 tests/simulators.sh
 ```
 
-builds the example `bacnet_reader`, then runs four parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh` and `tests/logs.sh`. It takes
-about 45 seconds. It first lists everything this machine lacks, then stops.
+builds the example `bacnet_reader`, then runs five parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh` and `tests/cov.sh`. It takes
+about a minute and a half. It first lists everything this machine lacks, then stops.
 
 What it needs:
 
@@ -62,7 +62,7 @@ no other machine:
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`).
 
 ## What the parts check
 
@@ -87,6 +87,12 @@ analog value of bacnet-stack has no priority array, so it is not used for the re
 the Trend Log of the server of bacnet-stack, whose buffer of 1000 records is full. `bacnet_reader trend` must list the same
 times and values as the trend export of bacnetio's web server (asked with `curl` inside the namespace), record by record,
 and `--last 3` the newest three.
+
+`tests/cov.sh` subscribes to the analog output 1 of both reference devices with `bacnet_reader watch`, confirmed and
+unconfirmed, and writes from a second address of its side. Changes must be listed, also after the first lifetime of 4
+seconds has passed (the renewal); a first notification must come once (bacnet-stack sends an unacknowledged one again);
+after `--seconds` or SIGTERM nothing may arrive at the watcher's address for a change, while after a killed watch something
+does. Notifications from strangers, routers and the other faults are covered by the unit tests (`cov_tests.blood`).
 
 `tests/subnets.sh` builds three subnets joined by a router (`ip_forward`, which does not forward broadcasts) and runs
 two servers of bacnet-stack 1.8.0, the first of which is a BBMD as well (it was built with BBMD support; no

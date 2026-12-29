@@ -10,9 +10,11 @@
 #                      bacnetio: a write at a priority, a release, a refused write
 #   tests/logs.sh      the trend logs of bacnetio's plant and of the server of bacnet-stack, compared with what
 #                      bacnetio reads from them
+#   tests/cov.sh       subscriptions (SubscribeCOV) with both reference devices: changes are reported, the
+#                      subscription is renewed and cancelled
 #
 # Each part writes a log of its own, shown in order when all are done; the run fails when a part does.
-# It takes well under a minute.
+# It takes about a minute and a half.
 #
 # Usage: tests/simulators.sh
 #   BACNET_SIMULATORS=DIR   the folder with the built bacnetio simulators (default: the maintainer's, see tests/lib.sh)
@@ -41,7 +43,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets writes logs)
+parts=(devices subnets writes logs cov)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

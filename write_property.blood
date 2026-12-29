@@ -32,7 +32,7 @@ pub fn Client.write(mut client: Client, device: Device, object: ObjectId, proper
     let parameters = write_property_parameters(object, property, index, values, priority)?
     if !fits_apdu(parameters, request_limit(device)) { fail Error.TooLarge }
     match move exchange(mut client, device, Request.Write(parameters))? {
-        .Written => WriteOutcome.Accepted
+        .Done => WriteOutcome.Accepted
         .Failed(Error.NoAnswer) => WriteOutcome.Unconfirmed
         .Failed(error) => fail error
         _ => fail unasked_answer()

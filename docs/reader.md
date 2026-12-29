@@ -26,6 +26,10 @@ bacnet_reader bbmd ADDRESS [--bind IP] [--port N]
 # the device's local time, then the values; --last N shows the newest N only
 bacnet_reader trend ADDRESS TYPE,INSTANCE [--last N] [--bind IP] [--port N]
 
+# follow one object (SubscribeCOV): a line for each notification, "property=value"; ends after --seconds or at Ctrl-C
+# and cancels the subscription, which it renews at half of --lifetime (seconds, default 300)
+bacnet_reader watch ADDRESS TYPE,INSTANCE [--seconds N] [--lifetime N] [--unconfirmed] [--bind IP] [--port N]
+
 # list the objects of one device: type and instance, name, present value
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
 

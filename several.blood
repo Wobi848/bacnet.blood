@@ -146,9 +146,11 @@ priv fn Client.hand_out(mut client: Client, mut slots: Vec<Slot>, datagram: Data
     let arrived = Wire.now()
     let .Ok(incoming) = try parse(datagram.frame.view_of()) else { return }
     let address = source_of(datagram, incoming)
+    let station = incoming.station.clone()
+    let .Some(answer) = take_notification(mut client, address, station.clone(), move incoming.answer)? else { return }
     for slot in mut slots {
-        if slot.result.is_some() || !is_awaited_from(slot.pending, address, incoming.station) { continue }
-        slot.result = accept_answer(mut slot.pending, client.options, move incoming.answer, arrived)?
+        if slot.result.is_some() || !is_awaited_from(slot.pending, address, station) { continue }
+        slot.result = accept_answer(mut slot.pending, client.options, move answer, arrived)?
         return
     }
 }
