@@ -36,6 +36,11 @@ pub fn Station.queue(mut station: Station, destination: u8, move data: Vec<u8>) 
     station.request = .Some(Request { destination, data })
 }
 
+/// Whether no request waits for the token and no reply is awaited: the next request can be queued.
+pub fn Station.is_free(station: Station) -> bool {
+    station.request.is_none() && station.awaited.is_none()
+}
+
 pub fn Station.is_waiting_for_reply(station: Station) -> bool {
     station.awaited.is_some()
 }
