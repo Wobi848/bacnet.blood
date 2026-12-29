@@ -22,8 +22,8 @@ pub enum CreateOutcome {
 /// network, the type is above 1023 or the instance the wildcard (`Error.OutOfRange`), when an initial value could not be
 /// written (as for `Client.write`: `Error.OutOfRange`, `Error.Unwritable`), or when the request does not fit the APDU of the
 /// device (`Error.TooLarge`). The request is one frame to the one device, never in segments, sent `Options.write_attempts`
-/// times, once unless the caller says more. A repeat of a request by type that the device had already done can make a second
-/// object.
+/// times, once unless the caller says more. A repeat of a request by type that the device had already done, one whose answer in segments broke off
+/// included, can make a second object.
 ///
 /// A rejection or an abort fails as `Error.Rejected` or `Error.Aborted`. An answer that cannot be read, or that names an
 /// object of another type or identifier than asked for, fails as `Error.BadMessage` and says nothing of whether an object

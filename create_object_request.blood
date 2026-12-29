@@ -52,6 +52,9 @@ priv fn create_object_parameters(object: NewObject, initial: Vec<InitialValue>) 
     std.bytes.Bytes.into_vec(move parameters)
 }
 
+/// The application tag of an enumerated value, in the upper half of its first octet.
+priv const APPLICATION_ENUMERATED: u8 = 9
+
 /// The acknowledgement of a CreateObject: the identifier of the object, one application value and nothing after it.
 priv fn take_create_object_answer(data: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
     let .Object(object) = take_value(data, mut at)? else { fail BadMessage { why: "a created object without its identifier" } }
@@ -61,8 +64,15 @@ priv fn take_create_object_answer(data: [u8], mut at: u64, invoke: u8) -> Answer
 }
 
 /// The Error PDU of a CreateObject, from the octets after its service (clause 21, CreateObject-Error): the error between the
-/// tags 0 and the number of the first failed initial value under the tag 1.
+/// tags 0 and the number of the first failed initial value under the tag 1. A device that sends the plain form of other
+/// services instead has refused just as clearly: the number is 0 then.
 priv fn take_create_object_error(frame: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    if at < frame.len() && frame[at] >> 4 == APPLICATION_ENUMERATED {
+        let class = take_enumerated(frame, mut at)?
+        let code = take_enumerated(frame, mut at)?
+        if at != frame.len() { fail BadMessage { why: "octets after a plain error of CreateObject" } }
+        return .CreateError { invoke, class, code, element: 0 }
+    }
     take_bracket(frame, mut at, 0, .Opening)?
     let class = take_enumerated(frame, mut at)?
     let code = take_enumerated(frame, mut at)?

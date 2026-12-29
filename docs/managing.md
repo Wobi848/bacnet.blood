@@ -62,7 +62,7 @@ chooses the instance) or `NewObject.Identified(id)`. `initial` is a list of `Ini
 - `CreateOutcome.Refused { error, value }`: the device made none. `error` is its `Error.Device`, `value` the place in `initial`,
   counted from 1, of the first value that failed; `.None` when it blames none (or names a place that is not in the list).
 - `CreateOutcome.Unconfirmed`: nothing came. **It is not known whether an object was made.** Read the object list before you ask
-  again. With `Options.write_attempts` above 1, a creation by type that arrived twice can make two objects.
+  again. With `Options.write_attempts` above 1, a creation by type that is repeated can make two objects.
 
 `Client.delete_object(device, object)` is DeleteObject (clause 15.4) and returns a `WriteOutcome`. Which objects can be created or
 deleted is the device's matter. A rejection, an abort and, for a deletion, a refusal fail as errors.

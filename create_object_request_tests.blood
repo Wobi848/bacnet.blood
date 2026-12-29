@@ -72,11 +72,16 @@ test "the error of CreateObject names the error and the first failed initial val
     assert create_error_of([0x0e, 0x91, 0x01, 0x91, 0x17, 0x0f, 0x19, 0x00]) == .Some((1, 23, 0))
 }
 
-test "a CreateObject error without its tags, cut off or with more after it is not read" {
+test "a CreateObject error cut off or with more after it is not read" {
     let whole: Vec<u8> = [0x0e, 0x91, 0x02, 0x91, 0x25, 0x0f, 0x19, 0x02]
     for length in 0..whole.len() { assert create_error_of(whole[0..length].to_vec()) is .None }
     let long = whole.clone()
     long.push(0)
     assert create_error_of(long) is .None
-    assert create_error_of([0x91, 0x02, 0x91, 0x25]) is .None
+}
+
+test "a refusal in the plain form of an error is read too, and blames no initial value" {
+    assert create_error_of([0x91, 0x02, 0x91, 0x25]) == .Some((2, 37, 0))
+    let cut: Vec<Vec<u8>> = [[0x91, 0x02], [0x91, 0x02, 0x91], [0x91, 0x02, 0x91, 0x25, 0x00]]
+    for broken in cut { assert create_error_of(broken) is .None }
 }
