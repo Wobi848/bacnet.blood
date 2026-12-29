@@ -1,0 +1,166 @@
+/// The receive frame state machine of MS/TP (ASHRAE 135, clause 9.5.4): octets in pieces of any size and the
+/// time go in, frames and what was wrong with one come out. It keeps at most one frame. As in the standard,
+/// the octets of a broken frame are not searched again for a preamble. Pure.
+namespace bacnet_mstp
+
+/// Type, destination, source, two octets of length, and the header CRC.
+priv const HEADER_OCTETS: u64 = 6
+priv const DATA_CRC_OCTETS: u64 = 2
+
+/// What was wrong with a frame.
+@derive(Copy, Eq)
+pub enum Fault {
+    BadHeaderCrc
+    BadDataCrc
+    /// The header names more than `MAX_DATA` octets for a type of `FrameKind`.
+    TooLong
+    /// The line was silent for too long within a frame (T_frame_abort).
+    Silence
+}
+
+/// What the receiver heard.
+pub enum Received {
+    Frame(Frame)
+    /// A whole frame of a type that is not decoded (proprietary, COBS-encoded extended or reserved), by the
+    /// numbers of its header. Its data was passed over and not checked.
+    Skipped { kind: u8, destination: u8, source: u8 }
+    Damaged(Fault)
+}
+
+@derive(Copy, Eq)
+priv enum State {
+    Idle
+    /// The first octet of the preamble arrived.
+    Preamble
+    Header
+    Data
+    /// The data of a frame that is not kept is passing.
+    Skip
+}
+
+pub struct Receiver {
+    priv frame_abort_ns: u64
+    priv last_octet_ns: u64
+    priv state: State
+    /// The header of the frame that is arriving and, in `State.Data`, its data and CRC.
+    priv octets: Vec<u8>
+    /// How many octets of the data and its CRC are still to come.
+    priv remaining: u64
+}
+
+/// `frame_abort_ns` is T_frame_abort, the silence that ends a frame: 60 bit times or more, at most 100 ms.
+pub fn Receiver.new(frame_abort_ns: u64) -> Receiver {
+    let octets: Vec<u8> = []
+    Receiver { frame_abort_ns, last_octet_ns: 0, state: .Idle, octets, remaining: 0 }
+}
+
+/// Takes the octets that arrived at `now_ns`, a time of a monotonic clock, and gives what they complete.
+pub fn Receiver.push(mut receiver: Receiver, octets: [u8], now_ns: u64) -> Vec<Received> {
+    let events: Vec<Received> = []
+    if octets.len() == 0 { return events }
+    if receiver.check_silence(now_ns) is .Some(event) { events.push(event.clone()) }
+    receiver.last_octet_ns = now_ns
+    for octet in octets {
+        if receiver.take(octet) is .Some(event) { events.push(event.clone()) }
+    }
+    events
+}
+
+/// Ends a frame that was begun when the line has been silent for too long at `now_ns`. To be called while
+/// no octets arrive. `.None` also when the silence ends nothing that has to be told.
+pub fn Receiver.check_silence(mut receiver: Receiver, now_ns: u64) -> Option<Received> {
+    if receiver.state == .Idle || now_ns <= receiver.last_octet_ns || now_ns - receiver.last_octet_ns <= receiver.frame_abort_ns { return .None }
+    // nothing to tell after a lone first preamble octet, or when the frame was already told as too long
+    let told = receiver.state == .Preamble || (receiver.state == .Skip && receiver.is_too_long())
+    receiver.state = .Idle
+    if told { return .None }
+    .Some(.Damaged(.Silence))
+}
+
+/// Whether a frame has begun and not ended: then a silence matters.
+pub fn Receiver.is_within_frame(receiver: Receiver) -> bool {
+    receiver.state != .Idle
+}
+
+priv fn Receiver.take(mut receiver: Receiver, octet: u8) -> Option<Received> {
+    match receiver.state {
+        .Idle => {
+            if octet == PREAMBLE_FIRST { receiver.state = .Preamble }
+            .None
+        }
+        .Preamble => {
+            if octet == PREAMBLE_SECOND {
+                receiver.octets.clear()
+                receiver.state = .Header
+            } else if octet != PREAMBLE_FIRST {
+                receiver.state = .Idle
+            }
+            .None
+        }
+        .Header => {
+            receiver.octets.push(octet)
+            if receiver.octets.len() < HEADER_OCTETS { return .None }
+            receiver.end_header()
+        }
+        .Data => {
+            receiver.octets.push(octet)
+            receiver.remaining -= 1
+            if receiver.remaining > 0 { return .None }
+            receiver.end_data()
+        }
+        .Skip => {
+            receiver.remaining -= 1
+            if receiver.remaining > 0 { return .None }
+            receiver.end_skip()
+        }
+    }
+}
+
+priv fn Receiver.end_header(mut receiver: Receiver) -> Option<Received> {
+    receiver.state = .Idle
+    let crc = header_crc(receiver.octets[0..HEADER_OCTETS - 1].to_vec().view_of())
+    if crc != receiver.octets[HEADER_OCTETS - 1] { return .Some(.Damaged(.BadHeaderCrc)) }
+    let length = receiver.data_length()
+    receiver.remaining = if length == 0 { 0 } else { length + DATA_CRC_OCTETS }
+    if receiver.is_too_long() {
+        receiver.state = .Skip
+        return .Some(.Damaged(.TooLong))
+    }
+    if kind_of(receiver.octets[0]) is .None {
+        if length == 0 { return receiver.end_skip() }
+        receiver.state = .Skip
+        return .None
+    }
+    if length == 0 { return receiver.end_data() }
+    receiver.state = .Data
+    .None
+}
+
+priv fn Receiver.data_length(receiver: Receiver) -> u64 {
+    receiver.octets[3].to_u64() * 256 + receiver.octets[4].to_u64()
+}
+
+/// A type that is decoded, with more data than it may have.
+priv fn Receiver.is_too_long(receiver: Receiver) -> bool {
+    kind_of(receiver.octets[0]).is_some() && receiver.data_length() > MAX_DATA
+}
+
+/// The whole frame of a decoded type is here.
+priv fn Receiver.end_data(mut receiver: Receiver) -> Option<Received> {
+    receiver.state = .Idle
+    let length = receiver.data_length()
+    let data = receiver.octets[HEADER_OCTETS..HEADER_OCTETS + length].to_vec()
+    if length > 0 {
+        let end = receiver.octets.len()
+        let sent = receiver.octets[end - 2].to_u16() + receiver.octets[end - 1].to_u16() * 256
+        if data_crc(data.view_of()) != sent { return .Some(.Damaged(.BadDataCrc)) }
+    }
+    let .Some(kind) = kind_of(receiver.octets[0]) else { return .None }
+    .Some(.Frame(Frame { kind, destination: receiver.octets[1], source: receiver.octets[2], data }))
+}
+
+priv fn Receiver.end_skip(mut receiver: Receiver) -> Option<Received> {
+    receiver.state = .Idle
+    if receiver.is_too_long() { return .None }
+    .Some(.Skipped { kind: receiver.octets[0], destination: receiver.octets[1], source: receiver.octets[2] })
+}
