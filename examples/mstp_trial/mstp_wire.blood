@@ -1,23 +1,10 @@
 /// `bacnet.Wire` over an MS/TP trunk: the client's datagrams travel as frames of clause 9.3, and the station takes
 /// its part in the token passing. The station runs only while the client waits in `receive`; between two calls it
-/// is silent, so a program that does anything else in between loses its place on the trunk.
+/// is silent, so a program that does anything else in between loses its place on the trunk (mstp_thread.blood does not).
 namespace mstp_trial
 
-/// The wait for the reply to a request (T_reply_timeout is 255 to 300 ms).
-const REPLY_TIMEOUT_NS: u64 = 300_000_000
-/// A silence this long ends a frame that was begun (T_frame_abort may be up to 100 ms).
-const FRAME_ABORT_NS: u64 = 100_000_000
-
-/// The station's state between two calls of the layer.
-struct Line {
-    pub station: Station
-    pub receiver: Receiver
-    pub reply_by: u64
-    pub heard_at: u64
-}
-
 fn new_line(address: u8) -> std.sync.Shared<std.sync.Mutex<Line>> {
-    std.sync.Shared.new_mutex<Line>(Line { station: Station.new(address), receiver: Receiver.new(), reply_by: 0, heard_at: 0 })
+    std.sync.Shared.new_mutex<Line>(Line.new(address))
 }
 
 fn release_line(move shared: std.sync.Shared<std.sync.Mutex<Line>>) {
@@ -32,7 +19,7 @@ pub layer Mstp(port: view std.os.Fd, address: u8): bacnet.Wire needs { std.sys.F
         let .Some(npdu) = npdu_of(frame) else {
             fail std.sys.IoError { path: "not a datagram for the trunk", kind: .Invalid }
         }
-        std.sync.Shared.with_mutex<Line, ()>(shared) { mut line => line.station.queue(station_of(to), npdu.clone()) }
+        std.sync.Shared.with_mutex<Line, ()>(shared) { mut line => line.queue(station_of(to), npdu.clone()) }
     }
     fn receive(timeout_ns: u64) -> Option<bacnet.Datagram> fails { std.sys.IoError } {
         let received: Option<bacnet.Datagram> = std.sync.Shared.with_mutex<Line, Option<bacnet.Datagram>>(shared) { mut line => serve(port, mut line, timeout_ns)? }
@@ -47,30 +34,18 @@ pub layer Mstp(port: view std.os.Fd, address: u8): bacnet.Wire needs { std.sys.F
 fn serve(port: std.os.Fd, mut line: Line, timeout_ns: u64) -> Option<bacnet.Datagram> needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let end = std.sys.Clock.now().saturating_add(timeout_ns)
     loop {
-        if line.receiver.next_frame() is .Some(frame) {
-            let reaction = line.station.react(frame)
-            for octets in reaction.send { std.sys.Fs.write_all(port, octets.view_of())? }
-            if line.station.is_waiting_for_reply() && !reaction.send.is_empty() {
-                line.reply_by = std.sys.Clock.now() + REPLY_TIMEOUT_NS
-            }
-            if reaction.delivered is .Some(delivered) {
+        let now = std.sys.Clock.now()
+        if line.step(now) is .Some(step) {
+            for octets in step.send { std.sys.Fs.write_all(port, octets.view_of())? }
+            if step.delivered is .Some(delivered) {
                 return .Some(bacnet.Datagram { from: address_of(delivered.source), frame: datagram_of(delivered.data.view_of()) })
             }
             continue
         }
-        let now = std.sys.Clock.now()
-        if line.station.is_waiting_for_reply() && now >= line.reply_by {
-            if line.station.give_up_reply() is .Some(token) { std.sys.Fs.write_all(port, token.view_of())? }
-        }
-        if line.receiver.is_within_frame() && now >= line.heard_at + FRAME_ABORT_NS { line.receiver.abort() }
         if now >= end { return .None }
-        let wake = end
-        if line.station.is_waiting_for_reply() { wake = std.num.min(wake, line.reply_by) }
-        if line.receiver.is_within_frame() { wake = std.num.min(wake, line.heard_at + FRAME_ABORT_NS) }
         let heard = std.bytes.Bytes.new()
-        if read_within(port, mut heard, wake.saturating_sub(now))? {
-            line.heard_at = std.sys.Clock.now()
-            line.receiver.push(heard.view_of())
+        if read_within(port, mut heard, line.wake_by(end).saturating_sub(now))? {
+            line.hear(heard.view_of(), std.sys.Clock.now())
         }
     }
 }

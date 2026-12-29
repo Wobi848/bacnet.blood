@@ -1,0 +1,12 @@
+namespace mstp_trial
+
+test "a second handle counts into the same counts" {
+    let counters = Counters.new()
+    defer counters.release()
+    let shared = counters.share()
+    shared.add(shared.tokens)
+    shared.add(shared.tokens)
+    shared.release()
+    assert counters.count(counters.tokens) == 2
+    assert counters.count(counters.polls) == 0
+}

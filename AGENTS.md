@@ -27,8 +27,8 @@ One line each; the flat layout is deliberate (as Blood's own `redis` and `pg`), 
 - The library writes (`Client.write`, `Client.write_many`, `Client.release`), acknowledges an alarm (`Client.acknowledge_alarm`) and leaves a subscription in a device (`Client.subscribe_cov`, `Client.subscribe_cov_property`); it never enters itself into a recipient list. Nothing is ever written or subscribed that the caller did not ask for; tests do both only against simulators, never a real device.
 - Never send to a real network, not even a search. Try things only against the simulators, on
   loopback or in a network namespace (`unshare -Urn`).
-- No `ffi` and no `SO_REUSEADDR`: the broadcast listener is bound to broadcast addresses, named by the caller, never guessed from an address.
-- Everything is written in Blood, no Rust, C or JavaScript of our own. Shell scripts only for tests.
+- No `ffi` in `bacnet`, and no `SO_REUSEADDR` (only the planned package `serial` has `ffi`, for the system call `ioctl`): the broadcast listener is bound to broadcast addresses, named by the caller, never guessed from an address.
+- Everything is written in Blood, no Rust, C or JavaScript of our own, and no outside program such as `stty` as part of a solution. Shell scripts only for tests.
 - Never edit the bacnetio repository. Where the simulators and `bacserv` of bacnet-stack 1.8.0 are is set by `BACNET_SIMULATORS` and
   `BACNET_STACK` (`docs/testing.md`); bacnet-stack is GPL: run it, never read its sources.
 - Input from the network is checked in the parser; a broken frame never crashes the program.

@@ -1,0 +1,43 @@
+namespace mstp_trial
+
+/// Whether `receive` of a station on `port` fails instead of answering or hanging, and the layer then ends.
+fn receive_fails(port: str) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Poll, std.sys.Clock } {
+    let counters = Counters.new()
+    defer counters.release()
+    try {
+        provide { MstpThread(port.clone(), 6, counters) } {
+            let _ = bacnet.Wire.receive(5_000_000_000)?
+        }
+        false
+    } catch {
+        std.sys.IoError { .. } => true
+    }
+}
+
+test "a port that cannot be opened is reported by receive, and the layer ends" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        assert receive_fails("/nonexistent/port")
+    }
+}
+
+test "an error of the port in the thread is reported by receive, and the layer ends" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        assert receive_fails("/dev/null")
+    }
+}
+
+test "a full queue drops the newest and counts it" {
+    let counters = Counters.new()
+    defer counters.release()
+    let queue: std.sync.Channel<u64> = std.sync.Channel.new(2)
+    defer std.sync.Channel.release(move queue)
+    let sink = queue.sink()
+    defer std.sync.Sink.release(move sink)
+    for i in 1..=3 {
+        offer(sink, i, counters)
+    }
+    assert counters.count(counters.dropped) == 1
+    let held: Vec<u64> = []
+    let _ = queue.drain(mut held)
+    assert held.view_of() == [1, 2]
+}

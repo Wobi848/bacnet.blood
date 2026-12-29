@@ -1,0 +1,99 @@
+/// The body of the station's own OS thread: it opens the port, takes part in the trunk until the layer that
+/// started it closes the outgoing queue or the port fails, and closes the port. It never waits for the program:
+/// what does not fit into the incoming queue is dropped.
+namespace mstp_trial
+
+priv const PORT_EVENT: u64 = 1
+priv const WAKE_EVENT: u64 = 2
+/// The longest wait without anything due.
+priv const IDLE_NS: u64 = 1_000_000_000
+
+/// Data to send when the token comes.
+pub struct Outgoing {
+    pub destination: u8
+    pub data: Vec<u8>
+}
+
+/// What the thread is started with. It releases all of it when it ends.
+pub linear struct Job {
+    pub port: str
+    pub address: u8
+    pub outgoing: std.sync.Channel<Outgoing>
+    pub incoming: std.sync.Sink<bacnet.Datagram>
+    pub ready: std.sync.Sink<std.sys.Waker>
+    pub failure: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>
+    pub counters: Counters
+}
+
+pub fn Job.release(move job: Job) {
+    let Job { port, address, outgoing, incoming, ready, failure, counters } = move job
+    std.sync.Channel.release(move outgoing)
+    std.sync.Sink.release(move ready)
+    std.sync.Shared.release_mutex<Option<std.sys.IoError>>(move failure)
+    counters.release()
+    // Last: its release closes the queue, and the layer then looks for the failure.
+    std.sync.Sink.release(move incoming)
+}
+
+pub fn run_station(move job: Job) needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } {
+    try {
+        take_part(job)?
+    } catch {
+        std.sys.IoError { path, kind } => record_failure(job.failure, std.sys.IoError { path, kind })
+    }
+    job.release()
+}
+
+/// Keeps the error that ended the station, for every later call of the layer.
+pub fn record_failure(failure: std.sync.Shared<std.sync.Mutex<Option<std.sys.IoError>>>, move error: std.sys.IoError) {
+    std.sync.Shared.with_mutex<Option<std.sys.IoError>, ()>(failure) { mut kept => kept = .Some(error.clone()) }
+}
+
+/// Puts `item` into the queue; when it is full, this newest one is dropped and counted.
+pub fn offer<T: std.Portable>(queue: std.sync.Sink<T>, move item: T, counters: Counters) {
+    match queue.try_send(move item) {
+        .Ok(_) => {}
+        .Err(_) => counters.add(counters.dropped)
+    }
+}
+
+fn take_part(job: Job) needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let port = std.sys.Fs.open(job.port, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move port)
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    std.sys.Poll.register_fd(mut poller, port.borrow(), std.sys.Token { raw: PORT_EVENT }, std.sys.Interest.of(.Readable))?
+    let waker = poller.waker(std.sys.Token { raw: WAKE_EVENT })?
+    match job.ready.try_send(move waker) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.release()
+        .Err(.Closed { item }) => item.release()
+    }
+    let line = Line.new(job.address)
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        if job.outgoing.is_closed() { return }
+        if line.is_free() {
+            if job.outgoing.try_recv() is .Ok(next) { line.queue(next.destination, next.data.clone()) }
+        }
+        let now = std.sys.Clock.now()
+        if line.step(now) is .Some(step) {
+            if step.token { job.counters.add(job.counters.tokens) }
+            if step.polled { job.counters.add(job.counters.polls) }
+            for octets in step.send { std.sys.Fs.write_all(port, octets.view_of())? }
+            if step.delivered is .Some(delivered) {
+                offer(job.incoming, bacnet.Datagram { from: address_of(delivered.source), frame: datagram_of(delivered.data.view_of()) }, job.counters)
+            }
+            continue
+        }
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(line.wake_by(now.saturating_add(IDLE_NS)).saturating_sub(now)))?
+        for event in events {
+            if event.token.raw != PORT_EVENT { continue }
+            let heard = std.bytes.Bytes.new()
+            if std.sys.Fs.read_some(port, mut heard)? == 0 {
+                fail std.sys.IoError { path: "serial port closed", kind: .UnexpectedEof }
+            }
+            line.hear(heard.view_of(), std.sys.Clock.now())
+        }
+    }
+}

@@ -11,6 +11,9 @@ BACnet MS/TP trunk? The program is in `examples/mstp_trial`.
 and read the name and present value of an analog input through `bacnet.Client`. It answered far within the 15 ms a
 master has (T_usage_delay).
 
+**And the station can run in an OS thread of its own**, so that it keeps its place in the ring while the program does
+something else ([below](#the-station-in-a-thread-of-its-own)).
+
 **Not shown: a real line.** Everything was measured over pseudo-terminals. They have no baud rate, no USB adapter and
 no RS-485 direction switch. Which speeds work on a trunk is known only after a test with an adapter.
 
@@ -36,6 +39,35 @@ No answer was missing or wrong. How late a wait on a silent port ended (idle; un
 With `simulated_mstp` and 10 cores busy, the simulator passed the station the token 2,254 times in 12 s, and the
 station passed it back every time.
 
+## The station in a thread of its own
+
+`mstp_thread.blood` is a second `bacnet.Wire` layer, beside the one that works only while `receive` waits. A thread
+from `std.sys.Thread` opens the port and runs the station; it waits with one `std.sys.Poll` for octets and for a
+`std.sys.Waker`. `send` puts the datagram into a queue (4) and wakes the thread, `receive` waits on a queue (16).
+When a queue is full, **the newest is dropped** and counted. The end of the layer closes the outgoing queue, wakes and
+joins the thread, which closes the port. An error of the port ends the thread; `receive` and `send` then fail with it.
+
+The same machine, 5,000 polls per line, while the main thread did its work for the whole time. "Loaded" is 9 busy
+loops of other processes beside it, so at most half of the cores were busy with the test.
+
+| main thread | other load | median | 99.9 % | maximum | over 15 ms | unanswered |
+|---|---|---|---|---|---|---|
+| sleeps | none | 0.14 ms | 0.81 ms | 1.08 ms | 0 | 0 |
+| computes | none | 0.13 ms | 0.64 ms | 0.75 ms | 0 | 0 |
+| computes and allocates (up to 2 MB) | none | 0.18 ms | 0.64 ms | 0.69 ms | 0 | 0 |
+| sleeps | 9 loops | 0.04 ms | 0.28 ms | 2.28 ms | 0 | 0 |
+| computes | 9 loops | 0.04 ms | 0.32 ms | 4.20 ms | 0 | 0 |
+| computes and allocates | 9 loops | 0.05 ms | 0.66 ms | 1.38 ms | 0 | 0 |
+
+**Nothing in Blood's runtime was seen to stop the station**: neither a main thread that never waits nor one that takes
+and frees memory without a pause made it late. This is a measurement of seconds on a lightly loaded and a half loaded machine,
+not a guarantee; on a machine with every core busy, or without any scheduling priority for the station, it was not
+tried.
+
+Against `simulated_mstp` the program read a value, slept 5 s and read it again. In the pause the station received 929
+tokens and no Poll For Master: it never left the ring. When the pseudo-terminal was taken away, a waiting `receive`
+failed and the program ended at once.
+
 ## What a pseudo-terminal does not show
 
 - **The baud rate.** Octets arrive at once. At 9600 baud a frame of 500 octets takes over half a second on the line,
@@ -51,12 +83,16 @@ station passed it back every time.
 ## What Blood 0.0.26 offers, and what is missing
 
 `std.sys.Fs.open(port, .ReadWrite)`, `std.sys.Poll` on the descriptor with a timeout in nanoseconds,
-`std.sys.Fs.read_some` and `write_all` work on a serial device. Missing:
+`std.sys.Fs.read_some` and `write_all` work on a serial device, and `std.sys.Thread`, `Waker` and `std.sync.Channel`
+work together as the thread needs them. The thread's function states its services with `needs` (it cannot provide
+`std.sys.Host`), and a layer holds what it has to end in one `let` with its `defer`. Missing:
 
-- **Speed and raw mode** (termios). Set them before: `stty -F PORT raw -echo 38400 clocal`. On a pseudo-terminal,
-  `stty` of coreutils 9.7 takes 9600, 19200, 38400, 57600 and 115200 and refuses **76800**, which is one of the
-  speeds of the standard. On a USB adapter (CH343, nothing on the bus) a first try saw the same, and the setting
-  stayed after closing.
+- **Speed and raw mode** (termios). `std` has no call for them, but a program in Blood can make the system call itself:
+  an `extern service` with the one symbol `ioctl` (`TCSETS2` with `BOTHER`, which takes any speed as a number). Tried on
+  Linux x86-64 on a pseudo-terminal with 8 data bits, no parity and 1 stop bit, which is what MS/TP uses: 1200, 9600, 19200, 38400,
+  **76800**, 115200 and 250000 baud were set and read back. A pseudo-terminal has no real speed, so this shows that the
+  kernel takes the setting, not that an adapter keeps it. It needs `ffi` in the package that does it. The trial below still
+  uses `stty`, which refuses 76800.
 - **`O_NOCTTY`.** `OpenHow` has no such choice. A program that leads its session and has no terminal (a service) takes
   the port as its controlling terminal; when the line hangs up, SIGHUP ends it. Seen: under `setsid` the port became
   the controlling terminal, and closing the other end ended the program with status 129. A program that is not the
@@ -72,11 +108,17 @@ station passed it back every time.
   `caps`; only those who use MS/TP grant `.Fs`.
 - **The frames and the master node are pure code**, tested without a port, as `frame.blood` and `station.blood` of the
   trial begin it.
-- **The station runs in a thread of its own** and hands data to the `Wire` layer through channels. The trial's layer
-  takes part in the ring only while the client waits for data: a program that pauses between two calls drops off the
-  trunk. `std.sys.Thread` and `std.sys.Waker` look made for this; neither was tried.
-- **The caller sets the port with `stty`** and tells the station the speed, which it needs for T_turnaround and for the
-  time its own frames take (the wait for a reply starts after the last octet has left).
+- **The station runs in a thread of its own**, as `mstp_thread.blood` does: the thread owns the port and the station,
+  two bounded queues and a waker join it to the `Wire` layer, atomics count what it does. Still to decide or to add:
+  - the program's grant of `.Scheduler` for the thread;
+  - an open that fails should fail when the layer starts; in the trial the first `receive` reports it;
+  - what is still queued when the layer ends is discarded; the real layer should send it first, within a time limit;
+  - the end of the layer waits for the thread, so it hangs if the thread hangs in `open` (a port without `clocal`
+    waits for a carrier) or in `write_all` (a pseudo-terminal whose other end stops reading). Neither was tried.
+- **The package `serial` opens and sets the port**, in Blood, without `stty` and without C code. `bacnet_mstp` uses it, and
+  other libraries can. It has `ffi` with the symbol `ioctl`, so whoever adds `bacnet_mstp` allows that; `bacnet` itself stays
+  without `ffi`. The station gets the speed too: it needs it for T_turnaround and for the time its own frames take
+  (the wait for a reply starts after the last octet has left).
 - **Listen first, join when asked**, as the roadmap says.
 
 ## What the trial's station leaves out
@@ -100,3 +142,6 @@ stty -F /dev/pts/N raw -echo 38400 clocal
 
 For the times, `socat pty,raw,echo=0,link=a pty,raw,echo=0,link=b` makes a pair; `mstp_trial answer b 5 60` is the
 station, `mstp_trial ask a 5 5000` and `mstp_trial timer a` measure.
+
+With the thread: `mstp_trial pause /dev/pts/N 6 5` against the simulator, and `mstp_trial hold b 5 12 compute` (or
+`sleep`, `allocate`, `receive`) as the station that `ask` polls.

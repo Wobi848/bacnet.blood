@@ -5,6 +5,12 @@
 ///     mstp_trial ask PORT STATION ROUNDS       poll STATION and time its answers
 ///     mstp_trial timer PORT                    how late a wait on the silent port ends
 ///
+/// With the station in a thread of its own (mstp_thread.blood):
+///
+///     mstp_trial pause PORT STATION SECONDS    read, pause, read again, and count the tokens of the pause
+///     mstp_trial hold PORT STATION SECONDS sleep|compute|allocate|receive
+///                                              be a station while the main thread does that
+///
 /// Set the port first, for example: stty -F PORT raw -echo 38400 clocal
 namespace mstp_trial
 
@@ -13,9 +19,9 @@ const REQUEST_TIMEOUT_NS: u64 = 2_000_000_000
 /// The most APDU an MS/TP frame carries without the extended types (clause 9.3).
 const TRUNK_APDU_OCTETS: u64 = 480
 const ANALOG_INPUT: u32 = 0
-const USAGE: str = "usage: mstp_trial read|answer|ask|timer PORT [STATION [SECONDS|ROUNDS]]\n"
+const USAGE: str = "usage: mstp_trial read|answer|ask|timer|pause|hold PORT [STATION [SECONDS|ROUNDS [WORK]]]\n"
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Threads, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
     try {
         run(std.os.args())?
     } catch {
@@ -37,9 +43,12 @@ fn complain(text: str) -> u8 needs { std.sys.Stdio } {
     2
 }
 
-fn run(arguments: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, bacnet.Error, bacnet.ObjectIdError } {
+fn run(arguments: Vec<str>) -> u8 needs { std.sys.Threads, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, bacnet.Error, bacnet.ObjectIdError } {
     if arguments.len() < 2 { return complain(USAGE) }
     let command = arguments[0].clone()
+    if command == "pause" || command == "hold" {
+        return run_threaded(arguments)?
+    }
     let port = std.sys.Fs.open(arguments[1], .ReadWrite)?
     defer std.sys.Fs.close_quiet(move port)
     if command == "timer" {
@@ -57,6 +66,24 @@ fn run(arguments: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Poll, std.sys.Cloc
         std.sys.Stdio.write_out("${ask(port, station, std.num.parse_u64(arguments.get(3)?)?)?}\n")?
     } else {
         return complain(USAGE)
+    }
+    0
+}
+
+/// The commands whose station runs in a thread of its own, which opens the port itself.
+fn run_threaded(arguments: Vec<str>) -> u8 needs { std.sys.Threads, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, bacnet.Error, bacnet.ObjectIdError } {
+    let station = std.num.parse_u64(arguments.get(2)?)?.to_u8()
+    let seconds = std.num.parse_u64(arguments.get(3)?)?
+    if arguments[0] == "pause" {
+        pause(arguments[1], station, seconds)?
+        return 0
+    }
+    let name = arguments.get(4)?
+    if name == "receive" {
+        hold(arguments[1], station, seconds, .None)?
+    } else {
+        let .Some(work) = work_named(name) else { return complain(USAGE) }
+        hold(arguments[1], station, seconds, .Some(work))?
     }
     0
 }
