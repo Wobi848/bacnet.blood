@@ -69,7 +69,7 @@ makes one client over each.
 | Where | What it does | Change |
 |---|---|---|
 | `write_request.blood`, `check_write_target` | refuses every address that is not IPv4, so every write | take IPv6; refuse multicast (`FF00::/8`), `::` and IPv4-mapped addresses |
-| `mstp/bvlc.blood`, `station_of` | **any IPv6 address is the broadcast station** | refuse the send instead; before the line above, or a write could go to the whole trunk |
+| `mstp/wire.blood`, `send` | refuses every address that `address_of` did not make (since 0.4.1) | none |
 | `foreign.blood`, `register_foreign_device` | `Error.OutOfRange` for an `own` that is not IPv4 | take IPv6 |
 | `bvlc.blood`, `delete_foreign_entry` | writes 4 octets of address | 16 for IPv6 (the frame is private, the layer passes it on) |
 | `foreign.blood`, the two table reads | ask any BBMD | `Error.OutOfRange` for IPv6 |
@@ -106,22 +106,21 @@ as a device is in bacnetio.)
 
 ## A fault found on the way
 
-`Wire.Udp` receives at most 1500 octets, and `recv_from` fails for a longer datagram (`EMSGSIZE`, seen in the trial).
-The layer passes the error on, so **one datagram of 1501 octets from anyone ends a running search or read** with an
-`IoError`. It should be skipped. IPv6 frames have longer headers than IPv4 ones, so `Wire.Udp6` receives into a
-larger buffer and translates afterwards.
+In 0.4.0 one datagram of more than 1500 octets from anyone ended a running search or read with an `IoError`
+(`recv_from` fails with `EMSGSIZE`, seen in the trial). `Wire.Udp` skips such a datagram since 0.4.1. IPv6 frames have
+longer headers than IPv4 ones, so `Wire.Udp6` receives into a larger buffer and translates afterwards.
 
 ## Tasks for the board
 
-In this order; 0 and 1 need nothing else, 4 and 5 can run side by side.
+In this order; 0 and 1 are done (0.4.1), 4 and 5 can run side by side.
 
 | Nr | Task | Files |
 |---|---|---|
-| 0 | Skip a datagram that is too long, in `Wire.Udp` (not IPv6, a fault of today) | `wire.blood` and a test; `foreign.blood` (its check for a cut-off table) |
-| 1 | `station_of` refuses an address that is not a station | `mstp/bvlc.blood`, `mstp/wire.blood`, their tests |
+| 0 | Done: skip a datagram that is too long, in `Wire.Udp` (not IPv6, a fault of 0.4.0) | `wire.blood` and a test; `foreign.blood` (its check for a cut-off table) |
+| 1 | Done: the MS/TP layer refuses to send to an address that is not a station | `mstp/bvlc.blood`, `mstp/wire.blood`, their tests |
 | 2 | The frames of annex U and their translation both ways, pure; changed and random frames | new `bvlc6.blood`, `bvlc6_tests.blood`, `bvlc6_mutation_tests.blood`; `tests/structure.sh`, `docs/layout.md` |
 | 3 | `Wire.Udp6`: VMAC table, resolution, the groups' constants; a script against the server of bacnet-stack (search, read) | new `vmac_table.blood`, `wire6.blood` and tests; `tests/ipv6.sh`, `tests/simulators.sh`, `docs/testing.md`; new `docs/ipv6.md` |
-| 4 | Writing to IPv6 devices (after 1) | `write_request.blood`, `write_request_tests.blood`, `tests/ipv6.sh`, `docs/writing.md` |
+| 4 | Writing to IPv6 devices | `write_request.blood`, `write_request_tests.blood`, `tests/ipv6.sh`, `docs/writing.md` |
 | 5 | Foreign devices over IPv6, checked in memory only | `bvlc.blood`, `foreign.blood` and tests, `fake_service.blood`, `docs/other-subnets.md` |
 | 6 | The reader takes IPv6 addresses and an interface number | `examples/reader/`, `docs/reader.md` |
 | 7 | Ask Blood for `join_multicast_v6`; join when it is there | an issue for Blood (the maintainer sends it); later `wire6.blood` |

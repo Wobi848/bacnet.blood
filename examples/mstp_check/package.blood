@@ -1,6 +1,6 @@
 Package {
     name: "mstp_check"
-    version: "0.4.0"
+    version: "0.4.1"
     entry: "mstp_check.main"
     caps: [.Fs, .Net, .Clock, .Stdio, .Env, .Scheduler]
     ffi: Ffi {}

@@ -3,6 +3,8 @@
 namespace bacnet
 
 priv const MAX_FRAME: u64 = 1500
+/// The largest payload of UDP over IPv4: with room for it, no datagram makes `recv_from` fail.
+priv const MAX_DATAGRAM: u64 = 65_507
 priv const NANOS_PER_SECOND: u64 = 1_000_000_000
 /// 255.255.255.255, the limited broadcast address.
 pub const LIMITED_BROADCAST: std.sys.Ipv4Addr = std.sys.Ipv4Addr { addr: 0xffff_ffff }
@@ -50,6 +52,9 @@ pub enum Broadcasts {
 /// with an `std.sys.IoError` whose kind is `.Other { code: std.os.EADDRINUSE }`. With `bind` set to
 /// 0.0.0.0 the socket hears every address and broadcast already, so `broadcasts` has no effect.
 /// A broadcast address that is not one of this host's networks fails with an `std.sys.IoError`.
+/// A datagram of more than 1500 octets is longer than any frame of BACnet/IP and is skipped within the
+/// time of `receive`. Of an answer of a BBMD with a table that long, the first 1500 octets are handed on,
+/// which `Client.read_broadcast_table` and `Client.read_foreign_table` report as `Error.TooLarge`.
 /// Every layer that hears broadcasts listens on 255.255.255.255 too, so two searches of one host
 /// on the same port collide there even from different own addresses; the second fails like a port
 /// in use, with the address 255.255.255.255 in `path`. Run them one after the other.
@@ -110,7 +115,7 @@ priv fn open_socket(address: std.sys.Ipv4Addr, port: u16) -> std.os.Fd needs { s
     socket
 }
 
-priv fn wait_for_datagram(sender: std.os.Fd, limited: Option<std.os.Fd>, subnet: Option<std.os.Fd>, timeout_ns: u64) -> Option<Datagram> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn wait_for_datagram(sender: std.os.Fd, limited: Option<std.os.Fd>, subnet: Option<std.os.Fd>, timeout_ns: u64) -> Option<Datagram> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poller)?
     std.sys.Poll.register_fd(mut poller, sender.borrow(), std.sys.Token { raw: SENDER }, std.sys.Interest.of(.Readable))?
@@ -120,18 +125,36 @@ priv fn wait_for_datagram(sender: std.os.Fd, limited: Option<std.os.Fd>, subnet:
     if subnet is .Some(socket) {
         std.sys.Poll.register_fd(mut poller, socket.borrow(), std.sys.Token { raw: SUBNET_LISTENER }, std.sys.Interest.of(.Readable))?
     }
+    // a flood of datagrams that are skipped must not outlast the time that was asked for
+    let end = std.sys.Clock.now().saturating_add(timeout_ns)
+    let left = timeout_ns
     let events: Vec<std.sys.PollEvent> = []
-    if std.sys.Poll.wait(mut poller, mut events, .Some(timeout_ns))? == 0 { return .None }
-    let frame = std.bytes.Bytes.with_capacity(MAX_FRAME)
-    let ready = events[0].token.raw
-    let received = if ready == LIMITED_LISTENER && limited is .Some(socket) {
-        std.sys.Net.recv_from(socket, mut frame, MAX_FRAME)?
-    } else if ready == SUBNET_LISTENER && subnet is .Some(socket) {
-        std.sys.Net.recv_from(socket, mut frame, MAX_FRAME)?
-    } else {
-        std.sys.Net.recv_from(sender, mut frame, MAX_FRAME)?
+    loop {
+        events.clear()
+        if std.sys.Poll.wait(mut poller, mut events, .Some(left))? == 0 { return .None }
+        let buffer = std.bytes.Bytes.with_capacity(MAX_DATAGRAM + 1)
+        let ready = events[0].token.raw
+        let received = if ready == LIMITED_LISTENER && limited is .Some(socket) {
+            std.sys.Net.recv_from(socket, mut buffer, MAX_DATAGRAM)?
+        } else if ready == SUBNET_LISTENER && subnet is .Some(socket) {
+            std.sys.Net.recv_from(socket, mut buffer, MAX_DATAGRAM)?
+        } else {
+            std.sys.Net.recv_from(sender, mut buffer, MAX_DATAGRAM)?
+        }
+        if kept_frame(buffer.view_of()) is .Some(frame) { return .Some(Datagram { from: received.addr, frame }) }
+        let now = std.sys.Clock.now()
+        if now >= end { return .None }
+        left = end - now
     }
-    .Some(Datagram { from: received.addr, frame: std.bytes.Bytes.into_vec(move frame) })
+}
+
+/// What is handed on of a datagram that arrived, `.None` for one that is skipped.
+priv fn kept_frame(datagram: [u8]) -> Option<Vec<u8>> {
+    if datagram.len() <= MAX_FRAME { return .Some(datagram.to_vec()) }
+    let is_table = datagram[0] == BACNET_IP && (datagram[1] == READ_BROADCAST_TABLE_ACK || datagram[1] == READ_FOREIGN_TABLE_ACK)
+    // cut off, its length is not the one in its header, so no parser takes it for a whole frame
+    if is_table && (datagram[2].to_u64() << 8 | datagram[3].to_u64()) > MAX_FRAME { return .Some(datagram[0..MAX_FRAME].to_vec()) }
+    .None
 }
 
 /// A frame that was read, and where its sender is.

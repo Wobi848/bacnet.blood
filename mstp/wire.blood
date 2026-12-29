@@ -27,6 +27,9 @@ priv linear struct Link {
 /// `.Other { code: std.os.EADDRINUSE }` when another station has the address. The end of the layer sends what
 /// waits and passes the token on, within a second; then it closes the port (docs/mstp.md says how long that can
 /// take).
+///
+/// `send` takes only an address of `address_of`; for any other it fails with the kind `.Invalid` and sends
+/// nothing.
 pub layer Mstp(move port: Port, settings: Settings, options: StationOptions, monitor: view Monitor): bacnet.Wire needs { serial.System, std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, BadSettings } {
     let link: Link = start(move port, settings, options, monitor)?
     defer stop(move link)
@@ -37,7 +40,10 @@ pub layer Mstp(move port: Port, settings: Settings, options: StationOptions, mon
             fail std.sys.IoError { path: "not a datagram for the trunk", kind: .Invalid }
         }
         if npdu.len() > MAX_DATA { fail std.sys.IoError { path: "too much data for a frame of the trunk", kind: .Invalid } }
-        let outgoing = Outgoing { destination: station_of(to), data: npdu.clone(), expects_reply: expects_reply(npdu.view_of()) }
+        let .Some(destination) = station_at(to) else {
+            fail std.sys.IoError { path: "not a station of the trunk", kind: .Invalid }
+        }
+        let outgoing = Outgoing { destination, data: npdu.clone(), expects_reply: expects_reply(npdu.view_of()) }
         match link.outgoing.try_send(Outbound { frame: outgoing, queued_ns: std.sys.Clock.now() }) {
             .Ok(_) => {}
             .Err(.Full { .. }) => note_dropped(link.monitor, 1)

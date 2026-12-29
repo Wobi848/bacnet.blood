@@ -226,3 +226,37 @@ test "a trunk without another station is a state of its own" {
         }
     }
 }
+
+priv fn refusal_of_send_to(to: std.sys.SocketAddr) -> Option<std.sys.IoKind> needs { bacnet.Wire } {
+    try {
+        bacnet.Wire.send(to, datagram(0x00, [0x10]).view_of())?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind)
+    }
+}
+
+test "an address that is no station is refused, and nothing goes on the trunk" {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
+        let peer = new_peer(PEER)?
+        let PortPair { port, peer: line } = memory_port(64)
+        defer release_peer(move line)
+        let monitor = Monitor.new()
+        defer monitor.release()
+        provide { Mstp(move port, station_settings(), StationOptions {}, monitor) } {
+            pump(mut peer, line, 1_000 * MS) { _ => false }
+            let loopback6 = std.sys.SocketAddr.v6(std.sys.Ipv6Addr.LOCALHOST, 47808)
+            let limited = std.sys.SocketAddr.v4(bacnet.LIMITED_BROADCAST, 47808)
+            // the last octet of this one is the address of the peer
+            let host = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x0a00_0002 }, 47808)
+            let other_port = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: PEER.to_u32() }, 47809)
+            for to in [loopback6, limited, host, other_port] {
+                assert refusal_of_send_to(to) == .Some(.Invalid)
+            }
+            assert refusal_of_send_to(address_of(BROADCAST)).is_none()
+            pump(mut peer, line, PATIENCE_NS) { p => p.seen.len() >= 1 }
+            pump(mut peer, line, 300 * MS) { _ => false }
+            assert peer.seen.view_of() == ["data:16"]
+        }
+    }
+}
