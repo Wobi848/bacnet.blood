@@ -12,8 +12,8 @@ priv const ERROR_CODE_UNKNOWN_OBJECT: u64 = 31
 priv const ERROR_CODE_INVALID_DATA_TYPE: u64 = 9
 priv const ERROR_CODE_VALUE_OUT_OF_RANGE: u64 = 37
 priv const ERROR_CODE_WRITE_ACCESS_DENIED: u64 = 40
-priv const ERROR_CODE_NOT_AN_ARRAY: u64 = 42
-priv const ERROR_CODE_INVALID_ARRAY_INDEX: u64 = 50
+priv const ERROR_CODE_NOT_AN_ARRAY: u64 = 50
+priv const ERROR_CODE_INVALID_ARRAY_INDEX: u64 = 42
 /// The object types whose present value a client does not write (clause 12): analog, binary and multi-state inputs.
 priv const ANALOG_INPUT_TYPE: u32 = 0
 priv const BINARY_INPUT_TYPE: u32 = 3

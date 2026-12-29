@@ -142,8 +142,8 @@ priv fn error_text(class: u64, code: u64) -> str {
         32 => "unknown-property"
         37 => "value-out-of-range"
         40 => "write-access-denied"
-        42 => "property-is-not-an-array"
-        50 => "invalid-array-index"
+        42 => "invalid-array-index"
+        50 => "property-is-not-an-array"
         other => "$other"
     }
     "error class $class_name, code $code_name"

@@ -4,6 +4,11 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Fixed:
+
+- The error codes 42 and 50 were named the wrong way round in the text of an error (`Error.show`): 42 is `invalid-array-index`, 50 is
+  `property-is-not-an-array` (clause 18). Only the text changes; the numbers in `Error.Device` were always the device's.
+
 A simulated network for your own tests, `bacnet.Fake` (test equipment: no socket, no capability, no real time; no BACnet device and no server):
 
 - `Fake.new`, `Fake.close`, `Fake.add_device`, `Fake.add_object`, `Fake.add_commandable`, `Fake.set_property`, `Fake.refuse`,

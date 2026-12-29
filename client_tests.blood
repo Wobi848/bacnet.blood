@@ -252,7 +252,7 @@ test "an object list entry the device refuses is noted, not fatal" {
         let entry = client.read_entry(plant_device(), 6)?
         assert entry.object is .None
         assert entry.problems.len() == 1
-        assert entry.problems[0].error == .Device { class: 2, code: 50 }
+        assert entry.problems[0].error == .Device { class: 2, code: 42 }
         assert entry.problems[0].show() == "device 1001: object-list[6]: error class property, code invalid-array-index"
     }
 }
