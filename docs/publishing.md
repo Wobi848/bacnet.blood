@@ -60,7 +60,7 @@ git push origin VERSION
 
 ## 4. Tell people
 
-- [ ] Open the issues of [first-issues.md](first-issues.md) that you want, with the label `good first issue`.
+- [ ] Open an issue for each new idea in [first-issues.md](first-issues.md), with the label `good first issue` where it fits, and link it there.
 - [ ] Say where it stands, in plain words: pre-alpha, writes only when called, tried against simulators and bacnet-stack,
   **not** on real equipment; and ask for device reports.
 - [ ] Do not announce it as ready for plants.
@@ -69,6 +69,5 @@ git push origin VERSION
 
 Done once, for 0.1.0: the topics, issues on, wiki and projects off, private vulnerability reporting, the label `device-report`.
 
-Still open is the protection of `main` (*Settings → Rules*): block force pushes and deletion, and require the CI check `check`
-for pull requests. Leave yourself a way to push `main` directly, or publish through a pull request; do not require an approving
-review while you are the only maintainer, because you could not merge your own pull requests.
+`main` is protected since 0.2.0: no force push and no deletion, for administrators too. A direct push is still possible, and no
+check or review is required.

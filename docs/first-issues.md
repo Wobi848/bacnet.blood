@@ -1,12 +1,14 @@
-# Drafts for first issues
+# First issues
 
 Ideas for people who want to start. Each is something that is open in the code of 0.2.0 (look again before you start). None of
-them writes to a real device. Open the issue (or say in an existing one that you take it) before you begin, and read
+them writes to a real device. Each is an issue on GitHub with the same number: say there that you take it before you begin, and read
 [CONTRIBUTING.md](../CONTRIBUTING.md) for the rules.
 
 Issues 1 to 3 need Blood and little or no BACnet. Issue 4 needs a device and no Blood. Issue 5 is larger and needs both.
 
 ## 1. A simulated device without WritePropertyMultiple
+
+[Issue 1](https://github.com/Wobi848/bacnet.blood/issues/1)
 
 - **Why:** `Behaviour.NoReadMultiple` lets a test try a device that lacks ReadPropertyMultiple. There is nothing like it for
   WritePropertyMultiple, so the refusal that `Client.write_many` reports for such a device cannot be tried with `bacnet.Fake`.
@@ -17,6 +19,8 @@ Issues 1 to 3 need Blood and little or no BACnet. Issue 4 needs a device and no 
 - **Difficulty:** easy. A few lines and a test.
 
 ## 2. Output of the example as CSV
+
+[Issue 2](https://github.com/Wobi848/bacnet.blood/issues/2)
 
 - **Why:** `bacnet_reader scan` and `read` print tab-separated lines. A spreadsheet wants CSV, with quotes
   where a name holds a comma or a quote. Whether the example should have it is a question for the issue.
@@ -30,6 +34,8 @@ Issues 1 to 3 need Blood and little or no BACnet. Issue 4 needs a device and no 
 
 ## 3. Show the state texts of a device in the example
 
+[Issue 3](https://github.com/Wobi848/bacnet.blood/issues/3)
+
 - **Why:** `bacnet_reader read` shows a multi-state object as a number and a binary one as `active` or `inactive`. The device
   often has better words: `PROPERTY_STATE_TEXT`, `PROPERTY_ACTIVE_TEXT` and `PROPERTY_INACTIVE_TEXT`. The library names these
   properties and does not read them by itself ([names](names.md#what-is-deliberately-not-named)).
@@ -41,6 +47,8 @@ Issues 1 to 3 need Blood and little or no BACnet. Issue 4 needs a device and no 
 
 ## 4. Try it on a test device
 
+[Issue 4](https://github.com/Wobi848/bacnet.blood/issues/4)
+
 - **Why:** the library has not been tried on real equipment, and simulators are more polite than real
   controllers. A report of what a device answers is the most useful thing a stranger can give.
 - **What to do:** build the example, run `scan` and `read` against a device on a test bench or a network
@@ -51,6 +59,8 @@ Issues 1 to 3 need Blood and little or no BACnet. Issue 4 needs a device and no 
 - **Difficulty:** no code. Needs a device and some BACnet.
 
 ## 5. Read a device behind a router with the example
+
+[Issue 5](https://github.com/Wobi848/bacnet.blood/issues/5)
 
 - **Why:** `read` takes the device's IP address, so it does not reach a device behind a router ([the example page](reader.md)
   lists this). The library can do it: a `Device` from a search carries its network and
