@@ -1,11 +1,12 @@
-/// The requests a device of `Fake` understands, read from the frame a client sent. Written apart from the
-/// encoders of the library's own requests: it reads the octets as the standard lays them out.
+/// The requests a device understands, read from a BACnet/IP frame as it arrived: what `Fake` answers its client from,
+/// and what a server is to answer a network from. Written apart from the encoders of the library's own requests: it
+/// reads the octets as the standard lays them out. Everything in the frame is untrusted. It knows no network.
 namespace bacnet
 
-priv const NETWORK_BROADCAST: u16 = 0xffff
+priv const WHO_HAS_SERVICE: u64 = 7
 
 /// One write of a WritePropertyMultiple, or what a WriteProperty asks.
-priv struct FakeWrite {
+priv struct ServedWrite {
     priv object: ObjectId
     priv property: u32
     priv index: Option<u32>
@@ -15,7 +16,7 @@ priv struct FakeWrite {
 
 /// What a SubscribeCOV or SubscribeCOVProperty asks; without `terms` it cancels.
 @derive(Copy)
-priv struct FakeSubscribe {
+priv struct ServedSubscribe {
     priv process: u32
     priv object: ObjectId
     priv property: Option<CovProperty>
@@ -23,28 +24,50 @@ priv struct FakeSubscribe {
     priv terms: Option<CovTerms>
 }
 
+/// What a Who-Has looks for.
+priv enum SoughtObject {
+    Object(ObjectId)
+    Name(str)
+}
+
+/// How a frame reached the device, by the BVLC function of its header.
+@derive(Copy)
+priv enum Arrival {
+    /// An Original-Unicast-NPDU.
+    Direct
+    /// An Original-Broadcast-NPDU.
+    Broadcast
+    /// A Forwarded-NPDU of a BBMD (annex J.2.5), with the original source it names (which anyone can write there).
+    Forwarded(std.sys.SocketAddr)
+    /// Any other function, whose frame was read as if it carried an NPDU here.
+    Elsewhere
+}
+
 /// What a request asks.
 priv enum Asked {
     WhoIs { low: Option<u32>, high: Option<u32> }
+    WhoHas { low: Option<u32>, high: Option<u32>, wanted: SoughtObject }
     /// A TimeSynchronization, or with `utc` a UTCTimeSynchronization (unconfirmed: nothing is answered).
     SetClock { utc: bool, moment: DateTime }
     Read { object: ObjectId, property: u32, index: Option<u32> }
     ReadMany(Vec<ReadSpec>)
-    Write(FakeWrite)
+    Write(ServedWrite)
     /// The writes of a WritePropertyMultiple, in the order they stand in the request.
-    WriteMany(Vec<FakeWrite>)
-    Subscribe(FakeSubscribe)
+    WriteMany(Vec<ServedWrite>)
+    Subscribe(ServedSubscribe)
     /// The SimpleACK of a confirmed COV notification.
     NotificationAcknowledged
     /// The client has the segments up to `sequence` of the answer to `invoke`.
     SegmentAcknowledged { sequence: u64 }
-    /// A confirmed request for a service the fake does not know.
-    Unrecognized
-    /// Anything else (an unconfirmed service, a network message): no device of the fake answers it.
+    /// A confirmed request for a service that is not read here.
+    Unrecognized { service: u8 }
+    /// A segment of a confirmed request: nothing is put together.
+    SegmentedRequest
+    /// Anything else (another unconfirmed service, a network message, a Who-Has for a name that cannot be read).
     Other
 }
 
-priv struct FakeRequest {
+priv struct ServedRequest {
     priv invoke: u8
     /// Whether the client takes the answer in segments.
     priv takes_segments: bool
@@ -53,34 +76,57 @@ priv struct FakeRequest {
     priv client_segments: Option<u64>
     /// The octets of APDU, which a small device may not take.
     priv apdu_octets: u64
-    /// The network the request is addressed to, when it names one; the devices of the fake are on no numbered network.
+    /// The network the request is addressed to, when it names one.
     priv network: Option<u16>
+    /// Where a request that came through a router is from, which is where its answer goes.
+    priv source: Option<Station>
+    priv arrival: Arrival
     priv asked: Asked
 }
 
-/// The request in `frame`, or `.None` for a frame the fake cannot read: a device drops what it does not understand,
-/// and the client's own parser is what tests of garbled frames are for.
-priv fn read_request(frame: [u8]) -> Option<FakeRequest> {
+/// The request in `frame`, or `.None` for a frame that cannot be read: a device drops what it does not understand.
+priv fn read_request(frame: [u8]) -> Option<ServedRequest> {
     match try take_request(frame) {
         .Ok(request) => .Some(request)
         .Err(_) => .None
     }
 }
 
-priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
+priv fn take_request(frame: [u8]) -> ServedRequest fails { BadMessage } {
     let at: u64 = 0
-    if take_number(frame, mut at, 1)? != 0x81 { fail BadMessage { why: "not BACnet/IP" } }
-    let _ = take_number(frame, mut at, 1)?
+    if take_number(frame, mut at, 1)? != BACNET_IP.to_u64() { fail BadMessage { why: "not BACnet/IP" } }
+    let function = take_number(frame, mut at, 1)?.to_u8()
     if take_number(frame, mut at, 2)? != frame.len() { fail BadMessage { why: "the length does not match" } }
+    let arrival: Arrival = match function {
+        UNICAST => .Direct
+        BROADCAST => .Broadcast
+        FORWARDED => .Forwarded(take_origin(frame, mut at)?)
+        _ => .Elsewhere
+    }
     if take_number(frame, mut at, 1)? != 1 { fail BadMessage { why: "an unknown protocol version" } }
     let control = take_number(frame, mut at, 1)?
     let network: Option<u16> = .None
     if control & 0x20 != 0 {
         network = .Some(take_station(frame, mut at)?.network)
     }
-    if control & 0x08 != 0 { let _ = take_station(frame, mut at)? }
+    let source: Option<Station> = if control & 0x08 != 0 { .Some(take_source(frame, mut at)?) } else { .None }
     if control & 0x20 != 0 { let _ = take(frame, mut at, 1)? }
-    if control & 0x80 != 0 { return other_request(network, frame.len() - at) }
+    let request = if control & 0x80 != 0 { other_request(network, frame.len() - at) } else { take_apdu(frame, mut at, network)? }
+    request.source = source
+    request.arrival = arrival
+    request
+}
+
+/// The source of a routed frame. One that no answer can be addressed to (the network 0 or 65,535, an address without
+/// octets; clause 6.2.2) is refused.
+priv fn take_source(frame: [u8], mut at: u64) -> Station fails { BadMessage } {
+    let station = take_station(frame, mut at)?
+    if station.network < LOWEST_NETWORK || station.network > HIGHEST_NETWORK || station.address.is_empty() { fail BadMessage { why: "an impossible source of a routed message" } }
+    station
+}
+
+/// The request in the APDU at `at`, without where it came from.
+priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>) -> ServedRequest fails { BadMessage } {
     let start = at
     let first = take_number(frame, mut at, 1)?
     let kind = first >> 4
@@ -88,26 +134,30 @@ priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
         let service = take_number(frame, mut at, 1)?
         let asked = if service == WHO_IS.to_u64() {
             take_who_is(frame, mut at)?
+        } else if service == WHO_HAS_SERVICE {
+            take_who_has(frame, mut at)?
         } else if service == TIME_SYNCHRONIZATION.to_u64() || service == UTC_TIME_SYNCHRONIZATION.to_u64() {
             take_set_clock(frame, mut at, service == UTC_TIME_SYNCHRONIZATION.to_u64())?
         } else {
             Asked.Other
         }
-        return FakeRequest { invoke: 0, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets: frame.len() - start, network, asked }
+        return plain_request(0, asked, network, frame.len() - start)
     }
     if kind == 2 {
         let invoke = take_number(frame, mut at, 1)?.to_u8()
         if take_number(frame, mut at, 1)? != CONFIRMED_COV_NOTIFICATION.to_u64() || at != frame.len() { return other_request(network, frame.len() - start) }
-        return FakeRequest { invoke, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets: frame.len() - start, network, asked: .NotificationAcknowledged }
+        return plain_request(invoke, .NotificationAcknowledged, network, frame.len() - start)
     }
     if kind == 4 {
         let invoke = take_number(frame, mut at, 1)?.to_u8()
         let sequence = take_number(frame, mut at, 1)?
-        return FakeRequest { invoke, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets: frame.len() - start, network, asked: .SegmentAcknowledged { sequence } }
+        return plain_request(invoke, .SegmentAcknowledged { sequence }, network, frame.len() - start)
     }
-    if kind != 0 || first & SEGMENTED_REQUEST != 0 { return other_request(network, frame.len() - start) }
+    if kind != 0 { return other_request(network, frame.len() - start) }
     let limits = take_number(frame, mut at, 1)?
     let invoke = take_number(frame, mut at, 1)?.to_u8()
+    // the sequence number and the window size stand before the service of a segment
+    if first & SEGMENTED_REQUEST != 0 { return plain_request(invoke, .SegmentedRequest, network, frame.len() - start) }
     let service = take_number(frame, mut at, 1)?.to_u8()
     let asked: Asked = match service {
         READ_PROPERTY => take_read(frame, mut at)?
@@ -116,13 +166,22 @@ priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
         WRITE_PROPERTY_MULTIPLE => take_write_many(frame, mut at)?
         SUBSCRIBE_COV => take_subscribe(frame, mut at, false)?
         SUBSCRIBE_COV_PROPERTY => take_subscribe(frame, mut at, true)?
-        _ => .Unrecognized
+        _ => .Unrecognized { service }
     }
-    FakeRequest { invoke, takes_segments: first & SEGMENTED_ANSWER_ACCEPTED.to_u64() != 0, client_apdu: apdu_size_of(limits), client_segments: segment_count_of(limits), apdu_octets: frame.len() - start, network, asked }
+    let request = plain_request(invoke, asked, network, frame.len() - start)
+    request.takes_segments = first & SEGMENTED_ANSWER_ACCEPTED.to_u64() != 0
+    request.client_apdu = apdu_size_of(limits)
+    request.client_segments = segment_count_of(limits)
+    request
 }
 
-priv fn other_request(network: Option<u16>, apdu_octets: u64) -> FakeRequest {
-    FakeRequest { invoke: 0, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets, network, asked: .Other }
+/// A request that says nothing about what its sender takes.
+priv fn plain_request(invoke: u8, asked: Asked, network: Option<u16>, apdu_octets: u64) -> ServedRequest {
+    ServedRequest { invoke, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets, network, source: .None, arrival: .Direct, asked: asked.clone() }
+}
+
+priv fn other_request(network: Option<u16>, apdu_octets: u64) -> ServedRequest {
+    plain_request(0, .Other, network, apdu_octets)
 }
 
 /// The largest APDU the octet of limits of a confirmed request names (clause 20.1.2.5); a code that is not one is taken as the largest.
@@ -162,6 +221,29 @@ priv fn take_instance_limit(frame: [u8], mut at: u64, length: u64) -> u32 fails 
     let limit = take_number(frame, mut at, length)?
     if limit > MAX_OBJECT_INSTANCE.to_u64() { fail BadMessage { why: "an instance above the largest" } }
     limit.to_u32()
+}
+
+/// A Who-Has (clause 16.9): the limits of a Who-Is, then the object as context tag 2 or its name as context tag 3.
+priv fn take_who_has(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
+    let low: Option<u32> = .None
+    let high: Option<u32> = .None
+    if next_is_context(frame, at, 0)? {
+        let length = take_context(frame, mut at, 0)?
+        low = .Some(take_instance_limit(frame, mut at, length)?)
+        let second = take_context(frame, mut at, 1)?
+        high = .Some(take_instance_limit(frame, mut at, second)?)
+    }
+    let wanted: SoughtObject = if next_is_context(frame, at, 2)? {
+        .Object(take_object_context(frame, mut at, 2)?)
+    } else {
+        let length = take_context(frame, mut at, 3)?
+        match take_text(frame, mut at, length)? {
+            .Text(name) => .Name(name)
+            _ => return .Other
+        }
+    }
+    if at != frame.len() { fail BadMessage { why: "octets after a Who-Has" } }
+    .WhoHas { low, high, wanted }
 }
 
 priv fn take_read(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
@@ -205,7 +287,7 @@ priv fn take_write(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
     let values = take_written_values(frame, mut at)?
     let priority = take_optional_priority(frame, mut at, 4)?
     if at < frame.len() { fail BadMessage { why: "octets after a write" } }
-    .Write(FakeWrite { object, property, index, values, priority })
+    .Write(ServedWrite { object, property, index, values, priority })
 }
 
 /// The values between the tags 3 of a WriteProperty, or the tags 2 of a property of a WritePropertyMultiple.
@@ -219,7 +301,7 @@ priv fn take_written_values(frame: [u8], mut at: u64) -> Vec<Value> fails { BadM
 /// A WritePropertyMultiple (clause 15.10): for each object, its list of properties between the tags 1, each with its values between
 /// the tags 2 and, when there is one, its priority as the tag 3. The writes come out in the order of the request.
 priv fn take_write_many(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
-    let writes: Vec<FakeWrite> = []
+    let writes: Vec<ServedWrite> = []
     while at < frame.len() {
         let object = take_object_context(frame, mut at, 0)?
         if take_tag(frame, mut at)? != (Tag { number: 1, context: true, body: .Opening }) { fail BadMessage { why: "a write access specification without its list" } }
@@ -228,7 +310,7 @@ priv fn take_write_many(frame: [u8], mut at: u64) -> Asked fails { BadMessage } 
             let index = take_optional_index(frame, mut at, 1)?
             if take_tag(frame, mut at)? != (Tag { number: 2, context: true, body: .Opening }) { fail BadMessage { why: "a property without its value" } }
             let values = take_written_values(frame, mut at)?
-            writes.push(FakeWrite { object, property, index, values, priority: take_optional_priority(frame, mut at, 3)? })
+            writes.push(ServedWrite { object, property, index, values, priority: take_optional_priority(frame, mut at, 3)? })
         }
         let _ = take_tag(frame, mut at)?
     }
@@ -271,5 +353,5 @@ priv fn take_subscribe(frame: [u8], mut at: u64, of_property: bool) -> Asked fai
         }
     }
     if at != frame.len() { fail BadMessage { why: "octets after a subscription" } }
-    .Subscribe(FakeSubscribe { process, object, property, increment, terms })
+    .Subscribe(ServedSubscribe { process, object, property, increment, terms })
 }

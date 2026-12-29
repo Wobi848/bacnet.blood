@@ -1,6 +1,8 @@
 /// What the devices of `Fake` do with a datagram the client sends, and which datagram the client hears next.
 namespace bacnet
 
+priv const NETWORK_BROADCAST: u16 = 0xffff
+
 /// The fake's time `delay` nanoseconds after `now`, as far as a u64 goes.
 priv fn after(now: u64, delay: u64) -> u64 {
     if delay > std.u64.MAX - now { std.u64.MAX } else { now + delay }
@@ -17,7 +19,9 @@ priv fn deliver(mut state: FakeState, device: FakeDevice, move frame: Vec<u8>) {
 /// What the devices of the fake do with the datagram `frame` sent to `to`.
 priv fn serve(mut state: FakeState, to: std.sys.SocketAddr, frame: [u8]) {
     let .Some(request) = read_request(frame) else { return }
+    // the devices are on no numbered network, and no BBMD forwards to them
     if request.network is .Some(number) && number != NETWORK_BROADCAST { return }
+    if request.arrival is .Forwarded(_) { return }
     for place in 0..state.devices.len() {
         let device = state.devices[place].clone()
         if device.behaviour is .Silent { continue }
@@ -43,10 +47,10 @@ priv fn is_in_range(device: FakeDevice, low: Option<u32>, high: Option<u32>) -> 
 }
 
 /// The device at `place` answers a request that is addressed to it.
-priv fn answer_request(mut state: FakeState, place: u64, request: FakeRequest) {
+priv fn answer_request(mut state: FakeState, place: u64, request: ServedRequest) {
     let device = state.devices[place].clone()
     if request.apdu_octets > apdu_limit(device) && !(request.asked is .SegmentAcknowledged { .. }) {
-        deliver(mut state, device, reject_frame(request.invoke, REJECT_REASON_BUFFER_OVERFLOW))
+        deliver(mut state, device, reject_frame(.None, request.invoke, REJECT_REASON_BUFFER_OVERFLOW))
         return
     }
     match request.asked {
@@ -63,52 +67,52 @@ priv fn answer_request(mut state: FakeState, place: u64, request: FakeRequest) {
                 report_changes(mut state, place)
             }
         }
-        .Unrecognized => deliver(mut state, device, reject_frame(request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
+        .Unrecognized { .. } => deliver(mut state, device, reject_frame(.None, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
         _ => {}
     }
 }
 
-priv fn answer_read(mut state: FakeState, device: FakeDevice, request: FakeRequest, object: ObjectId, property: u32, index: Option<u32>) {
+priv fn answer_read(mut state: FakeState, device: FakeDevice, request: ServedRequest, object: ObjectId, property: u32, index: Option<u32>) {
     match fake_read(device, object, property, index) {
         .Values(values) => send_answer(mut state, device, request, READ_PROPERTY, read_octets(resolved_object(device, object), property, index, values))
-        .Denied { class, code } => deliver(mut state, device, error_frame(request.invoke, READ_PROPERTY, class, code))
+        .Denied { class, code } => deliver(mut state, device, error_frame(.None, request.invoke, READ_PROPERTY, class, code))
     }
 }
 
-priv fn answer_read_many(mut state: FakeState, device: FakeDevice, request: FakeRequest, specs: Vec<ReadSpec>) {
+priv fn answer_read_many(mut state: FakeState, device: FakeDevice, request: ServedRequest, specs: Vec<ReadSpec>) {
     if device.behaviour is .NoReadMultiple {
-        deliver(mut state, device, reject_frame(request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
+        deliver(mut state, device, reject_frame(.None, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
         return
     }
     send_answer(mut state, device, request, READ_PROPERTY_MULTIPLE, read_many_octets(device, specs))
 }
 
-priv fn answer_write(mut state: FakeState, place: u64, request: FakeRequest, write: FakeWrite) {
+priv fn answer_write(mut state: FakeState, place: u64, request: ServedRequest, write: ServedWrite) {
     let device = state.devices[place].clone()
     match perform_write(mut state, place, write) {
-        .Done => deliver(mut state, device, simple_ack_frame(request.invoke, WRITE_PROPERTY))
-        .Denied { class, code } => deliver(mut state, device, error_frame(request.invoke, WRITE_PROPERTY, class, code))
+        .Done => deliver(mut state, device, simple_ack_frame(.None, request.invoke, WRITE_PROPERTY))
+        .Denied { class, code } => deliver(mut state, device, error_frame(.None, request.invoke, WRITE_PROPERTY, class, code))
     }
     report_changes(mut state, place)
 }
 
 /// A WritePropertyMultiple: the writes are carried out in order, and the first that the device refuses ends it. The ones before it
 /// stay done, and the Error PDU names that one (clause 15.10).
-priv fn answer_write_many(mut state: FakeState, place: u64, request: FakeRequest, writes: Vec<FakeWrite>) {
+priv fn answer_write_many(mut state: FakeState, place: u64, request: ServedRequest, writes: Vec<ServedWrite>) {
     let device = state.devices[place].clone()
     for write in writes {
         if perform_write(mut state, place, write) is .Denied { class, code } {
-            deliver(mut state, device, write_many_error_frame(request.invoke, class, code, write))
+            deliver(mut state, device, write_many_error_frame(.None, request.invoke, class, code, write))
             report_changes(mut state, place)
             return
         }
     }
-    deliver(mut state, device, simple_ack_frame(request.invoke, WRITE_PROPERTY_MULTIPLE))
+    deliver(mut state, device, simple_ack_frame(.None, request.invoke, WRITE_PROPERTY_MULTIPLE))
     report_changes(mut state, place)
 }
 
 /// The write is done to the device at `place`, and noted for the test when the device takes it.
-priv fn perform_write(mut state: FakeState, place: u64, write: FakeWrite) -> FakeWriting {
+priv fn perform_write(mut state: FakeState, place: u64, write: ServedWrite) -> FakeWriting {
     let device = state.devices[place].clone()
     let changed = device.clone()
     let outcome = fake_write(mut changed, write.object, write.property, write.index, write.values, write.priority)
@@ -121,15 +125,15 @@ priv fn perform_write(mut state: FakeState, place: u64, write: FakeWrite) -> Fak
 
 /// The ComplexACK of `service` holding `octets`: whole, or its first segment when it does not fit the APDU (the smaller of the
 /// device's and the client's) and the client takes that many segments, or an Abort when it does not.
-priv fn send_answer(mut state: FakeState, device: FakeDevice, request: FakeRequest, service: u8, octets: Vec<u8>) {
+priv fn send_answer(mut state: FakeState, device: FakeDevice, request: ServedRequest, service: u8, octets: Vec<u8>) {
     let limit = if request.client_apdu < apdu_limit(device) { request.client_apdu } else { apdu_limit(device) }
     if !needs_segments(octets.view_of(), limit) {
-        deliver(mut state, device, ack_frame(request.invoke, service, octets.view_of()))
+        deliver(mut state, device, ack_frame(.None, request.invoke, service, octets.view_of()))
         return
     }
     let segments = (octets.len() + segment_octets(limit) - 1) / segment_octets(limit)
     if !request.takes_segments || (request.client_segments is .Some(most) && segments > most) {
-        deliver(mut state, device, abort_frame(request.invoke, ABORT_REASON_BUFFER_OVERFLOW))
+        deliver(mut state, device, abort_frame(.None, request.invoke, ABORT_REASON_BUFFER_OVERFLOW))
         return
     }
     // a request that is sent again starts its answer again

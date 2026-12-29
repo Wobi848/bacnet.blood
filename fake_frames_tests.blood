@@ -124,3 +124,14 @@ test "a Who-Is with limits of five to eight octets is not answered and does not 
         assert senders_heard()? == [at(1), at(2)]
     }
 }
+
+test "a frame that a BBMD forwarded is not answered: no BBMD forwards to the devices of the fake" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    two_plain_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        // a Forwarded-NPDU from 192.0.2.7:47808 with a Who-Is
+        Wire.send(broadcast_address(), b"\x81\x04\x00\x0e\xc0\x00\x02\x07\xba\xc0\x01\x00\x10\x08")?
+        assert senders_heard()?.is_empty()
+    }
+}
