@@ -87,10 +87,12 @@ failed and the program ended at once.
 work together as the thread needs them. The thread's function states its services with `needs` (it cannot provide
 `std.sys.Host`), and a layer holds what it has to end in one `let` with its `defer`. Missing:
 
-- **Speed and raw mode** (termios). Set them before: `stty -F PORT raw -echo 38400 clocal`. On a pseudo-terminal,
-  `stty` of coreutils 9.7 takes 9600, 19200, 38400, 57600 and 115200 and refuses **76800**, which is one of the
-  speeds of the standard. On a USB adapter (CH343, nothing on the bus) a first try saw the same, and the setting
-  stayed after closing.
+- **Speed and raw mode** (termios). `std` has no call for them, but a program in Blood can make the system call itself:
+  an `extern service` with the one symbol `ioctl` (`TCSETS2` with `BOTHER`, which takes any speed as a number). Tried on
+  Linux x86-64 on a pseudo-terminal with 8 data bits, no parity and 1 stop bit, which is what MS/TP uses: 1200, 9600, 19200, 38400,
+  **76800**, 115200 and 250000 baud were set and read back. A pseudo-terminal has no real speed, so this shows that the
+  kernel takes the setting, not that an adapter keeps it. It needs `ffi` in the package that does it. The trial below still
+  uses `stty`, which refuses 76800.
 - **`O_NOCTTY`.** `OpenHow` has no such choice. A program that leads its session and has no terminal (a service) takes
   the port as its controlling terminal; when the line hangs up, SIGHUP ends it. Seen: under `setsid` the port became
   the controlling terminal, and closing the other end ended the program with status 129. A program that is not the
@@ -113,8 +115,10 @@ work together as the thread needs them. The thread's function states its service
   - what is still queued when the layer ends is discarded; the real layer should send it first, within a time limit;
   - the end of the layer waits for the thread, so it hangs if the thread hangs in `open` (a port without `clocal`
     waits for a carrier) or in `write_all` (a pseudo-terminal whose other end stops reading). Neither was tried.
-- **The caller sets the port with `stty`** and tells the station the speed, which it needs for T_turnaround and for the
-  time its own frames take (the wait for a reply starts after the last octet has left).
+- **The package `serial` opens and sets the port**, in Blood, without `stty` and without C code. `bacnet_mstp` uses it, and
+  other libraries can. It has `ffi` with the symbol `ioctl`, so whoever adds `bacnet_mstp` allows that; `bacnet` itself stays
+  without `ffi`. The station gets the speed too: it needs it for T_turnaround and for the time its own frames take
+  (the wait for a reply starts after the last octet has left).
 - **Listen first, join when asked**, as the roadmap says.
 
 ## What the trial's station leaves out

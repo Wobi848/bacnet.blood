@@ -72,15 +72,18 @@ Nothing in it changes a value in a device. Done:
 
 ### 0.4.0 MS/TP
 
-Many controllers are only on an RS-485 trunk, so this is needed. The library stays plain Blood, without C. Blood 0.0.26 has no
-call for the speed of a serial port, but it opens a device file and waits on it; `stty` can set the port before.
+Many controllers are only on an RS-485 trunk, so this is needed. Everything is written in Blood: no C code, and no
+outside program such as `stty`. The standard library of Blood 0.0.26 has no call for the speed of a serial port, so a small
+package of its own makes it. The library `bacnet` stays without `ffi`.
 
 1. **The trial** is done ([MS/TP](mstp.md)): over pseudo-terminals plain Blood answers a poll well within the 15 ms that a
-   master has (T_usage_delay, clause 9.5.6). A real trunk is still to be tried, and so is a station in a thread of its own.
-2. **The frames** (clause 9.3) with both checksums, as bytes, without a port.
-3. **The master node** (clause 9.5): token, poll for master, lost token, a second station with the same address. A mistake here
+   master has (T_usage_delay, clause 9.5.6). So does a station in a thread of its own. A real trunk is still to be tried.
+2. **The frames** (clause 9.3) with both checksums, as bytes, without a port: done, in the package `bacnet_mstp`.
+3. **The package `serial`**: opens a port and sets its speed and raw mode, also 76800 baud, with the system call `ioctl`
+   (`ffi` with that one symbol). It knows nothing of BACnet, so that other libraries can use it.
+4. **The master node** (clause 9.5): token, poll for master, lost token, a second station with the same address. A mistake here
    disturbs the whole trunk, so the program listens first and joins only when the caller asks.
-4. **`Wire` over MS/TP**, so that search, read and write work as they do over IP, and the reader has an option for it.
+5. **`Wire` over MS/TP**, so that search, read and write work as they do over IP, and the reader has an option for it.
 
 Checked over a pseudo-terminal against `simulated_mstp` of bacnetio and an MS/TP program of bacnet-stack, then on a test bench
 with a USB RS-485 adapter: only that shows the timing of a real trunk.
@@ -137,8 +140,9 @@ Where only one answers, the page of the feature says so.
 - **Left for contributors**: the [first issues](first-issues.md).
 - **Small gaps**, taken along when their file is open anyway: reading the state texts of a device, List_Of_Object_Property_References
   and Priority_For_Writing of a schedule, SubscribeCOVPropertyMultiple, GetEnrollmentSummary, the Audit Log.
-- **Open: BACnet/SC.** Every hub demands a client certificate, and no call for one was found in the TLS of Blood 0.0.26. It gets a
-  version when Blood has it; the library stays plain Blood, without C.
+- **Open: BACnet/SC.** Every hub demands a client certificate, and the TLS of Blood 0.0.26 names it as not supported (it
+  answers with an empty certificate). Blood's pull request [#4854](https://github.com/anomalyco/blood/pull/4854) adds it for client and
+  server (open on 2026-12-29). BACnet/SC gets a version when Blood has it; the library stays plain Blood, without C.
 - **Left out on purpose**: setting the time of many devices at once ([time](time.md)), and a fallback of `write_many` to single writes (the caller decides).
 
 ## Tests
