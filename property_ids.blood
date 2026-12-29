@@ -81,3 +81,11 @@ pub const PROPERTY_LOCAL_TIME: u32 = 57
 /// The property utc-offset of a Device object: the minutes between its local standard time and UTC, positive to the west (a clock
 /// in New York, UTC-5, has 300); UTC is the local standard time plus this.
 pub const PROPERTY_UTC_OFFSET: u32 = 119
+/// The File_Access_Method of a File object: 0 record access, 1 stream access.
+pub const PROPERTY_FILE_ACCESS_METHOD: u32 = 41
+/// The File_Size of a File object, in octets; what the device says, not a promise.
+pub const PROPERTY_FILE_SIZE: u32 = 42
+/// The File_Type of a File object, a text.
+pub const PROPERTY_FILE_TYPE: u32 = 43
+/// Whether a File object can be written (Read_Only).
+pub const PROPERTY_READ_ONLY: u32 = 99

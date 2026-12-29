@@ -1,0 +1,80 @@
+/// AtomicReadFile (ASHRAE 135, clause 14.1) as bytes: a piece of a file, by position in octets or by record. It
+/// knows no network; `Client.read_file` and its neighbours send what it builds.
+namespace bacnet
+
+priv const ATOMIC_READ_FILE: u8 = 6
+
+/// The two ways into a file (BACnetFileAccessMethod), and the context tag of each in the request and the answer.
+@derive(Copy, Eq)
+priv enum FileAccess {
+    Stream
+    Record
+}
+
+priv fn FileAccess.tag(access: FileAccess) -> u8 {
+    match access {
+        .Stream => 0
+        .Record => 1
+    }
+}
+
+/// What the answer to an AtomicReadFile holds, in the variant of `Answer`.
+pub struct FilePiece {
+    /// Nothing follows what is here.
+    pub end_of_file: bool
+    /// The position of the first octet, or the number of the first record, counting from 0.
+    pub start: i64
+    pub content: FileContent
+}
+
+/// The octets of a stream access, or the records of a record access.
+pub enum FileContent {
+    Octets(Vec<u8>)
+    Records(Vec<Vec<u8>>)
+}
+
+/// The parameters of an AtomicReadFile: the file, and between the tags 0 (stream) or 1 (record) the start and the
+/// count. The start is a signed number of 32 bits on the wire: one above that, and a count of 0, fail with
+/// `Error.OutOfRange`.
+priv fn read_file_parameters(file: ObjectId, access: FileAccess, start: u32, count: u32) -> Vec<u8> fails { Error } {
+    if start > std.i32.MAX.to_u32() || count == 0 { fail Error.OutOfRange }
+    let parameters = std.bytes.Bytes.new()
+    // the application tag of an object identifier with its 4 octets
+    parameters.push_byte(0xc4)
+    parameters.push_u32_be(file.bits())
+    parameters.push_byte(access.tag() << 4 | 0x0e)
+    push_value(mut parameters, Value.Signed(start.to_i64()))?
+    push_value(mut parameters, Value.Unsigned(count.to_u64()))?
+    parameters.push_byte(access.tag() << 4 | 0x0f)
+    std.bytes.Bytes.into_vec(move parameters)
+}
+
+/// The answer of an AtomicReadFile, from the octets of the service: whether the file ends here (a boolean), then
+/// between the tags 0 the start and the octets, or between the tags 1 the start, the count of records and each
+/// record as an octet string. Nothing may follow.
+priv fn take_file_answer(data: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    let .Boolean(end_of_file) = take_value(data, mut at)? else { fail BadMessage { why: "a file answer without its end of file flag" } }
+    let opening = take_tag(data, mut at)?
+    if !opening.context || opening.number > 1 || !(opening.body is .Opening) { fail BadMessage { why: "a file answer without its access method" } }
+    let .Signed(start) = take_value(data, mut at)? else { fail BadMessage { why: "a file answer without its start" } }
+    let content: FileContent = if opening.number == 0 {
+        .Octets(take_file_octets(data, mut at)?)
+    } else {
+        let count = take_unsigned(data, mut at)?
+        let records: Vec<Vec<u8>> = []
+        while !is_closing(data, at)? {
+            records.push(take_file_octets(data, mut at)?)
+        }
+        if records.len() != count { fail BadMessage { why: "the count of records does not fit the records" } }
+        .Records(records)
+    }
+    let closing = take_tag(data, mut at)?
+    if closing != (Tag { number: opening.number, context: true, body: .Closing }) { fail BadMessage { why: "a file answer that is not closed" } }
+    if at != data.len() { fail BadMessage { why: "a file answer with octets after its end" } }
+    .FileRead { invoke, piece: FilePiece { end_of_file, start, content } }
+}
+
+priv fn take_file_octets(data: [u8], mut at: u64) -> Vec<u8> fails { BadMessage } {
+    let .OctetString(octets) = take_value(data, mut at)? else { fail BadMessage { why: "file data that is no octet string" } }
+    octets
+}

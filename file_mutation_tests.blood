@@ -1,0 +1,57 @@
+namespace bacnet
+
+// The parts of mutation_tests.blood that belong to files.
+
+priv fn file_frames() -> Vec<Vec<u8>> {
+    [
+        ack(1, 6, file_octets(sim_file(600), 0, 600).view_of(), .None)
+        ack(2, 6, file_octets(sim_record_file(20), 0, 16).view_of(), .None)
+        ack(3, 6, file_octets(sim_file(0), 0, 10).view_of(), .None)
+    ]
+}
+
+test "changed answers to AtomicReadFile never crash the parser, and what they give is bounded by the frame" {
+    let read: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        for frame in file_frames() {
+            let changed = mutated(frame.view_of(), mut rng)
+            if (try parse(changed.view_of())) is .Ok(incoming) && incoming.answer is .FileRead { piece, .. } {
+                read += 1
+                match piece.content {
+                    .Octets(octets) => assert octets.len() <= changed.len()
+                    .Records(records) => assert records.len() <= changed.len()
+                }
+            }
+        }
+    }
+    assert read > 0
+}
+
+/// A client reading the whole of `file` over a network that changes what arrives: the number of sends and receives.
+priv fn operations_reading_a_file(seed: u64, file: SimFile, by_record: bool) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    provide { Wire.Filer(file), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(206) }
+        if by_record {
+            let records_of: Option<Vec<Vec<u8>>> = try client.read_record_file(device, object_of(10, 1), 5000)
+            if records_of is .Some(records) { assert records.len() <= 5000 }
+        } else {
+            let octets_of: Option<Vec<u8>> = try client.read_file(device, object_of(10, 1), 5000)
+            if octets_of is .Some(octets) { assert octets.len() <= 5000 }
+        }
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+test "a client reading a file whose answers are changed does not crash and comes to an end" {
+    for seed in 0..SEEDS / 10 {
+        let stream = operations_reading_a_file(seed, sim_file(1000), false)
+        let records = operations_reading_a_file(seed, sim_record_file(60), true)
+        assert stream > 0 && stream <= OPERATION_BUDGET
+        assert records > 0 && records <= OPERATION_BUDGET
+    }
+}

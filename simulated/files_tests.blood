@@ -1,0 +1,151 @@
+/// A device with one file in memory, which answers AtomicReadFile as its `SimFile` says. Built octet by octet, apart
+/// from the code under test.
+namespace bacnet
+
+/// The file and what its device does.
+pub struct SimFile {
+    /// The content of a file with stream access.
+    octets: Vec<u8>
+    /// The records of a file with record access; used when `by_record`.
+    records: Vec<Vec<u8>>
+    by_record: bool
+    /// The most octets or records in one answer.
+    page: u64
+    /// A request for more than this is aborted (buffer overflow).
+    abort_above: u64
+    /// It never says that the file ends; past its end it goes on from the beginning.
+    endless: bool
+    /// It gives nothing and says nothing of the end.
+    empty: bool
+    /// Added to the start it answers with.
+    shifted: u64
+    /// It gives so many more than asked.
+    extra: u64
+    /// It answers with the other access method.
+    swapped: bool
+    /// It says the file is not there.
+    refuses: bool
+    silent: bool
+    /// The octets of service that one segment holds (not 0): a larger answer is sent in segments, a window of one.
+    segments: u64
+}
+
+/// A file of `length` octets with stream access.
+pub fn sim_file(length: u64) -> SimFile {
+    let octets: Vec<u8> = []
+    for i in 0..length { octets.push((i % 251).to_u8()) }
+    let records: Vec<Vec<u8>> = []
+    SimFile { octets, records, by_record: false, page: 1_000_000, abort_above: 1_000_000, endless: false, empty: false, shifted: 0, extra: 0, swapped: false, refuses: false, silent: false, segments: 0 }
+}
+
+/// A file of `count` records with record access: record `i` is `i % 7` octets of the value `i`.
+pub fn sim_record_file(count: u64) -> SimFile {
+    let file = sim_file(0)
+    file.by_record = true
+    for i in 0..count {
+        let record: Vec<u8> = []
+        for _ in 0..i % 7 { record.push((i % 256).to_u8()) }
+        file.records.push(record)
+    }
+    file
+}
+
+priv fn push_octet_string(mut out: std.bytes.Bytes, octets: [u8]) {
+    if octets.len() < 5 {
+        out.push_byte(0x60 | octets.len().to_u8())
+    } else if octets.len() < 254 {
+        out.push_byte(0x65)
+        out.push_byte(octets.len().to_u8())
+    } else {
+        out.push_byte(0x65)
+        out.push_byte(254)
+        out.push_u16_be(octets.len().to_u16())
+    }
+    out.push_bytes(octets)
+}
+
+/// The service octets of the answer to a request for `count` from `start` on.
+priv fn file_octets(file: SimFile, start: u64, count: u64) -> Vec<u8> {
+    let length = if file.by_record { file.records.len() } else { file.octets.len() }
+    let wanted = if file.empty { 0 } else { std.num.min(count, file.page) + file.extra }
+    let given = if file.endless { wanted } else { std.num.min(wanted, length - std.num.min(start, length)) }
+    let ends = !file.endless && !file.empty && start + given >= length
+    let records = file.by_record != file.swapped
+    let out = std.bytes.Bytes.new()
+    out.push_byte(if ends { 0x11 } else { 0x10 })
+    out.push_byte(if records { 0x1e } else { 0x0e })
+    out.push_byte(0x34)
+    out.push_u32_be((start + file.shifted).to_u32())
+    if records {
+        out.push_byte(0x22)
+        out.push_u16_be(given.to_u16())
+        for i in 0..given {
+            let none: Vec<u8> = []
+            let record = file.records.get_cloned((start + i) % std.num.max(file.records.len(), 1)) ?? none
+            push_octet_string(mut out, record.view_of())
+        }
+    } else {
+        let data: Vec<u8> = []
+        for i in 0..given { data.push(file.octets.get_cloned((start + i) % std.num.max(file.octets.len(), 1)) ?? 0) }
+        push_octet_string(mut out, data.view_of())
+    }
+    out.push_byte(if records { 0x1f } else { 0x0f })
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// What the device answers to a request; a request of another service is not answered.
+priv fn file_answers(file: SimFile, mut job: Option<SegmentJob>, frame: [u8]) -> Option<Vec<u8>> {
+    let start = apdu_start(frame)
+    if frame[start] >> 4 == 4 {
+        let .Some(sending) = job.clone() else { return .None }
+        return segment_frame(sending.invoke, 6, sending.octets.view_of(), file.segments, frame[start + 2].to_u64() + 1)
+    }
+    if file.silent || !is_request_for(frame, 6) { return .None }
+    let invoke = invoke_of(frame)
+    if file.refuses { return .Some(error_ack(invoke, 1, 31)) }
+    // after the object (5 octets): the opening tag, the start and the count
+    let at = start + 10
+    let start_octets = (frame[at] & 7).to_u64()
+    let asked = number_at(frame, at + 1, start_octets)
+    let count_at = at + 1 + start_octets
+    let count = number_at(frame, count_at + 1, (frame[count_at] & 7).to_u64())
+    if count > file.abort_above { return .Some(abort_reply(invoke, 1)) }
+    let octets = file_octets(file, asked, count)
+    if file.segments != 0 && octets.len() > file.segments {
+        job = .Some(SegmentJob { invoke, octets: octets.clone() })
+        return segment_frame(invoke, 6, octets.view_of(), file.segments, 0)
+    }
+    .Some(ack(invoke, 6, octets.view_of(), .None))
+}
+
+priv struct FilerState {
+    file: SimFile
+    job: Option<SegmentJob>
+    now: u64
+    inbox: Vec<Datagram>
+    read: u64
+}
+
+priv fn new_filer(file: SimFile) -> std.sync.Shared<std.sync.Mutex<FilerState>> {
+    std.sync.Shared.new_mutex<FilerState>(FilerState { file: file.clone(), job: .None, now: 0, inbox: [], read: 0 })
+}
+
+/// The network with the one device that has the file, at the plant's address.
+pub layer Wire.Filer(file: SimFile): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<FilerState>> = new_filer(file)
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<FilerState, ()>(state) { mut memory =>
+            if file_answers(memory.file, mut memory.job, frame) is .Some(answer) { memory.inbox.push(Datagram { from: to, frame: answer.clone() }) }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<FilerState, Option<Datagram>>(state) { mut memory =>
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .Some(_) { memory.read += 1 } else { memory.now += timeout_ns }
+            next
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<FilerState, u64>(state) { mut memory => memory.now }
+    }
+}

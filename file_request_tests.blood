@@ -1,0 +1,60 @@
+namespace bacnet
+
+// The octets of AtomicReadFile, written out by hand from clause 14.1.
+
+priv fn parameters_hex(access: FileAccess, start: u32, count: u32) -> Vec<u8> fails { Error } {
+    read_file_parameters(object_of(10, 1), access, start, count)?
+}
+
+test "a request by position names the file, then start and count between the tags 0" {
+    assert parameters_hex(.Stream, 0, 1452)? == b"\xc4\x02\x80\x00\x01\x0e\x31\x00\x22\x05\xac\x0f".to_vec()
+}
+
+test "a request by record has the tags 1" {
+    assert parameters_hex(.Record, 200, 16)? == b"\xc4\x02\x80\x00\x01\x1e\x32\x00\xc8\x21\x10\x1f".to_vec()
+}
+
+test "a count of 0 and a start beyond a signed number of 32 bits are refused" {
+    assert (try parameters_hex(.Stream, 0, 0)) is .Err(Error.OutOfRange)
+    assert (try parameters_hex(.Stream, 2_147_483_648, 1)) is .Err(Error.OutOfRange)
+    assert (try parameters_hex(.Stream, 2_147_483_647, 1)) is .Ok(_)
+}
+
+/// What the octets of an answer's service say, or why they say nothing.
+priv fn answer_word(octets: [u8]) -> str {
+    match try take_ack(3, ATOMIC_READ_FILE, octets) {
+        .Ok(answer) => {
+            let .FileRead { piece, .. } = answer else { return "another answer" }
+            let end = if piece.end_of_file { "end" } else { "more" }
+            match piece.content {
+                .Octets(found) => "$end ${piece.start} ${std.text.from_utf8_lossy(found.view_of())}"
+                .Records(records) => "$end ${piece.start} ${std.text.join([std.text.from_utf8_lossy(record.view_of()) for record in records], "|")}"
+            }
+        }
+        .Err(bad) => bad.why.clone()
+    }
+}
+
+test "an answer by position gives the end of file flag, the start and the octets" {
+    assert answer_word(b"\x11\x0e\x31\x05\x63abc\x0f") == "end 5 abc"
+    assert answer_word(b"\x10\x0e\x31\x00\x60\x0f") == "more 0 "
+}
+
+test "an answer by record gives each record, empty ones too" {
+    assert answer_word(b"\x10\x1e\x31\x02\x21\x03\x62ab\x60\x61c\x1f") == "more 2 ab||c"
+}
+
+test "an answer that does not follow the encoding is refused with the reason" {
+    assert answer_word(b"\x21\x01\x0e\x31\x00\x60\x0f") == "a file answer without its end of file flag"
+    assert answer_word(b"\x11\x2e\x31\x00\x60\x2f") == "a file answer without its access method"
+    assert answer_word(b"\x11\x31\x00\x60") == "a file answer without its access method"
+    assert answer_word(b"\x11\x0e\x21\x00\x60\x0f") == "a file answer without its start"
+    assert answer_word(b"\x11\x0e\x31\x00\x71\x00\x0f") == "file data that is no octet string"
+    assert answer_word(b"\x11\x1e\x31\x00\x21\x02\x61a\x1f") == "the count of records does not fit the records"
+    assert answer_word(b"\x11\x1e\x31\x00\x21\x00\x61a\x1f") == "the count of records does not fit the records"
+    assert answer_word(b"\x11\x0e\x31\x00\x60\x1f") == "a file answer that is not closed"
+    assert answer_word(b"\x11\x0e\x31\x00\x60\x0f\x00") == "a file answer with octets after its end"
+    // cut short, and a length that says more than there is
+    assert answer_word(b"\x11\x0e\x31\x00") == "the message ends too early"
+    assert answer_word(b"\x11\x0e\x31\x00\x65\xff\xff\xff\xff\xff\x0f") == "the message ends too early"
+}

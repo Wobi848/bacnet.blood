@@ -1,0 +1,42 @@
+/// The code of docs/files.md, compiled and run here; `readme_tests.blood` checks that the page shows it word for word.
+namespace bacnet
+
+fn describe_a_file(mut client: bacnet.Client, device: bacnet.Device, file: bacnet.ObjectId) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let lines: Vec<str> = []
+    for property in [bacnet.PROPERTY_FILE_ACCESS_METHOD, bacnet.PROPERTY_FILE_SIZE, bacnet.PROPERTY_FILE_TYPE, bacnet.PROPERTY_READ_ONLY] {
+        let values = client.read(device, file, property, .None)?
+        lines.push("${bacnet.property_name(property)}: ${bacnet.Value.show_property_list(values, file.kind(), property)}")
+    }
+    lines
+}
+
+fn fetch_a_file(mut client: bacnet.Client, device: bacnet.Device, file: bacnet.ObjectId) -> Vec<u8> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.read_file(device, file, 1_000_000)?
+}
+
+fn first_octets(mut client: bacnet.Client, device: bacnet.Device, file: bacnet.ObjectId) -> Vec<u8> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.read_file_octets(device, file, 0, 64)?.octets
+}
+
+test "the file examples read the whole file and a piece of it" {
+    provide { Wire.Filer(sim_file(100)) } {
+        let client = Client.new()
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(206) }
+        assert fetch_a_file(mut client, device, object_of(10, 1))?.len() == 100
+        assert first_octets(mut client, device, object_of(10, 1))?.len() == 64
+    }
+}
+
+test "the properties of a file object are asked one by one" {
+    let log = sent_nothing()
+    provide { Wire.Filer(sim_file(1)), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .None }
+        // the device in memory answers files only
+        let lines: Option<Vec<str>> = try describe_a_file(mut client, device, object_of(10, 1))
+        assert lines is .None
+    }
+    let frames = frames_sent(move log)
+    assert frames.len() == 1 && is_read_property(frames[0].view_of())
+}

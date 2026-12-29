@@ -18,6 +18,8 @@
 #                      exceptions, the value now, a Saturday that bacnetio writes to its plant
 #   tests/clock.sh     setting the clock of both reference devices (TimeSynchronization and UTCTimeSynchronization), read back by
 #                      bacnetio
+#   tests/files.sh     reading the file of both reference devices (AtomicReadFile), compared octet by octet with what
+#                      bacnetio reads
 #   tests/cov.sh       subscriptions (SubscribeCOV) with both reference devices: changes are reported, the
 #                      subscription is renewed and cancelled; one property (SubscribeCOVProperty) at the plant, and the
 #                      refusal of bacnet-stack
@@ -58,7 +60,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets routers writes logs cov alarms schedules clock mstp)
+parts=(devices subnets routers writes logs cov alarms schedules clock files mstp)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")
