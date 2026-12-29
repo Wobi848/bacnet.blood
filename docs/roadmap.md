@@ -1,6 +1,7 @@
 # bacnet.blood: concept and roadmap
 
-Status: [0.3.0](#030-reach-and-follow) is the newest version. Next is [0.4.0](#040-mstp).
+Status: [0.4.0](#040-mstp) is the newest version; it also holds what was planned as 0.5.0 and 0.6.0. Next is
+[0.7.0](#070-being-a-device).
 
 ## Goal
 
@@ -48,9 +49,9 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | 0.1.0 | Reading: search, all value types, many properties at once, segments, BBMD, routers, Who-Has, several devices at once | done |
 | 0.2.0 | Writing, COV, alarms, logs, schedules, setting the time, names, `bacnet.Fake` | done |
 | **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done |
-| **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | done but for [how users add it](#040-mstp), not released |
-| 0.5.0 Files | reading files, then writing them | done, not released |
-| 0.6.0 Managing a device | restart, silencing, backup and restore, creating and deleting objects, single list elements | done, not released |
+| **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | done; [open points](#040-mstp) |
+| 0.5.0 Files | reading files, then writing them | done, released with 0.4.0 |
+| 0.6.0 Managing a device | restart, silencing, backup and restore, creating and deleting objects, single list elements | done, released with 0.4.0 |
 | 0.7.0 Being a device | offering values of one's own to the network | planned |
 | 0.8.0 IPv6 | BACnet/IPv6 (annex U) | planned |
 | 1.0.0 | a stable public interface | when [its conditions](#before-100) are met |

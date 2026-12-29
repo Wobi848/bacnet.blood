@@ -4,6 +4,14 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.4.0 - MS/TP, files, and managing a device
+
+This version reaches devices on an RS-485 trunk (MS/TP), reads and writes files, and restarts, silences, backs up and changes the
+objects of a device, each only when you call it.
+Pre-alpha: checked against simulators and bacnet-stack, never on real equipment.
+
 No public name of 0.3.0 was renamed or removed, and no signature changed. A `match` that names every variant of `Answer`
 needs arms for `File`, `Created`, `CreateError` and `ListError`.
 
@@ -44,6 +52,14 @@ needs arms for `File`, `Created`, `CreateError` and `ListError`.
   sets its speed (9600 to 115200 baud, 76800 too) with [serial.blood](https://github.com/Wobi848/serial.blood). Tried against
   other implementations over pseudo-terminals and over a short line between two USB adapters, **never with a real
   controller or on a trunk of a plant: do not use it there.** It cannot be added from the git repository, only from a clone.
+
+### Known limits
+
+- Never tried on real equipment. Built and tested with Blood 0.0.26 only.
+- MS/TP was tried at 9600 baud with less success than above it, and never with a real controller or a long line ([what was tried](docs/mstp.md#what-was-tried)).
+- Backup and restore were tried against one device, the server of bacnet-stack 1.8.0, with one file; the rest in memory.
+- `bacnet.Fake` has neither files nor any of the services that manage a device.
+- No BACnet/SC or IPv6. The limits of 0.3.0 on routers and COV [still hold](docs/features.md#what-it-cannot-do).
 
 ## 0.3.0 - finding routers, and following one property
 
