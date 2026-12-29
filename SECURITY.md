@@ -1,6 +1,7 @@
 # Security
 
-bacnet.blood is a BACnet/IP client library. This version reads from devices, and writes to one property of one device only when the caller calls `Client.write` or `Client.release`.
+bacnet.blood is a BACnet/IP client library. It reads from devices, and changes one
+only when the caller calls a function that does ([the list](docs/features.md#what-changes-a-device)).
 It is pre-alpha, and it has been tried only against simulators and bacnet-stack, not on real equipment.
 
 ## Reporting a problem
@@ -19,7 +20,7 @@ person. The fix is made before the problem is made public.
   security problem, not only a bug.
 - Anything that **changes a device without the caller having asked for exactly that**: a write that goes to another
   device, object, property, value or priority than the one named, to a broadcast address or to the wildcard device, a
-  write that is sent without a call to `Client.write` or `Client.release`, a value that is changed on its way to the wire,
+  write that is sent without a call to a function that writes, a value that is changed on its way to the wire,
   or a refused value that is sent. The one thing the library changes elsewhere is its own entry in a BBMD's foreign
   device table, when you ask it to register there; changing any other entry of a BBMD counts as a security problem.
 
