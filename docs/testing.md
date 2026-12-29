@@ -148,10 +148,14 @@ Schedule with an empty week and a Calendar without dates. The week day by day an
 same, and the value that the reader works out for the device's own clock must be the Present_Value that the device reports.
 Hand-written cases with `--at` (the second of a change, Friday night into Saturday, the default, a time that does not exist) must
 come out as written, bacnetio's web server writes a new Saturday to its plant (a simulator, in the namespace) and the reader must show it and
-follow it, and a calendar that the plant does not have, and an object that is no schedule, must be refused in words. **Not checked against
-any reference device: exceptions and the dates of a calendar**, which neither device has and which this library cannot write; they are
-covered by the unit tests and the device in memory (`schedule_now_tests.blood`, `schedules_tests.blood`, `simulated/schedules_tests.blood`,
-`schedule_mutation_tests.blood`).
+follow it, and a calendar that the plant does not have, and an object that is no schedule, must be refused in words.
+The same script then writes with `bacnet_reader` (`schedule-day`, `schedule-exception`, `calendar-dates`) to both devices: without `--yes` nothing changes,
+and a Monday and an exception are accepted by both and read back by bacnetio. **What the devices refuse:** the server of bacnet-stack does
+not let the dates of its Calendar be written (`write-access-denied`) and the plant has no Calendar. **Not checked against any reference
+device: writing the dates of a calendar, an exception by calendar, range or week and day, a week or exceptions in pieces, the effective
+period, the default value**; they are covered by the device in memory (`write_schedules_tests.blood`, `schedule_encode_tests.blood`,
+`schedule_check_tests.blood`, `simulated/schedule_writes_tests.blood`, with the frames changed in `schedule_mutation_tests.blood`), and
+the reading by `schedule_now_tests.blood`, `schedules_tests.blood`, `simulated/schedules_tests.blood`.
 
 `tests/subnets.sh` builds three subnets joined by a router (`ip_forward`, which does not forward broadcasts) and runs
 two servers of bacnet-stack 1.8.0, the first of which is a BBMD as well (it was built with BBMD support; no

@@ -30,6 +30,9 @@ Part of the [README](../README.md); the short list of limits is there, the full 
 - Read Schedule and Calendar objects as typed values (week, exceptions, effective period, default, the objects it controls;
   a calendar's dates; wildcards kept), by index or by position when a device cannot send a property whole, and work
   out the value of a schedule at a moment by the rules of clause 12.24, without a network ([schedules](schedules.md)).
+- Write them: the week (whole or one day), the exceptions (whole or one), the effective period, the default value and the dates of a
+  Calendar, typed as they are read and checked before sending; a write in pieces says which elements were written. Not written:
+  `List_Of_Object_Property_References` and `Priority_For_Writing`; no segmented requests, no AddListElement ([schedules](schedules.md#writing)).
 - Show what a device sends in words, without a network: the name of a property and back (all properties of the standard, a vendor's number stays a
   number), engineering units as `°C` or by name, the states of the standard where the property says which enumeration it is (event state,
   reliability, polarity, notify type, system status, segmentation, binary present value, object type and more), the bits that are set in the
@@ -59,7 +62,7 @@ Shown as such (never guessed), or ignored:
   are `Value.Unsupported`, and so is an application tag number this library does not know.
 - **Naming the properties of a structure**: a value with context tags is a `Tagged` or `Constructed`
   value that says its tag number, not what the standard calls the field.
-- **Writing schedules and calendars** (their week, exceptions and dates are only read: [schedules](schedules.md)), SubscribeCOVProperty, event logs, and setting up a trend log. Alarms are read, received and acknowledged; **never configured** (no recipient list, no limits, no Event Enrollment).
+- SubscribeCOVProperty, event logs, and setting up a trend log. Alarms are read, received and acknowledged; **never configured** (no recipient list, no limits, no Event Enrollment).
 - **Being a BBMD, and writing a BBMD's tables.** A BBMD's Broadcast Distribution Table is only read, never
   written; there is no Write-Broadcast-Distribution-Table. Distribute-Broadcast-To-Network is sent for a search
   only. A Forwarded-NPDU is understood (the device's address is the original source, not the BBMD), from any

@@ -66,7 +66,7 @@ In this order, after the milestones of the table above:
 
 1. **Names instead of numbers** (done, [names](names.md)): the properties of the standard by name, engineering units and the states of the standard,
    so that a program shows `°C` and not `62`. Not yet: reading the state texts and the active and inactive texts from the device.
-2. **Writing schedules** and calendars (reading them is done: [schedules](schedules.md)). Whoever builds it must also settle the cases that `Schedule.value_at` leaves undecided.
+2. **Writing schedules** and calendars (done, [schedules](schedules.md#writing)): the week, the exceptions, the effective period, the default value and the dates of a Calendar. Not yet: List_Of_Object_Property_References, Priority_For_Writing, segmented requests, AddListElement and RemoveListElement. `Schedule.value_at` is unchanged.
 3. **WritePropertyMultiple**: several values in one request.
 4. **Setting the time** of devices (TimeSynchronization, UTCTimeSynchronization).
 5. **Event logs**, read like trend logs.

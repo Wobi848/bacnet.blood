@@ -65,11 +65,15 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `alarms.blood` | `Client.read_alarms` (GetEventInformation with its paging, GetAlarmSummary) |
 | | `acknowledge.blood` | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` |
 | | `events.blood` | `Client.accept_events`, `ignore_events`, `next_event` |
+| | `write_schedules.blood` | `Client.write_schedule`, `Client.write_calendar`, `WriteReport`: one request after the other, stopping at the first that is not accepted |
+| | `schedule_encode.blood` | the octets of clause 21 of a week, an exception, a date list; the steps of a write (whole, or by index with the length first) |
+| | `schedule_check.blood` | what is known to be wrong in a schedule or calendar, found before anything is sent |
+| | `schedule_fault.blood` | `ScheduleFault`, the reason inside `Error.InvalidSchedule` |
 | | `schedules.blood` | `Client.read_schedule`, `Client.read_calendar`, `Client.read_local_time`: by index and by position when a device cannot send a property whole |
 
 `examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_frames_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
-`readme_tests.blood` (and `readme_names_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
+`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.

@@ -1,5 +1,6 @@
-/// A device in memory that answers the WriteProperty requests of a schedule or a calendar, the way the test says. It keeps
-/// nothing: what is written is read from the frames that `Wire.Recorded` notes.
+/// A device in memory that answers the WriteProperty requests of a schedule or a calendar, the way the test says, and reads
+/// as `Wire.Scheduled(.Whole)` does. It keeps nothing: what is written is read from the frames that `Wire.Recorded` notes,
+/// and a read after a write gives what it gave before.
 namespace bacnet
 
 /// What the device does with a write.
@@ -42,15 +43,18 @@ priv struct WriterState {
     now: u64
     inbox: Vec<Datagram>
     read: u64
+    date_reads: u64
 }
 
 /// The network with the one device that has the schedule and the calendar, at the plant's address.
 pub layer Wire.ScheduleWriter(behaviour: SimWriter): Wire {
-    let state: std.sync.Shared<std.sync.Mutex<WriterState>> = std.sync.Shared.new_mutex<WriterState>(WriterState { now: 0, inbox: [], read: 0 })
+    let state: std.sync.Shared<std.sync.Mutex<WriterState>> = std.sync.Shared.new_mutex<WriterState>(WriterState { now: 0, inbox: [], read: 0, date_reads: 0 })
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
         std.sync.Shared.with_mutex<WriterState, ()>(state) { mut memory =>
             if is_write_property(frame) && to == plant_address() {
                 if sim_write_answer(behaviour, frame) is .Some(answer) { memory.inbox.push(Datagram { from: to, frame: answer.clone() }) }
+            } else if sim_schedule_answers(.Bare, frame, mut memory.date_reads) is .Some(answer) {
+                memory.inbox.push(Datagram { from: to, frame: answer.clone() })
             }
         }
     }

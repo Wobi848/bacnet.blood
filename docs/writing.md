@@ -16,6 +16,9 @@ object that does have one is taken by the device as priority 16, the lowest. `Cl
 priority)` writes Null to the present value at that priority, which takes it back: the device uses the next priority
 that holds a value, or the relinquish default. The priority of a release has no default and is not optional.
 
+Schedules and calendars are written by `Client.write_schedule` and `Client.write_calendar` ([schedules](schedules.md#writing)): the
+same rules (one attempt, `Unconfirmed` when nothing came, nothing sent that is known to be wrong, no segments), and a report for each request when a write goes in pieces.
+
 ## What is written
 
 Null, boolean, unsigned, signed, real, double, octet string, character string (always as UTF-8), bit string, enumerated,

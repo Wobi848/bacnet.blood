@@ -4,6 +4,25 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Writing schedules and calendars ([schedules](docs/schedules.md#writing)); nothing was renamed or removed:
+
+- New: `Client.write_schedule(device, schedule, part)` with `SchedulePart` (`Week`, `Day(n)`, `Exceptions`, `Exception(n)`,
+  `EffectivePeriod`, `DefaultValue`) and `Client.write_calendar`, with the types that reading gives (`Schedule`, `Calendar`, `TimeValue`,
+  `SpecialEvent`, `DateRange`, `CalendarEntry`): what was read is changed and written back. The octets are those of clause 21, wildcards included.
+  The answer of `write_schedule` is a `WriteReport` of `PieceReport` and `PieceState` (`Accepted`, `Unconfirmed`, `Refused`, `NotSent`): a write in
+  pieces stops at the first piece that is not accepted and says exactly what was written. The exceptions get their length first (array index 0).
+- New: `Error.InvalidSchedule { fault, property, element, change }` with `ScheduleFault`: what is known to be wrong is found before anything is sent (a
+  time with a wildcard or that does not exist, two changes at one time, **changes out of order: refused, not sorted**, a priority outside 1 to 16, a
+  date that cannot exist, a range that ends before it starts, values of mixed types). A schedule or calendar that was not read whole
+  (`complete` false) is refused: it would delete what could not be read. A calendar's date list that does not fit one request is `Error.TooLarge`, never cut.
+  A program that matches every variant of `Error` must now name the new one (or have a catch-all).
+- Not written: `List_Of_Object_Property_References` and `Priority_For_Writing`; no segmented requests, no AddListElement or RemoveListElement.
+  Nothing is repeated, and nothing is read back unless the caller asks (as `Client.write`).
+- `bacnet_reader`: `schedule-day`, `schedule-exception` and `calendar-dates` show what they would write and write only with `--yes`, then show what the
+  device holds. The search commands moved to `examples/reader/find.blood`.
+- `tests/schedules.sh` writes a Monday and an exception to both reference devices and bacnetio reads them back. bacnet-stack refuses the dates of its
+  Calendar (`write-access-denied`) and the plant has no Calendar, so a date list was tested in memory only. `bacnet.Fake` has no schedules.
+
 Names instead of numbers ([names](docs/names.md)); nothing was renamed or removed, and `Value.show` is as it was:
 
 - New: `property_name` and `property_number` (all 486 properties of the standard by name and back; a vendor's number stays a number),
@@ -52,7 +71,7 @@ A simulated network for your own tests, `bacnet.Fake` (test equipment: no socket
   with the reference devices is unchanged.
 - No public name was renamed or removed.
 
-Schedules and calendars, only reading (writing them is not there yet):
+Schedules and calendars, reading:
 
 - `Client.read_schedule` and `Client.read_calendar` read a Schedule (type 17) and a Calendar (type 6) as typed values
   (`Schedule`, `Calendar`, `ScheduleReading`, `CalendarReading`, `SpecialEvent`, `ExceptionPeriod`, `TimeValue`,
