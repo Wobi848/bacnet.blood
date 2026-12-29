@@ -91,7 +91,7 @@ test "nothing goes to the wildcard device, a broadcast, a whole network, or too 
     let word = provide { Wire.Managed(.Accepts), Wire.Recorded(log) } {
         let client = Client.new()
         try {
-            let _ = client.remove_list_element(wildcard, ANY_DEVICE, 7, .None, two_elements())?
+            let _ = client.remove_list_element(managed_device(), ANY_DEVICE, 7, .None, two_elements())?
             "sent"
         } catch {
             std.sys.IoError { .. } => "network"
