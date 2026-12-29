@@ -1,0 +1,40 @@
+namespace bacnet_mstp
+
+priv fn octets_of(kind: FrameKind, destination: u8, source: u8, data: [u8]) -> Vec<u8> {
+    let frame = Frame { kind, destination, source, data: data.to_vec() }
+    frame.encode() catch { TooMuchData { .. } => [] }
+}
+
+test "a Token from station 05 to station 10 is the eight octets of annex G" {
+    assert octets_of(.Token, 0x10, 0x05, []).view_of() == [0x55, 0xff, 0x00, 0x10, 0x05, 0x00, 0x00, 0x8c]
+}
+
+test "data is followed by its CRC, low octet first" {
+    let octets = octets_of(.DataNotExpectingReply, 0x10, 0x05, [0x01, 0x22, 0x30])
+    assert octets.len() == 13
+    assert octets[11] == 0x10 && octets[12] == 0xbd
+}
+
+test "the length is sent high octet first" {
+    let data: Vec<u8> = Vec.filled(MAX_DATA, 7u8)
+    let octets = octets_of(.DataExpectingReply, BROADCAST, 3, data.view_of())
+    assert octets.len() == 8 + MAX_DATA + 2
+    assert octets[5] == 0x01 && octets[6] == 0xf5
+}
+
+test "a frame with more than 501 data octets is not made" {
+    let data: Vec<u8> = Vec.filled(MAX_DATA + 1, 0u8)
+    let frame = Frame { kind: .DataExpectingReply, destination: 1, source: 2, data }
+    let made: Result<Vec<u8>, TooMuchData> = try frame.encode()
+    let .Err(refused) = made else { assert false; return }
+    assert refused.length == 502
+}
+
+test "the frame types 0 to 7 have the numbers of clause 9.3, and no other number names one" {
+    let kinds: Vec<FrameKind> = [.Token, .PollForMaster, .ReplyToPollForMaster, .TestRequest, .TestResponse, .DataExpectingReply, .DataNotExpectingReply, .ReplyPostponed]
+    for number in 0..kinds.len() {
+        assert kinds[number].code() == number.to_u8()
+        assert kind_of(number.to_u8()) == .Some(kinds[number])
+    }
+    for code in [8u8, 31, 32, 33, 128, 255] { assert kind_of(code).is_none() }
+}
