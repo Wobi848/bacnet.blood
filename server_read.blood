@@ -22,6 +22,7 @@ priv const ERROR_CODE_NOT_AN_ARRAY_OF_SERVER: u64 = 50
 priv const ERROR_CODE_INDEX_OF_SERVER: u64 = 42
 priv const ERROR_CODE_OBJECT_OF_SERVER: u64 = 31
 priv const REJECT_REASON_MISSING_PARAMETER: u64 = 5
+priv const REJECT_REASON_OTHER: u64 = 0
 /// The octets of APDU before the service octets of a ComplexACK.
 priv const SERVED_ACK_HEADER_OCTETS: u64 = 3
 

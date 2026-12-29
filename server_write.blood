@@ -4,6 +4,7 @@ namespace bacnet
 
 /// The most writes that wait for the program; a further one drops the oldest.
 priv const MAX_SERVER_WRITES: u64 = 64
+priv const RESERVED_PRIORITY: u8 = 6
 
 /// A write that a `Server` accepted, as `Server.serve` hands it to the program. The object has the value already.
 pub struct ServerWrite {
@@ -37,6 +38,8 @@ priv fn check_write(state: ServerState, write: ServedWrite) -> Result<(u64, Opti
     if is_output_type(object.id.kind()) {
         let level = write.priority ?? PRIORITY_SLOTS.to_u8()
         if level == 0 || level.to_u64() > PRIORITY_SLOTS { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE)) }
+        // reserved for the minimum on and off times (clause 19.2)
+        if level == RESERVED_PRIORITY { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED)) }
         priority = .Some(level)
     }
     if write.values.len() != 1 { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }

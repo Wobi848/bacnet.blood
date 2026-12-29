@@ -217,3 +217,30 @@ test "the client writes, releases and is refused" {
         assert server.serve(0)? is .None
     }
 }
+
+test "a request that cannot be read is rejected, and nothing is written" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    let whole = write_request(setpoint, PROPERTY_PRESENT_VALUE, .None, [Value.Real(25.0)], .None)
+    // each cut leaves the invoke ID and the service
+    for length in 10..whole.len() {
+        let cut = whole.view_of()[0..length].to_vec()
+        cut.put_u16_be(2, length.to_u16())
+        assert ask(server, cut.view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { .. }
+        // one that came by broadcast is not
+        cut[1] = 0x0b
+        assert ask(server, cut.view_of()) is .None
+        assert read_request(cut.view_of()) is .None
+    }
+    assert is_now(server, setpoint, .Real(21.0))? && taken(server) is .None
+}
+
+test "priority 6 is reserved for the minimum on and off times and not written" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let valve = ObjectId.new(1, 1)?
+    assert write_of(server, valve, .Real(50.0), .Some(6))? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
+    assert write_of(server, valve, .Null, .Some(6))? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
+    assert is_now(server, valve, .Real(5.0))? && taken(server) is .None
+}

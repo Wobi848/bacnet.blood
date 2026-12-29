@@ -21,7 +21,7 @@ priv fn is_possible_asker(state: ServerState, address: std.sys.SocketAddr) -> bo
 /// shares the network, and the notifications meant for it are left alone.
 priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [u8], now: u64, layered: bool) -> Option<Outgoing> {
     if frame.len() > MAX_SERVED_FRAME || !is_possible_asker(state, from) { return .None }
-    let .Some(request) = read_request(frame) else { return .None }
+    let .Some(request) = read_served_request(frame) else { return .None }
     // a server is no router: it is on no numbered network
     if request.network is .Some(number) && number != NETWORK_EVERYWHERE { return .None }
     if request.arrival is .Elsewhere { return .None }
@@ -56,7 +56,7 @@ priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [
 priv fn is_answered(request: ServedRequest, layered: bool) -> bool {
     match request.asked {
         .Unrecognized { service } => !(layered && (service == CONFIRMED_COV_NOTIFICATION || service == CONFIRMED_EVENT_NOTIFICATION_SERVICE))
-        .Read { .. } | .ReadMany(_) | .Write(_) | .WriteMany(_) | .Subscribe(_) | .SegmentedRequest => true
+        .Read { .. } | .ReadMany(_) | .Write(_) | .WriteMany(_) | .Subscribe(_) | .SegmentedRequest | .Unreadable => true
         _ => false
     }
 }
@@ -70,6 +70,7 @@ priv fn confirmed_answer(mut state: ServerState, from: std.sys.SocketAddr, reque
         _ if too_long => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_BUFFER_OVERFLOW))
         .Read { object, property, index } => .Some(read_answer(state, request, object, property, index))
         .ReadMany(specs) => .Some(read_many_answer(state, request, specs))
+        .Unreadable => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_OTHER))
         .Write(write) => .Some(served_write_answer(mut state, from, request, write))
         .Subscribe(asked) => .Some(subscribe_answer(mut state, from, request, asked, now))
         _ => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))

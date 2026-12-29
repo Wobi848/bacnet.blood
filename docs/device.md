@@ -52,7 +52,8 @@ Only the Present_Value of an object with `writable: true` is taken, never of an 
 reject a write after the fact.
 
 - An output is commanded at a priority from 1 to 16 (16 when the write names none); the highest one that holds a
-  value decides, Null releases one, and with none the Relinquish_Default is the value.
+  value decides, Null releases one, and with none the Relinquish_Default is the value. Priority 6 is reserved by the
+  standard for minimum on and off times and refused.
 - A value object has no priority array: the value is written, a priority is ignored and Null is refused.
 - The errors are write-access-denied, value-out-of-range, invalid-data-type, unknown-object, unknown-property and
   property-is-not-an-array.
@@ -82,6 +83,7 @@ then. SubscribeCOVProperty is not served.
 | SubscribeCOV | a SimpleACK and a notification, or an error: the object, value-out-of-range for a lifetime, resources for a full table |
 | a reply longer than the requester takes (or `max_apdu`) | Abort, segmentation-not-supported; a client then reads a list by index |
 | any other confirmed service, WritePropertyMultiple among them | Reject, unrecognized-service |
+| a confirmed request whose parameters cannot be read | Reject, other |
 | a segmented request | Abort, segmentation-not-supported |
 
 ALL, REQUIRED and OPTIONAL do not return the Property_List. Nothing is sent unasked but the I-Am of `announce` and
