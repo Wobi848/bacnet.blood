@@ -5,10 +5,12 @@
 # device sits at 10.77.0.1 in the inner one, the clients at 10.77.0.2 in the outer one, so nothing reaches a real
 # network and broadcasts really cross an interface.
 #
-#   bacnetio          scan finds it by broadcast; read lists its objects with names and values; a write is refused
-#   bacnet_reader     the same with this library's client, and Who-Has by name and identifier
-#   bacnet-stack      its client programs (bacwi, bacwh, bacrp, bacrpm), a second implementation; optional, the part
-#                     says what it skips when they are not built (docs/testing.md)
+#   bacnetio          scan finds it by broadcast; read lists its objects with names and values; write and release at
+#                     a priority; a write of an input or outside the limits is refused
+#   bacnet_reader     the same with this library's client, and Who-Has by name and identifier; watch follows a value
+#                     that is written, confirmed and unconfirmed
+#   bacnet-stack      its client programs (bacwi, bacwh, bacrp, bacrpm, bacwp, bacscov), a second implementation;
+#                     optional, the part says what it skips when they are not built (docs/testing.md)
 #
 # This is one part of tests/simulators.sh, which builds the programs and runs the parts side by side. It can be run
 # alone once `bacnet_reader` and `bacnet_device` are built.
@@ -49,6 +51,9 @@ ip link add veth0 type veth peer name veth1
 ip link set veth1 netns "$holder"
 ip addr add "$outer_ip/24" broadcast "$broadcast" dev veth0
 ip link set veth0 up
+# a second address for a watcher, while the writer uses the first
+watcher_ip=10.77.0.3
+ip addr add "$watcher_ip/24" broadcast "$broadcast" dev veth0
 # a route for the limited broadcast, which clients send Who-Is to
 ip route add default dev veth0
 nsenter -t "$holder" -n sh -c "ip link set lo up; ip addr add $inner_ip/24 broadcast $broadcast dev veth1; ip link set veth1 up; ip route add default dev veth1"
@@ -76,11 +81,20 @@ done
 grep "Supply air setpoint" "$work/read.csv" | grep -q "22" || fail "bacnetio does not read the setpoint 22: $(cat "$work/read.csv")"
 echo "ok: bacnetio read lists the device and its six points with names and values"
 
-# nothing is writable yet: the write fails, and the value stays
-if timeout 30 "$simulators/bacnetio" write "$id" ao:1 42 --priority 8 --address "$inner_ip" --interface "$outer_ip" --data-dir "$work/data" >"$work/write.txt" 2>&1; then
-    fail "bacnetio write was taken: $(cat "$work/write.txt")"
-fi
-echo "ok: bacnetio write is refused (nothing is writable)"
+net() {
+    timeout 30 "$simulators/bacnetio" "$@" --address "$inner_ip" --interface "$outer_ip" --data-dir "$work/data" >"$work/write.txt" 2>&1
+}
+net write "$id" ao:1 42 --priority 8 || fail "bacnetio write of the valve failed: $(cat "$work/write.txt")"
+net read "$id" --csv "$work/written.csv" || fail "bacnetio read after a write failed: $(cat "$work/write.txt")"
+grep "Heating valve" "$work/written.csv" | grep -q "42" || fail "bacnetio does not read 42 from the valve: $(cat "$work/written.csv")"
+grep -q "written: analog-output 1 = 42.0, now 42.0" "$work/device.log" || fail "the program was not told of the write: $(cat "$work/device.log")"
+net release "$id" ao:1 --priority 8 || fail "bacnetio release failed: $(cat "$work/write.txt")"
+grep -q "written: analog-output 1 = released, now 0.0" "$work/device.log" || fail "the program was not told of the release: $(cat "$work/device.log")"
+echo "ok: bacnetio writes the valve at priority 8 and releases it"
+if net write "$id" ai:1 42; then fail "bacnetio wrote an input: $(cat "$work/write.txt")"; fi
+if net write "$id" av:1 99; then fail "bacnetio wrote above the limit: $(cat "$work/write.txt")"; fi
+if grep -qE "written: analog-(input|value)" "$work/device.log"; then fail "a refused write was taken: $(cat "$work/device.log")"; fi
+echo "ok: bacnetio writes of an input and above the limit are refused"
 
 # --- this library's client --------------------------------------------------------------------
 found=$(timeout 30 "$reader" scan --bind "$outer_ip" --broadcast "$broadcast" --wait 1 2>"$work/reader.err") || fail "scan failed: $(cat "$work/reader.err")"
@@ -97,10 +111,26 @@ for wanted in "Served unit" "device,$id"; do
 done
 echo "ok: bacnet_reader finds (Who-Is, Who-Has) and reads the device"
 
+# watch follows the setpoint while it is written twice; it leaves when its time is up
+for confirmed in "" --unconfirmed; do
+    "$reader" watch "$inner_ip" analog-value,1 --bind "$watcher_ip" --seconds 6 $confirmed >"$work/watch.out" 2>"$work/watch.err" &
+    watcher=$!
+    remember_pid "$watcher"
+    sleep 2
+    net write "$id" av:1 25 || fail "bacnetio write of the setpoint failed: $(cat "$work/write.txt")"
+    sleep 2
+    net write "$id" av:1 22 || fail "bacnetio write of the setpoint failed: $(cat "$work/write.txt")"
+    wait "$watcher" || fail "watch $confirmed failed: $(cat "$work/watch.err")"
+    for value in 22 25; do
+        grep -qw "$value" "$work/watch.out" || fail "watch $confirmed did not see $value: $(cat "$work/watch.out" "$work/watch.err")"
+    done
+done
+echo "ok: bacnet_reader watch is told of writes, unconfirmed and confirmed"
+
 # --- bacnet-stack -----------------------------------------------------------------------------
 stack_bin=$(dirname "$stack_server")
 missing=""
-for program in bacwi bacwh bacrp bacrpm; do
+for program in bacwi bacwh bacrp bacrpm bacwp bacscov; do
     [ -x "$stack_bin/$program" ] || missing="$missing $program"
 done
 if [ -n "$missing" ]; then
@@ -127,3 +157,28 @@ done
 found=$(stack bacrpm "$id" device "$id" 8) || fail "bacrpm of the device failed: $found"
 printf '%s\n' "$found" | grep -qi "error" && fail "bacrpm ALL of the device has an error: $found"
 echo "ok: bacnet-stack's bacwi, bacwh, bacrp and bacrpm find and read the device"
+
+# bacwp: instance, object, property, priority (0 none), index (-1 none), tag (0 null, 4 real), value
+found=$(stack bacwp "$id" analog-output 1 present-value 8 -1 4 33) || fail "bacwp failed: $found"
+found=$(stack bacrp "$id" analog-output 1 present-value) || fail "bacrp failed: $found"
+printf '%s\n' "$found" | grep -q "33.0" || fail "bacwp did not command the valve: $found"
+found=$(stack bacwp "$id" analog-output 1 present-value 8 -1 0 0) || fail "bacwp release failed: $found"
+found=$(stack bacrp "$id" analog-output 1 present-value) || fail "bacrp failed: $found"
+printf '%s\n' "$found" | grep -q "^0.0" || fail "bacwp did not release the valve: $found"
+echo "ok: bacnet-stack's bacwp writes and releases"
+
+# bacscov follows the setpoint while this library's client writes it from the second address. It prints a line for
+# every unconfirmed notification and none for a confirmed one (also not those of bacnet-stack's own server), so for
+# confirmed only the subscription is checked; `watch` above has checked those notifications.
+for confirmed in unconfirmed confirmed; do
+    BACNET_IP_PORT=47808 BACNET_IFACE=veth0 timeout 6 stdbuf -oL "$stack_bin/bacscov" "$id" analog-value 1 7 "$confirmed" 60 >"$work/scov.$confirmed" 2>&1 &
+    follower=$!
+    remember_pid "$follower"
+    sleep 2
+    timeout 30 "$reader" write "$inner_ip" analog-value,1 27 --yes --bind "$watcher_ip" >"$work/write.txt" 2>&1 || fail "write failed: $(cat "$work/write.txt")"
+    wait "$follower" || true
+    grep -q "SubscribeCOV Acknowledged" "$work/scov.$confirmed" || fail "bacscov $confirmed is not acknowledged: $(cat "$work/scov.$confirmed")"
+    timeout 30 "$reader" write "$inner_ip" analog-value,1 22 --yes --bind "$watcher_ip" >"$work/write.txt" 2>&1 || fail "write failed: $(cat "$work/write.txt")"
+done
+[ "$(grep -c "UCOV: Received Notification" "$work/scov.unconfirmed")" -eq 2 ] || fail "bacscov is not told the value and the write: $(cat "$work/scov.unconfirmed")"
+echo "ok: bacnet-stack's bacscov subscribes and is notified"

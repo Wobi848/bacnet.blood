@@ -1,10 +1,11 @@
-/// A small device that others can find and read: a few points of an air handling unit on a `bacnet.Server`.
+/// A small device that others can find, read, write and follow: a few points of an air handling unit on a `bacnet.Server`.
 ///
 /// Usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT]
 ///   --bind        the own address the device is at
 ///   --broadcast   the broadcast address of the subnet, where it hears Who-Is and sends its I-Am
 ///   --vendor      the vendor identifier ASHRAE assigned to you
-/// It runs until it is stopped. Nothing in it can be written.
+/// It runs until it is stopped. The setpoint, the heating valve, the pump and the fan can be written by anyone who
+/// reaches the port; every write is printed.
 namespace bacnet_device
 
 priv const DEFAULT_PORT: u16 = 47808
@@ -53,25 +54,47 @@ priv fn point(kind: u32, instance: u32, name: str, present_value: bacnet.Value, 
     bacnet.ServerObject { id: bacnet.ObjectId.new(kind, instance)?, name: name.clone(), present_value: present_value.clone(), units, description: description.clone() }
 }
 
-/// The points of the unit. The units are the numbers of the standard: 62 degrees Celsius, 98 percent, 95 none.
-priv fn add_points(server: bacnet.Server) fails { bacnet.Error, bacnet.ObjectIdError } {
-    server.add(point(0, 1, "Supply air temperature", .Real(21.5), 62, "after the heating coil")?)?
-    server.add(point(2, 1, "Supply air setpoint", .Real(22.0), 62, "")?)?
-    server.add(point(1, 1, "Heating valve", .Real(0.0), 98, "")?)?
-    server.add(point(3, 1, "Filter alarm", .Enumerated(0), 95, "")?)?
-    server.add(point(5, 1, "Pump enable", .Enumerated(1), 95, "")?)?
-    server.add(point(4, 1, "Fan", .Enumerated(0), 95, "")?)?
+/// The same point, which others may write; an analog one only between `lowest` and `highest`.
+priv fn writable(kind: u32, instance: u32, name: str, present_value: bacnet.Value, units: u64, lowest: Option<f32>, highest: Option<f32>) -> bacnet.ServerObject fails { bacnet.ObjectIdError } {
+    bacnet.ServerObject { id: bacnet.ObjectId.new(kind, instance)?, name: name.clone(), present_value: present_value.clone(), units, writable: true, lowest, highest }
 }
 
-/// Announces the device and answers until it is stopped, with a temperature that moves a little.
-priv fn run(server: bacnet.Server) needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error, bacnet.ObjectIdError } {
+/// The points of the unit. The units are the numbers of the standard: 62 degrees Celsius, 98 percent, 95 none.
+priv fn add_points(server: bacnet.Server) fails { bacnet.Error, bacnet.ObjectIdError } {
+    server.add(bacnet.ServerObject { id: bacnet.ObjectId.new(0, 1)?, name: "Supply air temperature", present_value: .Real(21.5), units: 62, description: "after the heating coil", cov_increment: 0.5 })?
+    server.add(writable(2, 1, "Supply air setpoint", .Real(22.0), 62, .Some(10.0), .Some(30.0))?)?
+    server.add(writable(1, 1, "Heating valve", .Real(0.0), 98, .Some(0.0), .Some(100.0))?)?
+    server.add(point(3, 1, "Filter alarm", .Enumerated(0), 95, "")?)?
+    server.add(writable(5, 1, "Pump enable", .Enumerated(1), 95, .None, .None)?)?
+    server.add(writable(4, 1, "Fan", .Enumerated(0), 95, .None, .None)?)?
+}
+
+/// A value as the example prints it.
+priv fn text_of(value: bacnet.Value) -> str {
+    match value {
+        .Null => "released"
+        .Real(number) => "$number"
+        .Enumerated(state) => "$state"
+        _ => "?"
+    }
+}
+
+/// Announces the device and answers until it is stopped, with a temperature that moves a little every second.
+priv fn run(server: bacnet.Server) needs { bacnet.Wire, std.sys.Stdio } fails { std.sys.IoError, bacnet.Error, bacnet.ObjectIdError } {
     let temperature = bacnet.ObjectId.new(0, 1)?
     server.announce()?
     let second: u64 = 0
+    let next = bacnet.Wire.now() + ONE_SECOND_NS
     loop {
-        server.serve(ONE_SECOND_NS)?
-        second += 1
-        server.set_value(temperature, .Real(21.5 + (second % 10).to_f64().to_f32() / 10.0))?
+        let now = bacnet.Wire.now()
+        if now >= next {
+            second += 1
+            next = now + ONE_SECOND_NS
+            server.set_value(temperature, .Real(21.5 + (second % 10).to_f64().to_f32() / 10.0))?
+        }
+        if server.serve(next - now)? is .Some(write) {
+            std.sys.Stdio.eprintln("written: ${write.object.show()} = ${text_of(write.value)}, now ${text_of(write.present_value)}")
+        }
     }
 }
 
