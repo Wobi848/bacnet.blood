@@ -42,7 +42,8 @@ and returns the devices it added. `Wire.Fake(fake)` is a layer of `Wire`, provid
 | `Fake.add_device(instance, name)` | adds a device and gives the `Device` for the client's calls; the devices sit at 192.0.2.1, 192.0.2.2 and on, port 47808, in the order they are added |
 | `Fake.add_object(device, object, name, present_value)` | an object with a name and a present value that a read gives back |
 | `Fake.add_commandable(device, object, name, relinquish_default)` | an object with a priority array (`PROPERTY_PRIORITY_ARRAY`, `PROPERTY_RELINQUISH_DEFAULT`) |
-| `Fake.set_property(device, object, property, values)` | any other property, with the values a read gives back |
+| `Fake.set_property(device, object, property, values)` | any other property, or a new value of one (the present value of an object without priority array too), with the values a read gives back |
+| `Fake.set_property_after(device, object, property, values, delay_ns)` | the same, that many nanoseconds of the fake's time later, while the client waits |
 | `Fake.refuse(device, object, property, class, code)` | the device answers a read or write of it with that error |
 | `Fake.set_behaviour(device, behaviour)` | a device that misbehaves, see below |
 | `Fake.written()` | every write that a device accepted, in order (`Written`: device, object, property, index, values, priority) |
@@ -74,6 +75,7 @@ is changed. A fake holds at most 250 devices (192.0.2.1 to 192.0.2.250); the 251
 - **TimeSynchronization and UTCTimeSynchronization** (unconfirmed, so unanswered): a device that has `PROPERTY_LOCAL_DATE` and `PROPERTY_LOCAL_TIME` (set them with `set_property`)
   takes the date and time as its clock, which `Client.read_local_time` reads back; a UTC time is turned into local time with the device's `PROPERTY_UTC_OFFSET` (minutes, positive west of Greenwich, 0 when
   there is none), and daylight saving time is not known. A device without a clock, a silent one, and a date and time that do not exist ignore it ([time](time.md)).
+- **SubscribeCOV and SubscribeCOVProperty**, see [change of value](#change-of-value) below.
 - **Another confirmed service** gets a Reject (unrecognized service), as a real device answers it; an unconfirmed one stays
   unanswered.
 - **WriteProperty**: an object with a priority array holds the value at the priority written (16 when none is), the present
@@ -86,6 +88,56 @@ is changed. A fake holds at most 250 devices (192.0.2.1 to 192.0.2.250); the 251
   input. The test cannot set these with `set_property` either (`Error.OutOfRange`); the present value and priority array of a
   commandable object are set by writing. Writing to one element of an array is refused.
 
+## Change of value
+
+A test of a program that follows values ([change of value](cov.md)):
+
+```rust
+fn wait_for_the_alarm(mut client: bacnet.Client, device: bacnet.Device, alarm: bacnet.ObjectId) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.subscribe_cov(device, alarm, 7, 300, true)?
+    while client.next_cov(10_000_000_000)? is .Some(notification) {
+        for value in notification.values {
+            if value.property == bacnet.PROPERTY_PRESENT_VALUE && bacnet.Value.show_list(value.values) == "1" {
+                client.cancel_cov(device, alarm, 7)?
+                return true
+            }
+        }
+    }
+    client.cancel_cov(device, alarm, 7)?
+    false
+}
+
+test "the program sees the alarm that comes while it waits" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    let filter = bacnet.ObjectId.new(5, 1)?
+    fake.add_object(plant, filter, "Filter alarm", bacnet.Value.Enumerated(0))?
+    fake.set_property_after(plant, filter, bacnet.PROPERTY_PRESENT_VALUE, [bacnet.Value.Enumerated(1)], 4_000_000_000)?
+    provide { bacnet.Wire.Fake(fake) } {
+        let client = bacnet.Client.new()
+        assert wait_for_the_alarm(mut client, plant, filter)?
+        assert bacnet.Wire.now() == 4_000_000_000
+    }
+}
+```
+
+- **A subscription** is taken, renewed (the same device, object, property and process number) and cancelled; its lifetime
+  runs on the fake's clock (a request by hand without a lifetime has none). A fake holds 64 at a time, for all its devices;
+  one more is refused with error class resources, `no-space-to-add-list-element`. An object without a present value is
+  `optional-functionality-not-supported`; an unknown object or property, or an index on a property that is no array, is refused as
+  for a read. An increment that is not a finite number of 0 or more is `value-out-of-range`.
+- **A notification** follows the SimpleACK with the present state, and then comes whenever that state changes: by a write of
+  the client, `set_property`, `set_property_after` or a time synchronization. It holds the present value (or the followed
+  property) and `Status_Flags` **when the object has them**: set them with `set_property`, a plain object has none.
+- **What counts as a change**: other status flags, or another value. A number has to move by the increment of the
+  subscription, or else, for the present value of an object that is a Real, by the object's `COV_Increment` (set with
+  `set_property`), counted from what was last reported.
+- **A confirmed notification** is sent again three times, 3 seconds apart, until its SimpleACK comes; an unconfirmed one is
+  sent once. One that does not fit the APDU of a `SmallApdu` device is not sent.
+- **`Silent`** reports nothing and stops sending again; what it missed it reports when it is set back and differs from
+  what it last reported. **`Late`** notifications arrive that late, `Late(std.u64.MAX)` never.
+
 ## What can go wrong on request
 
 | `Behaviour` | The device |
@@ -94,6 +146,7 @@ is changed. A fake holds at most 250 devices (192.0.2.1 to 192.0.2.250); the 251
 | `Silent` | is offline: it does nothing, so no write is carried out and `written()` stays empty, and it answers nothing, not even a search |
 | `NoReadMultiple` | rejects ReadPropertyMultiple as an unrecognized service, so the client reads property by property |
 | `Late(nanoseconds)` | answers that long after the request, by the fake's clock; the request is carried out at once. `Late(std.u64.MAX)` never answers: a write is done and its answer is lost (`WriteOutcome.Unconfirmed`) |
+| `NoCov` | rejects SubscribeCOV and SubscribeCOVProperty as unrecognized services, and reports nothing |
 | `SmallApdu(octets)` | takes an APDU of that size (50 to 1476) at most: says so in its I-Am, rejects a longer request (buffer overflow), answers in segments of one when the client takes segments and aborts when it does not |
 
 **Time is the fake's own.** `Wire.now()` starts at 0 and moves only while the client waits for an answer: a timeout of
@@ -107,11 +160,11 @@ three seconds costs no real time, and a test can say `assert Wire.now() == 3_000
 
 ## What is missing
 
-Named, not hidden: the fake has **no COV, no alarms or events, no trend logs and no schedules** (so no writing of schedules or calendars either: that is tested with `Wire.ScheduleWriter` in `simulated/`, which a test of yours can copy) (a client that subscribes,
+Named, not hidden: the fake has **no SubscribeCOVPropertyMultiple, no list of a device's subscriptions, no alarms or events, no trend logs and no schedules** (so no writing of schedules or calendars either: that is tested with `Wire.ScheduleWriter` in `simulated/`, which a test of yours can copy) (a client that
 reads alarms or ReadRange gets no answer), no Who-Has, no routers and no BBMD (a registration or a network message gets no
 answer), no ReadPropertyMultiple of `ALL`, `REQUIRED` and `OPTIONAL`, no objects without a present value, no segmented requests
 (a device sends segments and takes none) and no writing of an array element. A confirmed service other than ReadProperty,
-ReadPropertyMultiple, WriteProperty and WritePropertyMultiple is rejected as unrecognized, also one a real device would answer. A device never answers wrongly on purpose (no stray answers, no repeated or lost segments, no cut frames): that is what the
+ReadPropertyMultiple, WriteProperty, WritePropertyMultiple, SubscribeCOV and SubscribeCOVProperty is rejected as unrecognized, also one a real device would answer. A device never answers wrongly on purpose (no stray answers, no repeated or lost segments, no cut frames): that is what the
 tests of this library do with devices of their own in `simulated/` and `memory/`, and what a layer of your own `Wire`
 can do. Add what your test needs as a layer; see [testing](testing.md).
 
@@ -137,7 +190,7 @@ test "a silent device and a refused property are tried in a few lines" {
 
 ## How it is tested itself
 
-`fake_tests.blood`, `fake_writes_tests.blood`, `fake_write_many_tests.blood` and `fake_faults_tests.blood` read it through the client; `fake_frames_tests.blood`
+`fake_tests.blood`, `fake_writes_tests.blood`, `fake_write_many_tests.blood` `fake_faults_tests.blood` and `fake_cov_tests.blood` read it through the client; `fake_frames_tests.blood`
 sends requests by hand (the network, the client's APDU size, services it does not know) and `fake_mutation_tests.blood` sends it
 cut, flipped and random requests. Some frames are checked octet by octet against the standard, so the fake does not only agree with the client that was written beside it. It
 is not compared with the reference devices: it imitates the two of them where the library has been compared with them

@@ -11,7 +11,7 @@ priv fn after(now: u64, delay: u64) -> u64 {
 priv fn deliver(mut state: FakeState, device: FakeDevice, move frame: Vec<u8>) {
     let delay: u64 = if device.behaviour is .Late(nanoseconds) { nanoseconds } else { 0 }
     if delay == std.u64.MAX { return }
-    state.queue.push(Due { at: after(state.now, delay), datagram: Datagram { from: device.address, frame } })
+    state.queue.push(Due { at: after(state.now, delay), datagram: Datagram { from: device.address, frame }, invoke: .None })
 }
 
 /// What the devices of the fake do with the datagram `frame` sent to `to`.
@@ -54,9 +54,14 @@ priv fn answer_request(mut state: FakeState, place: u64, request: FakeRequest) {
         .ReadMany(specs) => answer_read_many(mut state, device, request, specs)
         .Write(write) => answer_write(mut state, place, request, write)
         .WriteMany(writes) => answer_write_many(mut state, place, request, writes)
+        .Subscribe(asked) => answer_subscribe(mut state, place, request, asked)
+        .NotificationAcknowledged => take_back_notifications(mut state, device.address, .Some(request.invoke))
         .SegmentAcknowledged { sequence } => send_segment(mut state, device, request.invoke, sequence + 1)
         .SetClock { utc, moment } => {
-            if synchronized(device, utc, moment) is .Some(changed) { state.devices[place] = changed }
+            if synchronized(device, utc, moment) is .Some(changed) {
+                state.devices[place] = changed
+                report_changes(mut state, place)
+            }
         }
         .Unrecognized => deliver(mut state, device, reject_frame(request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
         _ => {}
@@ -84,6 +89,7 @@ priv fn answer_write(mut state: FakeState, place: u64, request: FakeRequest, wri
         .Done => deliver(mut state, device, simple_ack_frame(request.invoke, WRITE_PROPERTY))
         .Denied { class, code } => deliver(mut state, device, error_frame(request.invoke, WRITE_PROPERTY, class, code))
     }
+    report_changes(mut state, place)
 }
 
 /// A WritePropertyMultiple: the writes are carried out in order, and the first that the device refuses ends it. The ones before it
@@ -93,10 +99,12 @@ priv fn answer_write_many(mut state: FakeState, place: u64, request: FakeRequest
     for write in writes {
         if perform_write(mut state, place, write) is .Denied { class, code } {
             deliver(mut state, device, write_many_error_frame(request.invoke, class, code, write))
+            report_changes(mut state, place)
             return
         }
     }
     deliver(mut state, device, simple_ack_frame(request.invoke, WRITE_PROPERTY_MULTIPLE))
+    report_changes(mut state, place)
 }
 
 /// The write is done to the device at `place`, and noted for the test when the device takes it.
@@ -154,18 +162,31 @@ priv fn forget_segments(mut state: FakeState, place: u64) {
     state.segmented = others
 }
 
-/// The reply that arrives first within `timeout_ns` of the fake's clock (the one sent first, when two arrive together), with
-/// the clock moved to its arrival; or `.None` with the clock moved to the end of the wait.
-priv fn next_reply(mut state: FakeState, timeout_ns: u64) -> Option<Datagram> {
-    let deadline = after(state.now, timeout_ns)
+/// The place in the queue of what arrives first, at `end` at the latest (the one sent first, when two arrive together).
+priv fn first_due(state: FakeState, end: u64) -> Option<u64> {
     let first: Option<u64> = .None
     for place in 0..state.queue.len() {
         let at = state.queue[place].at
-        if at > deadline { continue }
+        if at > end { continue }
         if first is .Some(chosen) && state.queue[chosen].at <= at { continue }
         first = .Some(place)
     }
-    let .Some(chosen) = first else {
+    first
+}
+
+/// The reply that arrives first within `timeout_ns` of the fake's clock, with the clock moved to its arrival; or `.None`
+/// with the clock moved to the end of the wait. The changes a test asked for are made when their time comes before it.
+priv fn next_reply(mut state: FakeState, timeout_ns: u64) -> Option<Datagram> {
+    let deadline = after(state.now, timeout_ns)
+    loop {
+        let until = match first_due(state, deadline) {
+            .Some(place) => state.queue[place].at
+            .None => deadline
+        }
+        let .Some(change) = first_change(state, until) else { break }
+        apply_change(mut state, change)
+    }
+    let .Some(chosen) = first_due(state, deadline) else {
         state.now = deadline
         return .None
     }

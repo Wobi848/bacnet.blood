@@ -13,6 +13,16 @@ priv struct FakeWrite {
     priv priority: Option<u8>
 }
 
+/// What a SubscribeCOV or SubscribeCOVProperty asks; without `terms` it cancels.
+@derive(Copy)
+priv struct FakeSubscribe {
+    priv process: u32
+    priv object: ObjectId
+    priv property: Option<CovProperty>
+    priv increment: Option<f32>
+    priv terms: Option<CovTerms>
+}
+
 /// What a request asks.
 priv enum Asked {
     WhoIs { low: Option<u32>, high: Option<u32> }
@@ -23,6 +33,9 @@ priv enum Asked {
     Write(FakeWrite)
     /// The writes of a WritePropertyMultiple, in the order they stand in the request.
     WriteMany(Vec<FakeWrite>)
+    Subscribe(FakeSubscribe)
+    /// The SimpleACK of a confirmed COV notification.
+    NotificationAcknowledged
     /// The client has the segments up to `sequence` of the answer to `invoke`.
     SegmentAcknowledged { sequence: u64 }
     /// A confirmed request for a service the fake does not know.
@@ -82,6 +95,11 @@ priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
         }
         return FakeRequest { invoke: 0, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets: frame.len() - start, network, asked }
     }
+    if kind == 2 {
+        let invoke = take_number(frame, mut at, 1)?.to_u8()
+        if take_number(frame, mut at, 1)? != CONFIRMED_COV_NOTIFICATION.to_u64() || at != frame.len() { return other_request(network, frame.len() - start) }
+        return FakeRequest { invoke, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets: frame.len() - start, network, asked: .NotificationAcknowledged }
+    }
     if kind == 4 {
         let invoke = take_number(frame, mut at, 1)?.to_u8()
         let sequence = take_number(frame, mut at, 1)?
@@ -96,6 +114,8 @@ priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
         READ_PROPERTY_MULTIPLE => take_read_multiple(frame, mut at)?
         WRITE_PROPERTY => take_write(frame, mut at)?
         WRITE_PROPERTY_MULTIPLE => take_write_many(frame, mut at)?
+        SUBSCRIBE_COV => take_subscribe(frame, mut at, false)?
+        SUBSCRIBE_COV_PROPERTY => take_subscribe(frame, mut at, true)?
         _ => .Unrecognized
     }
     FakeRequest { invoke, takes_segments: first & SEGMENTED_ANSWER_ACCEPTED.to_u64() != 0, client_apdu: apdu_size_of(limits), client_segments: segment_count_of(limits), apdu_octets: frame.len() - start, network, asked }
@@ -225,4 +245,31 @@ priv fn take_optional_priority(frame: [u8], mut at: u64, number: u8) -> Option<u
     at = ahead
     let priority = take_number(frame, mut at, length)?
     .Some(if priority > 255 { 255 } else { priority.to_u8() })
+}
+
+/// The parameters of a SubscribeCOV (clause 13.14.1), or with `of_property` of a SubscribeCOVProperty (13.15.1).
+priv fn take_subscribe(frame: [u8], mut at: u64, of_property: bool) -> Asked fails { BadMessage } {
+    let process = take_context_u32(frame, mut at, 0)?
+    let object = take_object_context(frame, mut at, 1)?
+    let terms: Option<CovTerms> = .None
+    if next_is_context(frame, at, 2)? {
+        if take_context(frame, mut at, 2)? != 1 { fail BadMessage { why: "a boolean of an impossible length" } }
+        let confirmed = take_number(frame, mut at, 1)? != 0
+        let lifetime_s: u32 = if next_is_context(frame, at, 3)? { take_context_u32(frame, mut at, 3)? } else { 0 }
+        terms = .Some(CovTerms { lifetime_s, confirmed })
+    }
+    let property: Option<CovProperty> = .None
+    let increment: Option<f32> = .None
+    if of_property {
+        take_opening(frame, mut at, 4)?
+        let number = take_property_number(frame, mut at, 0)?
+        property = .Some(CovProperty { property: number, index: take_optional_index(frame, mut at, 1)? })
+        if take_tag(frame, mut at)? != (Tag { number: 4, context: true, body: .Closing }) { fail BadMessage { why: "a property reference that is not closed" } }
+        if next_is_context(frame, at, 5)? {
+            if take_context(frame, mut at, 5)? != 4 { fail BadMessage { why: "an increment of an impossible length" } }
+            increment = .Some(std.f32.from_bits(take_number(frame, mut at, 4)?.to_u32()))
+        }
+    }
+    if at != frame.len() { fail BadMessage { why: "octets after a subscription" } }
+    .Subscribe(FakeSubscribe { process, object, property, increment, terms })
 }
