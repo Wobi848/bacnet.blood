@@ -16,6 +16,10 @@ A simulated network for your own tests, `bacnet.Fake` (test equipment: no socket
   Its devices answer Who-Is (with a range), ReadProperty, ReadPropertyMultiple, the object list and WriteProperty with a real
   priority array and release. Time is the fake's own. New public names: `Fake`, `Written`, `Behaviour` (`Normal`, `Silent`,
   `NoReadMultiple`, `Late`, `SmallApdu` with segments) and `PROPERTY_PRIORITY_ARRAY`, `PROPERTY_RELINQUISH_DEFAULT`.
+- Behaviour worth knowing, all in `docs/fake.md`: a datagram reaches the device it is addressed to, or every device when the address ends in
+  255; a silent device is offline (no write is carried out) while `Late(std.u64.MAX)` loses only the answer; the client's APDU size and
+  segment count are respected; a confirmed service it does not know is rejected; what a device works out itself (identifier, object list,
+  `Max_APDU_Length_Accepted`, `Segmentation_Supported`, priority array) is not writable and not settable; at most 250 devices.
 - Missing and said so in `docs/fake.md`: COV, alarms, trend logs and schedules, Who-Has, routers, BBMDs, answers that are wrong on purpose.
 - `docs/fake.md`, a first example in `docs/testing.md` and one in the README, all compiled and run by `readme_tests.blood`.
   The tests of this library use the fake for silent devices and for writes (`write_property_tests.blood` and others); the comparison

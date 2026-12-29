@@ -49,7 +49,7 @@ test "the valve is open once something is written to it" {
 ```
 
 The tests of this repository use it where it is enough (a silent device, writes with a priority array: `fake_tests.blood`,
-`fake_writes_tests.blood`, `fake_faults_tests.blood`, and `write_property_tests.blood`). What it does not do on purpose
+`fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_frames_tests.blood`, and `write_property_tests.blood`). What it does not do on purpose
 (late, repeated, stray and cut answers, lost segments, routers, BBMDs) and what it does not have (COV, alarms, trend logs,
 schedules) is done by the devices of `memory/` and `simulated/`: layers of `Wire` of the tests, `Wire.Memory(scenario)`
 and the like, with lost, late, repeated and foreign answers and a virtual clock. You can write such a layer yourself

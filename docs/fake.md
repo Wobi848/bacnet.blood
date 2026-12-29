@@ -47,32 +47,51 @@ and returns the devices it added. `Wire.Fake(fake)` is a layer of `Wire`, provid
 | `Fake.set_behaviour(device, behaviour)` | a device that misbehaves, see below |
 | `Fake.written()` | every write that a device accepted, in order (`Written`: device, object, property, index, values, priority) |
 
-A call that names a device that is not in the fake, an object that is there already, an instance that cannot be one or a
-value that cannot be written fails as `Error.OutOfRange` or `Error.Unwritable`; nothing is changed.
+A call that names a device that is not in the fake, an object that is there already (or, for `refuse`, one that is not
+there), an instance that cannot be one (the wildcard 4194303 is none), a property the device works out itself (see below),
+a `SmallApdu` outside 50 to 1476, or a value that cannot be written fails as `Error.OutOfRange` or `Error.Unwritable`; nothing
+is changed. A fake holds at most 250 devices (192.0.2.1 to 192.0.2.250); the 251st is `Error.OutOfRange`.
 
 ## What the devices answer
 
-- **Who-Is** (to everyone, to one address, with a range of instances), answered with an I-Am that says the largest APDU the
-  device takes. A Who-Is for a numbered network finds nothing: the devices are on no such network.
+- **Who-Is** (with a range of instances), answered with an I-Am that says the largest APDU the device takes and that it
+  sends segments but takes none (segmented-transmit). The fake treats a datagram as the network does: one sent to the address of
+  a device is heard by that device only, whatever BVLC function it carries; one sent to an IPv4 address that ends in 255 (the
+  limited broadcast or the broadcast of a subnet) is heard by every device, and a confirmed request to it is answered by none.
+  A program that searches the wrong address finds nothing. A Who-Is for a numbered network finds nothing: the devices are on
+  no such network.
 - **ReadProperty**, also of one element of an array, and **ReadPropertyMultiple**, with an error of its own for each
   property that cannot be read. A device answers the wildcard device (4194303) as itself. Its `Object_List` is itself and
   the objects in the order they were added; its name, identifier, `Max_APDU_Length_Accepted` and `Segmentation_Supported` come
-  from what was given. An unknown object is `unknown-object`, an unknown property `unknown-property`.
+  from what was given. An unknown object is `unknown-object`, an unknown property `unknown-property`. A read by index works
+  for the properties that are arrays: the object list, the priority array and the state texts (`State_Text`, 110, set with
+  `set_property`); 0 is the length, 1 to n the elements, beyond is `invalid-array-index`, and an index on another property is
+  `property-is-not-an-array`. Other arrays of the standard (weekly schedule, event time stamps and the like) are plain
+  properties here.
+- **The client's APDU size and segments**: an answer is cut to the smaller of the APDU of the device and the one the client
+  says it takes, and when it needs more segments than the client takes (or the client takes none) the device aborts it as a
+  real one does.
+- **Another confirmed service** gets a Reject (unrecognized service), as a real device answers it; an unconfirmed one stays
+  unanswered.
 - **WriteProperty**: an object with a priority array holds the value at the priority written (16 when none is), the present
   value is the highest priority that holds one or the relinquish default, and a Null releases. Writing the present value of
   an input (analog, binary, multi-state) is `write-access-denied`; a value of another type than the one there is
-  `invalid-data-type`; a priority outside 1 to 16 is `value-out-of-range`. Another property that was added is replaced.
-  Writing to one element of an array is refused.
+  `invalid-data-type` (so is a value that could not be sent back, such as a date that does not exist); a priority outside 1 to 16
+  is `value-out-of-range`. Another property that was added is replaced, and an object name is changed (a read gives the new one).
+  What the device works out itself is `write-access-denied` and not among the writes: identifier, object list,
+  `Max_APDU_Length_Accepted` and `Segmentation_Supported` of the device, the priority array, and the present value of an
+  input. The test cannot set these with `set_property` either (`Error.OutOfRange`); the present value and priority array of a
+  commandable object are set by writing. Writing to one element of an array is refused.
 
 ## What can go wrong on request
 
 | `Behaviour` | The device |
 |---|---|
 | `Normal` | answers at once (the default) |
-| `Silent` | hears everything and answers nothing, not even a search |
+| `Silent` | is offline: it does nothing, so no write is carried out and `written()` stays empty, and it answers nothing, not even a search |
 | `NoReadMultiple` | rejects ReadPropertyMultiple as an unrecognized service, so the client reads property by property |
-| `Late(nanoseconds)` | answers that long after the request, by the fake's clock |
-| `SmallApdu(octets)` | takes an APDU of that size (50 or more) at most: says so in its I-Am, rejects a longer request (buffer overflow), answers in segments of one when the client takes segments and aborts when it does not |
+| `Late(nanoseconds)` | answers that long after the request, by the fake's clock; the request is carried out at once. `Late(std.u64.MAX)` never answers: a write is done and its answer is lost (`WriteOutcome.Unconfirmed`) |
+| `SmallApdu(octets)` | takes an APDU of that size (50 to 1476) at most: says so in its I-Am, rejects a longer request (buffer overflow), answers in segments of one when the client takes segments and aborts when it does not |
 
 **Time is the fake's own.** `Wire.now()` starts at 0 and moves only while the client waits for an answer: a timeout of
 three seconds costs no real time, and a test can say `assert Wire.now() == 3_000_000_000`.
@@ -82,7 +101,8 @@ three seconds costs no real time, and a test can say `assert Wire.now() == 3_000
 Named, not hidden: the fake has **no COV, no alarms or events, no trend logs and no schedules** (a client that subscribes,
 reads alarms or ReadRange gets no answer), no Who-Has, no routers and no BBMD (a registration or a network message gets no
 answer), no ReadPropertyMultiple of `ALL`, `REQUIRED` and `OPTIONAL`, no objects without a present value, no segmented requests
-and no writing of an array element. A device never answers wrongly on purpose (no stray answers, no repeated or lost segments, no cut frames): that is what the
+(a device sends segments and takes none) and no writing of an array element. A confirmed service other than ReadProperty,
+ReadPropertyMultiple and WriteProperty is rejected as unrecognized, also one a real device would answer. A device never answers wrongly on purpose (no stray answers, no repeated or lost segments, no cut frames): that is what the
 tests of this library do with devices of their own in `simulated/` and `memory/`, and what a layer of your own `Wire`
 can do. Add what your test needs as a layer; see [testing](testing.md).
 
@@ -108,8 +128,9 @@ test "a silent device and a refused property are tried in a few lines" {
 
 ## How it is tested itself
 
-`fake_tests.blood`, `fake_writes_tests.blood` and `fake_faults_tests.blood` read it through the client and also check some
-frames octet by octet against the standard, so the fake does not only agree with the client that was written beside it. It
+`fake_tests.blood`, `fake_writes_tests.blood` and `fake_faults_tests.blood` read it through the client; `fake_frames_tests.blood`
+sends requests by hand (the network, the client's APDU size, services it does not know) and `fake_mutation_tests.blood` sends it
+cut, flipped and random requests. Some frames are checked octet by octet against the standard, so the fake does not only agree with the client that was written beside it. It
 is not compared with the reference devices: it imitates the two of them where the library has been compared with them
 (`tests/simulators.sh` runs the real ones and stays as it is). The library's own tests use it for a silent device and for
 writes; the other devices in `simulated/` and `memory/` stay because they do what a fake must not (stray, late, repeated

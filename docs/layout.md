@@ -59,7 +59,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `schedules.blood` | `Client.read_schedule`, `Client.read_calendar`, `Client.read_local_time`: by index and by position when a device cannot send a property whole |
 
 `examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory
-networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood` and `fake_faults_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
+networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_frames_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
 `readme_tests.blood` holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
