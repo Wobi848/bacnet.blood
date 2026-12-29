@@ -1,0 +1,12 @@
+namespace bacnet
+
+// Written out from ASHRAE 135, clause 15.4 (DeleteObject) and clause 20.2.
+
+test "DeleteObject is the object identifier with its application tag" {
+    assert delete_object_parameters(object_of(2, 5))? == [0xc4, 0x00, 0x80, 0x00, 0x05]
+}
+
+test "the wildcard instance cannot be deleted" {
+    assert (try delete_object_parameters(object_of(2, MAX_OBJECT_INSTANCE))) is .Err(Error.OutOfRange)
+    assert (try delete_object_parameters(ANY_DEVICE)) is .Err(Error.OutOfRange)
+}

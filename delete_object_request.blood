@@ -1,0 +1,15 @@
+/// DeleteObject (ASHRAE 135, clause 15.4) as bytes: the object identifier; the answer is a SimpleACK or an Error PDU. It
+/// knows no network; `Client.delete_object` sends what it builds.
+namespace bacnet
+
+priv const DELETE_OBJECT: u8 = 11
+
+/// The parameters of a DeleteObject: the object identifier, application tagged. The wildcard instance fails as
+/// `Error.OutOfRange`.
+priv fn delete_object_parameters(object: ObjectId) -> Vec<u8> fails { Error } {
+    if object.instance() == MAX_OBJECT_INSTANCE { fail Error.OutOfRange }
+    let parameters = std.bytes.Bytes.new()
+    parameters.push_byte(0xc4)
+    parameters.push_u32_be(object.bits())
+    std.bytes.Bytes.into_vec(move parameters)
+}

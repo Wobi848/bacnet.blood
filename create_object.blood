@@ -1,0 +1,53 @@
+/// Creating an object in a device: `Client.create_object`. Nothing is made unless the caller calls it.
+namespace bacnet
+
+/// What a `Client.create_object` came to when the device could be asked.
+@derive(Eq)
+pub enum CreateOutcome {
+    /// The device made the object, with this identifier.
+    Created(ObjectId)
+    /// The device made no object and said why (a CreateObject-Error): `error` is its `Error.Device`, `value` the place of the
+    /// first initial value that failed in the list given, counted from 1; `.None` when the device blames none, or names a
+    /// place that is not in the list.
+    Refused { error: Error, value: Option<u32> }
+    /// Every attempt went unanswered. It is NOT known whether an object was made: read the object list of the device before
+    /// asking again, or a second object may be made.
+    Unconfirmed
+}
+
+/// Asks `device` to make an object (CreateObject, clause 15.3): of a type, the device choosing the instance, or with a given
+/// identifier; `initial` are values its properties start with, none for the device's own.
+///
+/// Nothing is sent, and the call fails, when the device is the wildcard device, the address of a broadcast or of a whole
+/// network, the type is above 1023 or the instance the wildcard (`Error.OutOfRange`), when an initial value could not be
+/// written (as for `Client.write`: `Error.OutOfRange`, `Error.Unwritable`), or when the request does not fit the APDU of the
+/// device (`Error.TooLarge`). The request is one frame to the one device, never in segments, sent `Options.write_attempts`
+/// times, once unless the caller says more. A repeat of a request by type that the device had already done can make a second
+/// object.
+///
+/// A rejection or an abort fails as `Error.Rejected` or `Error.Aborted`. An answer that cannot be read, or that names an
+/// object of another type or identifier than asked for, fails as `Error.BadMessage` and says nothing of whether an object
+/// was made.
+pub fn Client.create_object(mut client: Client, device: Device, object: NewObject, initial: Vec<InitialValue>) -> CreateOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, device.id)?
+    let count = initial.len()
+    let parameters = create_object_parameters(object, initial)?
+    if !fits_apdu(parameters, request_limit(device)) { fail Error.TooLarge }
+    match move exchange(mut client, device, Request.Manage { service: CREATE_OBJECT, parameters })? {
+        .Created(made) => {
+            if !is_the_object_asked_for(object, made) { fail unasked_answer() }
+            CreateOutcome.Created(made)
+        }
+        .CreateRefused { error, element } => CreateOutcome.Refused { error, value: if element >= 1 && element <= count { .Some(element.to_u32()) } else { .None } }
+        .Failed(Error.NoAnswer) => CreateOutcome.Unconfirmed
+        .Failed(error) => fail error
+        _ => fail unasked_answer()
+    }
+}
+
+priv fn is_the_object_asked_for(asked: NewObject, made: ObjectId) -> bool {
+    match asked {
+        .OfType(kind) => made.kind() == kind
+        .Identified(id) => made == id
+    }
+}

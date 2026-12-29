@@ -1,0 +1,61 @@
+namespace bacnet
+
+/// What deleting comes to, in words, and the frames sent.
+fn delete_on(behaviour: SimManaged, device: Device, object: ObjectId, attempts: u64) -> (str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Managed(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.write_attempts = attempts
+        word = try {
+            match client.delete_object(device, object)? {
+                .Accepted => "accepted"
+                .Unconfirmed => "unconfirmed"
+            }
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    (word, frames_sent(move log))
+}
+
+test "an accepted deletion sends one confirmed request of service 11 with the object" {
+    let (word, frames) = delete_on(.Accepts, managed_device(), object_of(2, 5), 1)
+    assert word == "accepted" && frames.len() == 1
+    assert frames[0][9] == 11 && frames[0][10..frames[0].len()].eq([0xc4, 0x00, 0x80, 0x00, 0x05])
+}
+
+test "a refused deletion fails with what the device said" {
+    let words = [Error.Device { class: 4, code: 26 }.show(), Error.Rejected { reason: 9 }.show(), Error.Aborted { reason: 4 }.show()]
+    for i in 0..words.len() {
+        let behaviour: SimManaged = if i == 0 { .Refuses } else if i == 1 { .Rejects } else { .Aborts }
+        let (word, _) = delete_on(behaviour, managed_device(), object_of(2, 5), 1)
+        assert word == words[i]
+    }
+}
+
+test "a deletion without an answer is unconfirmed, sent once, and strays and cut answers are not an acceptance" {
+    let (word, frames) = delete_on(.Silent, managed_device(), object_of(2, 5), 1)
+    assert word == "unconfirmed" && frames.len() == 1
+    let (again, repeated) = delete_on(.Silent, managed_device(), object_of(2, 5), 3)
+    assert again == "unconfirmed" && repeated.len() == 3
+    let (strays, _) = delete_on(.Strays, managed_device(), object_of(2, 5), 1)
+    assert strays == "unconfirmed"
+    let (cut, _) = delete_on(.Cut, managed_device(), object_of(2, 5), 1)
+    assert cut != "accepted"
+}
+
+test "nothing is deleted on the wildcard device, a broadcast or a whole network, and no wildcard object" {
+    let wildcard = Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }
+    let everyone = Device { id: object_of(8, 1), address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+    let network = Device { id: object_of(8, 1), address: plant_address(), station: .Some(Station { network: 5, address: [] }), max_apdu: .None }
+    for device in [wildcard, everyone, network] {
+        let (word, frames) = delete_on(.Accepts, device, object_of(2, 5), 1)
+        assert word == Error.OutOfRange.show() && frames.len() == 0
+    }
+    for object in [ANY_DEVICE, object_of(2, MAX_OBJECT_INSTANCE)] {
+        let (word, frames) = delete_on(.Accepts, managed_device(), object, 1)
+        assert word == Error.OutOfRange.show() && frames.len() == 0
+    }
+}

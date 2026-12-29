@@ -1,0 +1,82 @@
+namespace bacnet
+
+// Written out from ASHRAE 135, clause 15.3 (CreateObject) and clause 20.2, not taken from this program's output.
+
+fn initial_value(property: u32, move values: Vec<Value>) -> InitialValue {
+    InitialValue { property, index: .None, values, priority: .None }
+}
+
+fn create_of(object: NewObject, move initial: Vec<InitialValue>) -> Vec<u8> fails { Error } {
+    create_object_parameters(object, initial)?
+}
+
+test "CreateObject by type has the type between the tags 0 and no list without initial values" {
+    assert create_of(.OfType(2), [])? == [0x0e, 0x09, 0x02, 0x0f]
+    assert create_of(.OfType(300), [])? == [0x0e, 0x0a, 0x01, 0x2c, 0x0f]
+}
+
+test "CreateObject by identifier has the context tag 1 of four octets" {
+    assert create_of(.Identified(object_of(2, 5)), [])? == [0x0e, 0x1c, 0x00, 0x80, 0x00, 0x05, 0x0f]
+}
+
+test "initial values stand between the tags 1, each with its property, element, value and priority" {
+    let initial: Vec<InitialValue> = [
+        InitialValue { property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(80.0)], priority: .Some(8) }
+        InitialValue { property: 87, index: .Some(3), values: [Value.Null], priority: .None }
+    ]
+    let expected: Vec<u8> = [0x0e, 0x09, 0x02, 0x0f, 0x1e]
+    expected.push_bytes([0x09, 0x55, 0x2e, 0x44, 0x42, 0xa0, 0x00, 0x00, 0x2f, 0x39, 0x08])
+    expected.push_bytes([0x09, 0x57, 0x19, 0x03, 0x2e, 0x00, 0x2f])
+    expected.push(0x1f)
+    assert create_of(.OfType(2), initial)? == expected
+}
+
+test "a type above 1023, the wildcard instance, a bad priority and a value that cannot be written are refused" {
+    assert (try create_of(.OfType(1024), [])) is .Err(Error.OutOfRange)
+    assert (try create_of(.Identified(object_of(2, MAX_OBJECT_INSTANCE)), [])) is .Err(Error.OutOfRange)
+    assert (try create_of(.Identified(ANY_DEVICE), [])) is .Err(Error.OutOfRange)
+    let priority = InitialValue { property: 85, index: .None, values: [Value.Null], priority: .Some(17) }
+    assert (try create_of(.OfType(2), [priority])) is .Err(Error.OutOfRange)
+    assert (try create_of(.OfType(2), [initial_value(85, [])])) is .Err(Error.Unwritable { what: Unwritable.NoValue })
+}
+
+fn created_from(data: Vec<u8>) -> Option<ObjectId> {
+    match try take_ack(1, CREATE_OBJECT, data.view_of()) {
+        .Ok(answer) => match answer {
+            .Created { object, .. } => .Some(object)
+            _ => .None
+        }
+        .Err(_) => .None
+    }
+}
+
+test "the answer to CreateObject is one object identifier and nothing else" {
+    assert created_from([0xc4, 0x00, 0x80, 0x00, 0x07]) == .Some(object_of(2, 7))
+    let broken: Vec<Vec<u8>> = [[], [0xc4], [0xc4, 0x00, 0x80, 0x00], [0x21, 0x07], [0xc4, 0x00, 0x80, 0x00, 0x07, 0x00], [0xc4, 0x00, 0xbf, 0xff, 0xff]]
+    for data in broken { assert created_from(data) is .None }
+}
+
+fn create_error_of(octets: Vec<u8>) -> Option<(u64, u64, u64)> {
+    let at: u64 = 0
+    match try take_create_object_error(octets.view_of(), mut at, 1) {
+        .Ok(answer) => match answer {
+            .CreateError { class, code, element, .. } => .Some((class, code, element))
+            _ => .None
+        }
+        .Err(_) => .None
+    }
+}
+
+test "the error of CreateObject names the error and the first failed initial value" {
+    assert create_error_of([0x0e, 0x91, 0x02, 0x91, 0x25, 0x0f, 0x19, 0x02]) == .Some((2, 37, 2))
+    assert create_error_of([0x0e, 0x91, 0x01, 0x91, 0x17, 0x0f, 0x19, 0x00]) == .Some((1, 23, 0))
+}
+
+test "a CreateObject error without its tags, cut off or with more after it is not read" {
+    let whole: Vec<u8> = [0x0e, 0x91, 0x02, 0x91, 0x25, 0x0f, 0x19, 0x02]
+    for length in 0..whole.len() { assert create_error_of(whole[0..length].to_vec()) is .None }
+    let long = whole.clone()
+    long.push(0)
+    assert create_error_of(long) is .None
+    assert create_error_of([0x91, 0x02, 0x91, 0x25]) is .None
+}

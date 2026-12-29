@@ -47,14 +47,20 @@ priv fn write_access_specification(write: PropertyWrite) -> Vec<u8> fails { Erro
     specification.push_byte(0x0c)
     specification.push_u32_be(write.object.bits())
     specification.push_byte(0x1e)
-    push_context_number(mut specification, 0, write.property)
-    if write.index is .Some(element) { push_context_number(mut specification, 1, element) }
-    specification.push_byte(0x2e)
-    specification.push_bytes(body.view_of())
-    specification.push_byte(0x2f)
-    if write.priority is .Some(number) { push_context_number(mut specification, 3, number.to_u32()) }
+    push_property_value(mut specification, write.property, write.index, body.view_of(), write.priority)
     specification.push_byte(0x1f)
     std.bytes.Bytes.into_vec(move specification)
+}
+
+/// One BACnetPropertyValue (clause 21): the property (the tag 0), the element if there is one (the tag 1), `body`, the octets of
+/// the values, between the tags 2, and the priority if there is one (the tag 3).
+priv fn push_property_value(mut out: std.bytes.Bytes, property: u32, index: Option<u32>, body: [u8], priority: Option<u8>) {
+    push_context_number(mut out, 0, property)
+    if index is .Some(element) { push_context_number(mut out, 1, element) }
+    out.push_byte(0x2e)
+    out.push_bytes(body)
+    out.push_byte(0x2f)
+    if priority is .Some(number) { push_context_number(mut out, 3, number.to_u32()) }
 }
 
 /// One request of a list of writes: the place of its first write in the list, how many writes it holds, and its parameters.
