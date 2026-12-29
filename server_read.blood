@@ -1,0 +1,183 @@
+/// What a server answers to ReadProperty and ReadPropertyMultiple: the device object it computes, the objects, and
+/// the size the requester takes. Pure: no `Wire`, no time.
+namespace bacnet
+
+priv const PROPERTY_SYSTEM_STATUS: u32 = 112
+priv const PROPERTY_PROTOCOL_VERSION: u32 = 98
+priv const PROPERTY_PROTOCOL_REVISION: u32 = 139
+priv const PROPERTY_SERVICES_SUPPORTED: u32 = 97
+priv const PROPERTY_OBJECT_TYPES_SUPPORTED: u32 = 96
+priv const PROPERTY_APDU_TIMEOUT: u32 = 11
+priv const PROPERTY_NUMBER_OF_APDU_RETRIES: u32 = 73
+priv const PROPERTY_DEVICE_ADDRESS_BINDING: u32 = 30
+priv const PROPERTY_DATABASE_REVISION: u32 = 155
+
+/// The revision of the standard whose rules the device keeps (Property_List is required from 14 on).
+priv const PROTOCOL_REVISION: u64 = 14
+/// Segmentation_Supported: no-segmentation.
+priv const NO_SEGMENTATION: u64 = 3
+priv const SERVER_APDU_TIMEOUT_MS: u64 = 3000
+priv const SERVER_APDU_RETRIES: u64 = 3
+priv const ERROR_CODE_NOT_AN_ARRAY_OF_SERVER: u64 = 50
+priv const ERROR_CODE_INDEX_OF_SERVER: u64 = 42
+priv const ERROR_CODE_OBJECT_OF_SERVER: u64 = 31
+priv const REJECT_REASON_MISSING_PARAMETER: u64 = 5
+/// The octets of APDU before the service octets of a ComplexACK.
+priv const SERVED_ACK_HEADER_OCTETS: u64 = 3
+
+/// A property read, or why it cannot be.
+priv enum ServerReading {
+    Values(Vec<Value>)
+    Denied { class: u64, code: u64 }
+}
+
+/// The object a request names: the device asked as the wildcard answers as itself.
+priv fn server_object_asked(state: ServerState, asked: ObjectId) -> ObjectId {
+    if asked == ANY_DEVICE { device_id(state.options) } else { asked }
+}
+
+priv fn device_id(options: ServerOptions) -> ObjectId {
+    ObjectId.from_bits(DEVICE_TYPE << 22 | options.instance)
+}
+
+/// The place of the object `id` among the objects of the server.
+priv fn server_place(state: ServerState, id: ObjectId) -> Option<u64> {
+    for place in 0..state.objects.len() {
+        if state.objects[place].id == id { return .Some(place) }
+    }
+    .None
+}
+
+priv fn device_property_numbers(options: ServerOptions) -> PropertyNumbers {
+    let required: Vec<u32> = [
+        PROPERTY_OBJECT_IDENTIFIER, PROPERTY_OBJECT_NAME, PROPERTY_OBJECT_TYPE, PROPERTY_SYSTEM_STATUS, PROPERTY_VENDOR_NAME, PROPERTY_VENDOR_IDENTIFIER
+        PROPERTY_MODEL_NAME, PROPERTY_FIRMWARE_REVISION, PROPERTY_APPLICATION_SOFTWARE_VERSION, PROPERTY_PROTOCOL_VERSION, PROPERTY_PROTOCOL_REVISION
+        PROPERTY_SERVICES_SUPPORTED, PROPERTY_OBJECT_TYPES_SUPPORTED, PROPERTY_OBJECT_LIST, PROPERTY_MAX_APDU_LENGTH_ACCEPTED, PROPERTY_SEGMENTATION_SUPPORTED
+        PROPERTY_APDU_TIMEOUT, PROPERTY_NUMBER_OF_APDU_RETRIES, PROPERTY_DEVICE_ADDRESS_BINDING, PROPERTY_DATABASE_REVISION
+    ]
+    let optional: Vec<u32> = if options.description.is_empty() { [] } else { [PROPERTY_DESCRIPTION] }
+    PropertyNumbers { required, optional }
+}
+
+priv fn device_value(state: ServerState, property: u32) -> Option<Vec<Value>> {
+    let options = state.options.clone()
+    let value: Vec<Value> = match property {
+        PROPERTY_OBJECT_IDENTIFIER => [Value.Object(device_id(options))]
+        PROPERTY_OBJECT_NAME => [Value.Text(options.name.clone())]
+        PROPERTY_OBJECT_TYPE => [Value.Enumerated(DEVICE_TYPE.to_u64())]
+        // operational
+        PROPERTY_SYSTEM_STATUS => [Value.Enumerated(0)]
+        PROPERTY_VENDOR_NAME => [Value.Text(options.vendor_name.clone())]
+        PROPERTY_VENDOR_IDENTIFIER => [Value.Unsigned(options.vendor_identifier.to_u64())]
+        PROPERTY_MODEL_NAME => [Value.Text(options.model_name.clone())]
+        PROPERTY_FIRMWARE_REVISION => [Value.Text(options.firmware_revision.clone())]
+        PROPERTY_APPLICATION_SOFTWARE_VERSION => [Value.Text(options.application_software_version.clone())]
+        PROPERTY_PROTOCOL_VERSION => [Value.Unsigned(1)]
+        PROPERTY_PROTOCOL_REVISION => [Value.Unsigned(PROTOCOL_REVISION)]
+        // bits 12 readProperty, 14 readPropertyMultiple, 33 who-Has, 34 who-Is, of 41
+        PROPERTY_SERVICES_SUPPORTED => [Value.BitString { unused: 7, octets: [0x00, 0x0a, 0x00, 0x00, 0x60, 0x00] }]
+        // bits 0 to 5 and 8, of 55
+        PROPERTY_OBJECT_TYPES_SUPPORTED => [Value.BitString { unused: 1, octets: [0xfc, 0x80, 0, 0, 0, 0, 0] }]
+        PROPERTY_OBJECT_LIST => {
+            let listed: Vec<Value> = [Value.Object(device_id(options))]
+            for object in state.objects { listed.push(Value.Object(object.id)) }
+            listed
+        }
+        PROPERTY_MAX_APDU_LENGTH_ACCEPTED => [Value.Unsigned(options.max_apdu)]
+        PROPERTY_SEGMENTATION_SUPPORTED => [Value.Enumerated(NO_SEGMENTATION)]
+        PROPERTY_APDU_TIMEOUT => [Value.Unsigned(SERVER_APDU_TIMEOUT_MS)]
+        PROPERTY_NUMBER_OF_APDU_RETRIES => [Value.Unsigned(SERVER_APDU_RETRIES)]
+        // the server asks for no other device
+        PROPERTY_DEVICE_ADDRESS_BINDING => []
+        PROPERTY_DATABASE_REVISION => [Value.Unsigned(state.revision)]
+        PROPERTY_DESCRIPTION if !options.description.is_empty() => [Value.Text(options.description.clone())]
+        _ => return .None
+    }
+    .Some(value)
+}
+
+/// The properties of the object `id`, or `.None` when the server has no such object.
+priv fn numbers_of(state: ServerState, id: ObjectId) -> Option<PropertyNumbers> {
+    if id == device_id(state.options) { return .Some(device_property_numbers(state.options)) }
+    let .Some(place) = server_place(state, id) else { return .None }
+    .Some(object_property_numbers(state.objects[place].clone()))
+}
+
+/// What the server answers to a read of `property` of `asked`, of one element of it with `index`.
+priv fn server_reading(state: ServerState, asked: ObjectId, property: u32, index: Option<u32>) -> ServerReading {
+    let id = server_object_asked(state, asked)
+    let .Some(numbers) = numbers_of(state, id) else { return .Denied { class: ERROR_CLASS_OBJECT, code: ERROR_CODE_OBJECT_OF_SERVER } }
+    let found: Option<Vec<Value>> = if property == PROPERTY_PROPERTY_LIST {
+        .Some(listed_properties(numbers))
+    } else if id == device_id(state.options) {
+        device_value(state, property)
+    } else if server_place(state, id) is .Some(place) {
+        object_value(state.objects[place].clone(), property)
+    } else {
+        .None
+    }
+    let .Some(values) = found else { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_UNKNOWN_PROPERTY } }
+    let .Some(element) = index else { return .Values(values) }
+    let is_array = property == PROPERTY_OBJECT_LIST || property == PROPERTY_PRIORITY_ARRAY || property == PROPERTY_PROPERTY_LIST
+    if !is_array { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_NOT_AN_ARRAY_OF_SERVER } }
+    if element == 0 { return .Values([Value.Unsigned(values.len())]) }
+    if element.to_u64() > values.len() { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_INDEX_OF_SERVER } }
+    .Values([values[element.to_u64() - 1].clone()])
+}
+
+/// The octets of APDU the answer to `request` may have: what the requester takes, and no more than the server.
+priv fn answer_limit(state: ServerState, request: ServedRequest) -> u64 {
+    if request.client_apdu < state.options.max_apdu { request.client_apdu } else { state.options.max_apdu }
+}
+
+/// The answer to a ReadProperty, to the station of the request.
+priv fn read_answer(state: ServerState, request: ServedRequest, asked: ObjectId, property: u32, index: Option<u32>) -> Vec<u8> {
+    match server_reading(state, asked, property, index) {
+        .Values(values) => {
+            let octets = read_octets(server_object_asked(state, asked), property, index, values)
+            if octets.len() + SERVED_ACK_HEADER_OCTETS > answer_limit(state, request) { return abort_frame(request.source, request.invoke, ABORT_REASON_SEGMENTATION_NOT_SUPPORTED) }
+            ack_frame(request.source, request.invoke, READ_PROPERTY, octets.view_of())
+        }
+        .Denied { class, code } => error_frame(request.source, request.invoke, READ_PROPERTY, class, code)
+    }
+}
+
+/// The properties a reference names: itself, or those that ALL, REQUIRED and OPTIONAL stand for (clause 15.7.3.1.1),
+/// without the property list. An object that does not exist is asked for the reference as it stands.
+priv fn named_properties(state: ServerState, id: ObjectId, wanted: PropertyRef) -> Vec<PropertyRef> {
+    let special = wanted.property == PROPERTY_ALL || wanted.property == PROPERTY_REQUIRED || wanted.property == PROPERTY_OPTIONAL
+    if !special { return [wanted] }
+    let .Some(numbers) = numbers_of(state, id) else { return [wanted] }
+    let named: Vec<PropertyRef> = []
+    if wanted.property != PROPERTY_OPTIONAL {
+        for property in numbers.required { named.push(PropertyRef { property, index: .None }) }
+    }
+    if wanted.property != PROPERTY_REQUIRED {
+        for property in numbers.optional { named.push(PropertyRef { property, index: .None }) }
+    }
+    named
+}
+
+/// The answer to a ReadPropertyMultiple. It is built a property at a time and given up as soon as it is longer than
+/// the requester takes, so however much a request names, no more than one APDU is built.
+priv fn read_many_answer(state: ServerState, request: ServedRequest, specs: Vec<ReadSpec>) -> Vec<u8> {
+    if specs.is_empty() { return reject_frame(request.source, request.invoke, REJECT_REASON_MISSING_PARAMETER) }
+    let limit = answer_limit(state, request)
+    let octets = std.bytes.Bytes.new()
+    for spec in specs {
+        let id = server_object_asked(state, spec.object)
+        push_results_start(mut octets, id)
+        for wanted in spec.properties {
+            for named in named_properties(state, id, wanted) {
+                match server_reading(state, id, named.property, named.index) {
+                    .Values(values) => push_read_values(mut octets, named.property, named.index, values)
+                    .Denied { class, code } => push_read_error(mut octets, named.property, named.index, class, code)
+                }
+                if octets.len() + SERVED_ACK_HEADER_OCTETS > limit { return abort_frame(request.source, request.invoke, ABORT_REASON_SEGMENTATION_NOT_SUPPORTED) }
+            }
+        }
+        push_results_end(mut octets)
+        if octets.len() + SERVED_ACK_HEADER_OCTETS > limit { return abort_frame(request.source, request.invoke, ABORT_REASON_SEGMENTATION_NOT_SUPPORTED) }
+    }
+    ack_frame(request.source, request.invoke, READ_PROPERTY_MULTIPLE, octets.view_of())
+}

@@ -1,0 +1,269 @@
+/// A server: what it takes, what it leaves alone, and the client of this library against it in memory.
+namespace bacnet
+
+fn address_of(last: u8) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, last]), 47808)
+}
+
+/// The options of device 1001 at 192.0.2.5.
+fn server_options() -> ServerOptions {
+    ServerOptions { instance: 1001, name: "Boiler room", vendor_identifier: 260, model_name: "Model 1", firmware_revision: "1.0", application_software_version: "2.0", address: address_of(5), broadcast: address_of(255) }
+}
+
+fn point(kind: u32, instance: u32, name: str, present_value: Value) -> ServerObject fails { ObjectIdError } {
+    ServerObject { id: ObjectId.new(kind, instance)?, name: name.clone(), present_value: present_value.clone() }
+}
+
+/// A server with an analog input, a binary value and an analog output.
+fn plant_server() -> Server fails { Error, ObjectIdError } {
+    let server = Server.new(server_options())?
+    errdefer Server.close(move server)
+    server.add(ServerObject { id: ObjectId.new(0, 1)?, name: "Supply air", present_value: .Real(21.5), units: 62, description: "after the coil" })?
+    server.add(point(5, 1, "Pump", .Enumerated(1))?)?
+    server.add(point(1, 1, "Valve", .Real(30.0))?)?
+    server
+}
+
+/// What the server answers to `frame` from `from`, at the time `now`.
+fn ask_at(server: Server, from: std.sys.SocketAddr, frame: [u8], now: u64) -> Option<Outgoing> {
+    std.sync.Shared.with_mutex<ServerState, Option<Outgoing>>(server.state) { mut state => server_answer(mut state, from, frame, now, false) }
+}
+
+fn ask(server: Server, frame: [u8]) -> Option<Outgoing> {
+    ask_at(server, address_of(10), frame, 0)
+}
+
+/// A frame with the BVLC function `function`, the NPDU control `control` and `apdu`.
+fn server_frame(function: u8, control: u8, apdu: [u8]) -> Vec<u8> {
+    let frame: Vec<u8> = [0x81, function, 0, 0, 1, control]
+    frame.push_bytes(apdu)
+    frame.put_u16_be(2, frame.len().to_u16())
+    frame
+}
+
+/// ReadProperty of present-value of analog-input 1, invoke 7, with up to 1476 octets taken.
+const READ_AI1: [u8; 11] = [0x00, 0x05, 0x07, 0x0c, 0x0c, 0x00, 0x00, 0x00, 0x01, 0x19, 0x55]
+
+test "a server needs an instance, a name and a maximum APDU that can be used" {
+    for instance in [MAX_OBJECT_INSTANCE, 4_194_304] {
+        let options = server_options()
+        options.instance = instance
+        match move try Server.new(options) {
+            .Ok(server) => { Server.close(move server)
+                assert false }
+            .Err(error) => assert error is .OutOfRange
+        }
+    }
+    let options = server_options()
+    options.name = ""
+    match move try Server.new(options) {
+        .Ok(server) => { Server.close(move server)
+            assert false }
+        .Err(error) => assert error is .OutOfRange
+    }
+    for octets in [49u64, 1477] {
+        let options = server_options()
+        options.max_apdu = octets
+        match move try Server.new(options) {
+            .Ok(server) => { Server.close(move server)
+                assert false }
+            .Err(error) => assert error is .OutOfRange
+        }
+    }
+}
+
+test "an object is added once, with a name of its own and a value of its type" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let refused: Vec<ServerObject> = [
+        point(0, 1, "Another", .Real(1.0))?
+        point(0, 2, "Supply air", .Real(1.0))?
+        point(0, 2, "Boiler room", .Real(1.0))?
+        point(0, 2, "", .Real(1.0))?
+        point(0, 2, "Text for a number", .Text("x"))?
+        point(3, 2, "Two states", .Enumerated(2))?
+        point(3, 2, "Real for binary", .Real(0.0))?
+        point(2, MAX_OBJECT_INSTANCE, "Wildcard", .Real(0.0))?
+        point(13, 1, "Multi-state", .Unsigned(1))?
+        point(8, 1, "Device", .Unsigned(1))?
+    ]
+    for object in refused { assert (try server.add(object)) is .Err(_) }
+    assert (try server.add(point(0, 3, "Not finite", .Real(std.f32.from_bits(0x7fc0_0000)))?)) is .Err(_)
+}
+
+test "a server holds 256 objects and no more" {
+    let server = Server.new(server_options())?
+    defer Server.close(move server)
+    for place in 0..256u32 { server.add(point(2, place, "v$place", .Real(0.0))?)? }
+    assert (try server.add(point(2, 256, "one more", .Real(0.0))?)) is .Err(.OutOfRange)
+}
+
+test "a value is set for inputs and values, not for an output" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    server.set_value(ObjectId.new(0, 1)?, .Real(23.0))?
+    server.set_value(ObjectId.new(5, 1)?, .Enumerated(0))?
+    assert (try server.set_value(ObjectId.new(1, 1)?, .Real(1.0))) is .Err(.OutOfRange)
+    assert (try server.set_value(ObjectId.new(0, 9)?, .Real(1.0))) is .Err(.OutOfRange)
+    assert (try server.set_value(ObjectId.new(0, 1)?, .Enumerated(1))) is .Err(.OutOfRange)
+    let reply = ask(server, server_frame(0x0a, 4, READ_AI1).view_of())
+    assert reply is .Some(sent) && parse(sent.frame.view_of())?.answer is .Property { values, .. } && value_octets(values) == value_octets([Value.Real(23.0)])
+}
+
+test "a confirmed request is answered to who sent it, only when it came alone to the server" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let reply = ask(server, server_frame(0x0a, 4, READ_AI1).view_of())
+    assert reply is .Some(sent) && sent.to == address_of(10) && parse(sent.frame.view_of())?.answer is .Property { invoke, .. } && invoke == 7
+    // by broadcast, forwarded, to a global broadcast, from itself, from a broadcast address
+    assert ask(server, server_frame(0x0b, 4, READ_AI1).view_of()) is .None
+    let forwarded: Vec<u8> = [0x81, 0x04, 0, 0, 192, 0, 2, 7, 0xba, 0xc0, 1, 4]
+    forwarded.push_bytes(READ_AI1)
+    forwarded.put_u16_be(2, forwarded.len().to_u16())
+    assert ask(server, forwarded.view_of()) is .None
+    let global: Vec<u8> = [0x81, 0x0a, 0, 0, 1, 0x24, 0xff, 0xff, 0, 0xff]
+    global.push_bytes(READ_AI1)
+    global.put_u16_be(2, global.len().to_u16())
+    assert ask(server, global.view_of()) is .None
+    for from in [address_of(5), address_of(255), std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808)] {
+        assert ask_at(server, from, server_frame(0x0a, 4, READ_AI1).view_of(), 0) is .None
+    }
+    // another BVLC function, and another network
+    assert ask(server, server_frame(0x09, 4, READ_AI1).view_of()) is .None
+    let elsewhere: Vec<u8> = [0x81, 0x0a, 0, 0, 1, 0x24, 0, 5, 1, 9, 0xff]
+    elsewhere.push_bytes(READ_AI1)
+    elsewhere.put_u16_be(2, elsewhere.len().to_u16())
+    assert ask(server, elsewhere.view_of()) is .None
+    // more than a datagram holds
+    let long = server_frame(0x0a, 4, READ_AI1)
+    while long.len() <= 1500 { long.push(0) }
+    long.put_u16_be(2, long.len().to_u16())
+    assert ask(server, long.view_of()) is .None
+}
+
+test "station 0 of an MS/TP trunk, which is the address 0.0.0.0 there, is answered" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let station_0 = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, 47808)
+    assert ask_at(server, station_0, server_frame(0x0a, 4, READ_AI1).view_of(), 0) is .Some(_)
+}
+
+test "an answer through a router goes to the router, for the station that asked" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let routed: Vec<u8> = [0x81, 0x0a, 0, 0, 1, 0x0c, 0, 5, 1, 9]
+    routed.push_bytes(READ_AI1)
+    routed.put_u16_be(2, routed.len().to_u16())
+    assert ask(server, routed.view_of()) is .Some(sent) && sent.to == address_of(10) && sent.frame[5..11] == b"\x20\x00\x05\x01\x09\xff"
+}
+
+test "a routed request whose source address is longer than any network has is dropped" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let routed: Vec<u8> = [0x81, 0x0a, 0, 0, 1, 0x0c, 0, 5, 8, 1, 2, 3, 4, 5, 6, 7, 8]
+    routed.push_bytes(READ_AI1)
+    routed.put_u16_be(2, routed.len().to_u16())
+    assert ask(server, routed.view_of()) is .None
+}
+
+test "another service is rejected, a segmented request aborted, a request longer than the server takes rejected" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    // WriteProperty is not served yet; DeviceCommunicationControl is not served at all
+    for apdu in [b"\x00\x05\x02\x11\x19\x01".to_vec(), b"\x00\x05\x02\x0f\x0c\x00\x80\x00\x01\x19\x55\x3e\x44\x41\xf0\x00\x00\x3f".to_vec()] {
+        assert ask(server, server_frame(0x0a, 4, apdu.view_of()).view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { invoke, reason } && invoke == 2 && reason == 9
+    }
+    assert ask(server, server_frame(0x0a, 4, b"\x08\x05\x03\x00\x02\x0c\x0c").view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Abort { invoke, reason } && invoke == 3 && reason == 4
+    let options = server_options()
+    options.max_apdu = 50
+    let small = Server.new(options)?
+    defer Server.close(move small)
+    let long: Vec<u8> = [0x00, 0x05, 0x04, 0x0e]
+    while long.len() <= 50 { long.push_bytes(b"\x0c\x02\x00\x03\xe9\x1e\x09\x4d\x1f") }
+    assert ask(small, server_frame(0x0a, 4, long.view_of()).view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { invoke, reason } && invoke == 4 && reason == 1
+}
+
+test "acknowledgements, answers and notifications of clock and value are left alone" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    for apdu in [b"\x20\x00\x01".to_vec(), b"\x30\x01\x0c\x0c\x00".to_vec(), b"\x40\x03\x00\x01".to_vec(), b"\x50\x01\x0c\x91\x01\x91\x1f".to_vec(), b"\x60\x01\x09".to_vec(), b"\x70\x01\x04".to_vec(), b"\x10\x06\xa4\x7e\x0b\x02\x01\xb4\x06\x1e\x00\x00".to_vec()] {
+        assert ask(server, server_frame(0x0a, 4, apdu.view_of()).view_of()) is .None
+    }
+}
+
+test "beside a client the server leaves the notifications that are meant for it" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    for service in [1u8, 2] {
+        let frame = server_frame(0x0a, 4, [0x00, 0x05, 0x02, service, 0x09, 0x00])
+        let layered = std.sync.Shared.with_mutex<ServerState, Option<Outgoing>>(server.state) { mut state => server_answer(mut state, address_of(10), frame.view_of(), 0, true) }
+        assert layered is .None
+        assert ask(server, frame.view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { .. }
+    }
+}
+
+/// The client at 192.0.2.10 and the server in memory: a datagram of the client is answered at once.
+priv struct LineState {
+    priv inbox: Vec<Datagram>
+    priv now: u64
+}
+
+layer Wire.Served(server: Server): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<LineState>> = std.sync.Shared.new_mutex<LineState>(LineState { inbox: [], now: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<LineState, ()>(state) { mut line =>
+            if (to == address_of(5) || to == address_of(255)) && ask_at(server, address_of(10), frame, line.now) is .Some(sent) {
+                line.inbox.push(Datagram { from: address_of(5), frame: sent.frame.clone() })
+            }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<LineState, Option<Datagram>>(state) { mut line =>
+            if line.inbox.is_empty() {
+                line.now += timeout_ns
+                return .None
+            }
+            let first = line.inbox[0].clone()
+            let rest: Vec<Datagram> = []
+            for place in 1..line.inbox.len() { rest.push(line.inbox[place].clone()) }
+            line.inbox = rest
+            .Some(first)
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<LineState, u64>(state) { mut line => line.now }
+    }
+}
+
+test "the client finds the server, reads its objects and finds one by its name" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    provide { Wire.Served(server) } {
+        let devices = search(address_of(255), .Broadcast, 1_000_000_000)?
+        assert devices.len() == 1 && devices[0].id.instance() == 1001 && devices[0].address == address_of(5) && devices[0].max_apdu == .Some(1476)
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        let list = client.list_objects(device)?
+        assert list.problems.is_empty()
+        assert list.objects == [device.id, ObjectId.new(0, 1)?, ObjectId.new(5, 1)?, ObjectId.new(1, 1)?]
+        assert client.read_name(device, ObjectId.new(0, 1)?)? == "Supply air"
+        assert value_octets(client.read(device, ObjectId.new(1, 1)?, PROPERTY_PRESENT_VALUE, .None)?) == value_octets([Value.Real(30.0)])
+        let entries = EntryCursor.new(list.objects.clone())
+        let batch = client.read_entry_batch(device, mut entries, OBJECTS_PER_REQUEST)?
+        assert batch.entries.len() == 4 && batch.interrupted is .None
+        for entry in batch.entries { assert entry.problems.is_empty() }
+    }
+}
+
+test "the client reads a long object list from a server with a small APDU index by index" {
+    let options = server_options()
+    options.max_apdu = 50
+    let server = Server.new(options)?
+    defer Server.close(move server)
+    for place in 0..20u32 { server.add(point(2, place, "v$place", .Real(0.0))?)? }
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        assert client.list_objects(device)?.objects.len() == 21
+    }
+}

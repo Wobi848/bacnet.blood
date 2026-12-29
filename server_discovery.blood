@@ -1,0 +1,65 @@
+/// Who-Is and Who-Has: what a server answers, and where it sends it. Pure: no `Wire`, no time.
+namespace bacnet
+
+/// A datagram the server has to send.
+priv struct Outgoing {
+    priv to: std.sys.SocketAddr
+    priv frame: Vec<u8>
+}
+
+/// Where the answer to a search goes: a request that came by broadcast (also through a BBMD) is answered by broadcast,
+/// as the service has it; one that came alone, or through a router, goes back to who asked.
+priv fn answer_address(state: ServerState, request: ServedRequest, asker: std.sys.SocketAddr) -> (Delivery, std.sys.SocketAddr) {
+    let by_broadcast = match request.arrival {
+        .Broadcast => true
+        .Forwarded(_) => true
+        .Direct => false
+        .Elsewhere => false
+    }
+    if by_broadcast && request.source is .None { (.Broadcast, state.options.broadcast) } else { (.Direct, asker) }
+}
+
+priv fn i_am_of(state: ServerState, delivery: Delivery, station: Option<Station>) -> Vec<u8> {
+    served_i_am(delivery, station, device_id(state.options), state.options.max_apdu, NO_SEGMENTATION, state.options.vendor_identifier.to_u64())
+}
+
+priv fn is_searched(state: ServerState, low: Option<u32>, high: Option<u32>) -> bool {
+    let instance = state.options.instance
+    if low is .Some(first) && instance < first { return false }
+    if high is .Some(last) && instance > last { return false }
+    true
+}
+
+/// The object a Who-Has looks for, with its name.
+priv fn sought_object(state: ServerState, wanted: SoughtObject) -> Option<(ObjectId, str)> {
+    let device = device_id(state.options)
+    match wanted {
+        .Object(id) => {
+            if id == device { return .Some((device, state.options.name.clone())) }
+            let .Some(place) = server_place(state, id) else { return .None }
+            .Some((id, state.objects[place].name.clone()))
+        }
+        .Name(name) => {
+            if state.options.name == name { return .Some((device, name.clone())) }
+            for object in state.objects {
+                if object.name == name { return .Some((object.id, name.clone())) }
+            }
+            .None
+        }
+    }
+}
+
+/// The I-Am or I-Have to a search, or `.None` when the search does not mean this device. `asker` is where an answer
+/// that goes to one address goes.
+priv fn search_answer(state: ServerState, request: ServedRequest, asker: std.sys.SocketAddr) -> Option<Outgoing> {
+    let (delivery, to) = answer_address(state, request, asker)
+    let frame: Vec<u8> = match request.asked {
+        .WhoIs { low, high } if is_searched(state, low, high) => i_am_of(state, delivery, request.source)
+        .WhoHas { low, high, wanted } if is_searched(state, low, high) => {
+            let .Some((object, name)) = sought_object(state, wanted) else { return .None }
+            served_i_have(delivery, request.source, device_id(state.options), object, name)
+        }
+        _ => return .None
+    }
+    .Some(Outgoing { to, frame })
+}

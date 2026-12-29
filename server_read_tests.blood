@@ -1,0 +1,141 @@
+/// ReadProperty and ReadPropertyMultiple as a server answers them.
+namespace bacnet
+
+/// What a read of one property of an object of `plant_server` gives: the values, or the class and code of the error.
+fn server_read_of(server: Server, object: ObjectId, property: u32, index: Option<u32>) -> Result<Vec<u8>, (u64, u64)> fails { BadMessage } {
+    let frame = read_property(.None, 7, object, property, index)
+    let .Some(sent) = ask(server, frame.view_of()) else { return .Err((0, 0)) }
+    match parse(sent.frame.view_of())?.answer {
+        .Property { values, .. } => .Ok(value_octets(values))
+        .Error { class, code, .. } => .Err((class, code))
+        _ => .Err((0, 0))
+    }
+}
+
+test "every property of an object is read, with the status, units, polarity and priority array of its type" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let ai = ObjectId.new(0, 1)?
+    assert server_read_of(server, ai, PROPERTY_OBJECT_IDENTIFIER, .None)? == .Ok(value_octets([Value.Object(ai)]))
+    assert server_read_of(server, ai, PROPERTY_OBJECT_TYPE, .None)? == .Ok(value_octets([Value.Enumerated(0)]))
+    assert server_read_of(server, ai, PROPERTY_UNITS, .None)? == .Ok(value_octets([Value.Enumerated(62)]))
+    assert server_read_of(server, ai, PROPERTY_DESCRIPTION, .None)? == .Ok(value_octets([Value.Text("after the coil")]))
+    assert server_read_of(server, ai, PROPERTY_STATUS_FLAGS, .None)? == .Ok(value_octets([Value.BitString { unused: 4, octets: [0] }]))
+    assert server_read_of(server, ai, PROPERTY_EVENT_STATE, .None)? == .Ok(value_octets([Value.Enumerated(0)]))
+    assert server_read_of(server, ai, PROPERTY_OUT_OF_SERVICE, .None)? == .Ok(value_octets([Value.Boolean(false)]))
+    let ao = ObjectId.new(1, 1)?
+    let slots: Vec<Value> = []
+    for _ in 0..16 { slots.push(Value.Null) }
+    assert server_read_of(server, ao, PROPERTY_PRIORITY_ARRAY, .None)? == .Ok(value_octets(slots))
+    assert server_read_of(server, ao, PROPERTY_PRIORITY_ARRAY, .Some(0))? == .Ok(value_octets([Value.Unsigned(16)]))
+    assert server_read_of(server, ao, PROPERTY_PRIORITY_ARRAY, .Some(16))? == .Ok(value_octets([Value.Null]))
+    assert server_read_of(server, ao, PROPERTY_RELINQUISH_DEFAULT, .None)? == .Ok(value_octets([Value.Real(30.0)]))
+    assert server_read_of(server, ai, PROPERTY_PRIORITY_ARRAY, .None)? == .Err((2, 32))
+    let bv = ObjectId.new(5, 1)?
+    assert server_read_of(server, bv, PROPERTY_PRESENT_VALUE, .None)? == .Ok(value_octets([Value.Enumerated(1)]))
+    assert server_read_of(server, bv, PROPERTY_POLARITY, .None)? == .Err((2, 32))
+    server.add(point(3, 1, "Flow switch", .Enumerated(0))?)?
+    assert server_read_of(server, ObjectId.new(3, 1)?, PROPERTY_POLARITY, .None)? == .Ok(value_octets([Value.Enumerated(0)]))
+}
+
+test "the device object says what it is and can do, and the wildcard is the device" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let device = ObjectId.new(DEVICE_TYPE, 1001)?
+    assert server_read_of(server, ANY_DEVICE, PROPERTY_OBJECT_IDENTIFIER, .None)? == .Ok(value_octets([Value.Object(device)]))
+    let expected: Vec<(u32, Value)> = [
+        (PROPERTY_OBJECT_NAME, .Text("Boiler room"))
+        (PROPERTY_SYSTEM_STATUS, .Enumerated(0))
+        (PROPERTY_VENDOR_NAME, .Text(""))
+        (PROPERTY_VENDOR_IDENTIFIER, .Unsigned(260))
+        (PROPERTY_MODEL_NAME, .Text("Model 1"))
+        (PROPERTY_FIRMWARE_REVISION, .Text("1.0"))
+        (PROPERTY_APPLICATION_SOFTWARE_VERSION, .Text("2.0"))
+        (PROPERTY_PROTOCOL_VERSION, .Unsigned(1))
+        (PROPERTY_PROTOCOL_REVISION, .Unsigned(14))
+        (PROPERTY_MAX_APDU_LENGTH_ACCEPTED, .Unsigned(1476))
+        (PROPERTY_SEGMENTATION_SUPPORTED, .Enumerated(3))
+        (PROPERTY_APDU_TIMEOUT, .Unsigned(3000))
+        (PROPERTY_NUMBER_OF_APDU_RETRIES, .Unsigned(3))
+        (PROPERTY_DATABASE_REVISION, .Unsigned(4))
+        // readProperty 12, readPropertyMultiple 14, who-Has 33, who-Is 34
+        (PROPERTY_SERVICES_SUPPORTED, .BitString { unused: 7, octets: [0x00, 0x0a, 0x00, 0x00, 0x60, 0x00] })
+        // analog input, output, value, binary input, output, value, device
+        (PROPERTY_OBJECT_TYPES_SUPPORTED, .BitString { unused: 1, octets: [0xfc, 0x80, 0, 0, 0, 0, 0] })
+    ]
+    for (property, value) in expected {
+        assert server_read_of(server, device, property, .None)? == .Ok(value_octets([value.clone()]))
+    }
+    assert server_read_of(server, device, PROPERTY_DEVICE_ADDRESS_BINDING, .None)? == .Ok(value_octets([]))
+    assert server_read_of(server, device, PROPERTY_OBJECT_LIST, .Some(0))? == .Ok(value_octets([Value.Unsigned(4)]))
+    assert server_read_of(server, device, PROPERTY_OBJECT_LIST, .Some(1))? == .Ok(value_octets([Value.Object(device)]))
+    assert server_read_of(server, device, PROPERTY_DESCRIPTION, .None)? == .Err((2, 32))
+}
+
+test "an unknown object or property, an index on what is no array and one past the end are errors" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let device = ObjectId.new(DEVICE_TYPE, 1001)?
+    assert server_read_of(server, ObjectId.new(0, 2)?, PROPERTY_PRESENT_VALUE, .None)? == .Err((1, 31))
+    assert server_read_of(server, ObjectId.new(DEVICE_TYPE, 5)?, PROPERTY_OBJECT_NAME, .None)? == .Err((1, 31))
+    assert server_read_of(server, ObjectId.new(0, 1)?, 9999, .None)? == .Err((2, 32))
+    assert server_read_of(server, ObjectId.new(0, 1)?, PROPERTY_PRESENT_VALUE, .Some(1))? == .Err((2, 50))
+    assert server_read_of(server, device, PROPERTY_OBJECT_LIST, .Some(5))? == .Err((2, 42))
+}
+
+/// The answer to a ReadPropertyMultiple of `specs`, from a client that takes `apdu` octets.
+fn read_many_of(server: Server, specs: Vec<ReadSpec>, apdu: u64) -> Option<Answer> fails { BadMessage } {
+    let frame = multiple_request_for(.None, 7, specs.view_of(), apdu)
+    let .Some(sent) = ask(server, frame.view_of()) else { return .None }
+    assert sent.frame.len() - 6 <= apdu
+    .Some(parse(sent.frame.view_of())?.answer)
+}
+
+fn every(object: ObjectId, property: u32) -> ReadSpec {
+    ReadSpec { object, properties: [PropertyRef { property, index: .None }] }
+}
+
+fn properties_of(results: Vec<ObjectResult>) -> Vec<u32> {
+    [result.property for result in results[0].results]
+}
+
+test "ALL, REQUIRED and OPTIONAL name the properties of the object, without the property list" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let ai = ObjectId.new(0, 1)?
+    assert read_many_of(server, [every(ai, PROPERTY_REQUIRED)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [75u32, 77, 79, 85, 111, 36, 81, 117]
+    assert read_many_of(server, [every(ai, PROPERTY_OPTIONAL)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [28u32]
+    assert read_many_of(server, [every(ai, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [75u32, 77, 79, 85, 111, 36, 81, 117, 28]
+    assert read_many_of(server, [every(ANY_DEVICE, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && results[0].object.instance() == 1001 && results[0].results.len() == 20 && results[0].results.filter { r => r.outcome is .Failed(_) }.is_empty()
+}
+
+test "the property list names what an object has besides its identifier, name, type and itself" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    assert server_read_of(server, ObjectId.new(0, 1)?, PROPERTY_PROPERTY_LIST, .None)? == .Ok(value_octets([Value.Enumerated(85), Value.Enumerated(111), Value.Enumerated(36), Value.Enumerated(81), Value.Enumerated(117), Value.Enumerated(28)]))
+}
+
+test "what cannot be read is an error of that property alone" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let spec = ReadSpec { object: ObjectId.new(0, 1)?, properties: [PropertyRef { property: 9999, index: .None }, PropertyRef { property: 85, index: .None }] }
+    assert read_many_of(server, [spec, every(ObjectId.new(0, 9)?, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && results.len() == 2 && results[0].results[0].outcome is .Failed(_) && results[0].results[1].outcome is .Values(_) && results[1].results[0].outcome is .Failed(error) && error is .Device { class, code } && class == 1 && code == 31
+}
+
+test "a reply longer than the client takes is aborted for no segmentation, ALL many times over too" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let device = ObjectId.new(DEVICE_TYPE, 1001)?
+    assert read_many_of(server, [every(device, PROPERTY_ALL)], 50)? is .Some(.Abort { reason, .. }) && reason == 4
+    let often: Vec<ReadSpec> = [every(device, PROPERTY_ALL) for _ in 0..120u64]
+    assert read_many_of(server, often, 1476)? is .Some(.Abort { reason, .. }) && reason == 4
+    let frame = read_property_for(.None, 7, device, PROPERTY_OBJECT_LIST, .None, 50)
+    for place in 0..6u32 { server.add(point(2, place + 10, "v$place", .Real(0.0))?)? }
+    assert ask(server, frame.view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Abort { reason, .. } && reason == 4
+}
+
+test "a ReadPropertyMultiple that names nothing is rejected" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    assert ask(server, server_frame(0x0a, 4, b"\x00\x05\x07\x0e").view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { reason, .. } && reason == 5
+}

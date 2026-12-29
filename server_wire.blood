@@ -1,0 +1,20 @@
+/// The server beside a client of the same program: a layer of `Wire` that answers what is a request to the device and
+/// hands every datagram on unchanged.
+namespace bacnet
+
+/// Put between the client and the `Wire` of the network, for example `provide { Wire.Udp(..), Wire.Serving(server) }`.
+/// The server answers while the client waits; it leaves ConfirmedCOVNotification and ConfirmedEventNotification
+/// alone, which are meant for the client. A client cannot talk to the server of its own program.
+pub layer Wire.Serving(server: Server): Wire needs { Wire } {
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        Wire.send(to, frame)?
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        let datagram = Wire.receive(timeout_ns)?
+        if datagram is .Some(arrived) { answer_datagram(server, arrived, true) }
+        datagram
+    }
+    fn now() -> u64 {
+        Wire.now()
+    }
+}

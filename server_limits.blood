@@ -1,0 +1,29 @@
+/// The bounds on what a server sends, so that a flood of small requests gets no flood of answers.
+namespace bacnet
+
+priv const MAX_REPLIES_A_SECOND: u64 = 100
+priv const MAX_ANNOUNCEMENTS_A_SECOND: u64 = 10
+
+/// At most `limit` in any second: the times of the last `limit` that passed, the oldest at `oldest`.
+priv struct Rate {
+    priv limit: u64
+    priv times: Vec<u64>
+    priv oldest: u64
+}
+
+priv fn new_rate(limit: u64) -> Rate {
+    Rate { limit, times: [], oldest: 0 }
+}
+
+/// Whether one more may be sent at `now`, which it then counts as sent.
+priv fn rate_allows(mut rate: Rate, now: u64) -> bool {
+    if rate.times.len() < rate.limit {
+        rate.times.push(now)
+        return true
+    }
+    let first = rate.times[rate.oldest]
+    if now < first || now - first < NANOS_PER_SECOND { return false }
+    rate.times[rate.oldest] = now
+    rate.oldest = (rate.oldest + 1) % rate.limit
+    true
+}

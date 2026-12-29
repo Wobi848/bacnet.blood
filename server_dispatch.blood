@@ -1,0 +1,62 @@
+/// What a server does with one datagram: which it drops, which service answers, and within which bounds. Everything in
+/// it is untrusted. Pure: no `Wire`.
+namespace bacnet
+
+priv const MAX_SERVED_FRAME: u64 = 1500
+priv const NETWORK_EVERYWHERE: u16 = 0xffff
+/// The longest address of a station (clause 6.2.2: a MAC address of up to 7 octets). It goes into the answer, which a
+/// longer one would push beyond a datagram.
+priv const MAX_SERVED_STATION_OCTETS: u64 = 7
+priv const CONFIRMED_EVENT_NOTIFICATION_SERVICE: u8 = 2
+
+/// Whether `address` can be who sent a request: not the server itself, and no broadcast address. 0.0.0.0 is not refused:
+/// it is station 0 of an MS/TP trunk (the package `bacnet_mstp`).
+priv fn is_possible_asker(state: ServerState, address: std.sys.SocketAddr) -> bool {
+    address != state.options.address && address.port() != 0
+        && address.ip() != state.options.broadcast.ip()
+        && address != std.sys.SocketAddr.v4(LIMITED_BROADCAST, address.port())
+}
+
+/// The answer to the datagram `frame` from `from`, when there is one, at the time `now`. With `layered` a client
+/// shares the network, and the notifications meant for it are left alone.
+priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [u8], now: u64, layered: bool) -> Option<Outgoing> {
+    if frame.len() > MAX_SERVED_FRAME || !is_possible_asker(state, from) { return .None }
+    let .Some(request) = read_request(frame) else { return .None }
+    // a server is no router: it is on no numbered network
+    if request.network is .Some(number) && number != NETWORK_EVERYWHERE { return .None }
+    if request.arrival is .Elsewhere { return .None }
+    if request.source is .Some(station) && station.address.len() > MAX_SERVED_STATION_OCTETS { return .None }
+    // an answer to a routed request goes to its router, which for a forwarded one is the original source
+    let asker = if request.arrival is .Forwarded(origin) {
+        if !is_possible_asker(state, origin) { return .None }
+        origin
+    } else {
+        from
+    }
+    if request.asked is .WhoIs { .. } || request.asked is .WhoHas { .. } {
+        let .Some(found) = search_answer(state, request, asker) else { return .None }
+        if !rate_allows(mut state.replies, now) || !rate_allows(mut state.announcements, now) { return .None }
+        return .Some(found)
+    }
+    // a confirmed request comes to one device only: never by broadcast, never through a BBMD
+    if !(request.arrival is .Direct) || request.network is .Some(_) { return .None }
+    let .Some(reply) = confirmed_answer(state, request, layered) else { return .None }
+    if !rate_allows(mut state.replies, now) { return .None }
+    .Some(Outgoing { to: from, frame: reply })
+}
+
+/// The answer to a confirmed request, or `.None` for what is not one.
+priv fn confirmed_answer(state: ServerState, request: ServedRequest, layered: bool) -> Option<Vec<u8>> {
+    let too_long = request.apdu_octets > state.options.max_apdu
+    match request.asked {
+        .Read { .. } | .ReadMany(_) | .Write(_) | .WriteMany(_) | .Subscribe(_) | .Unrecognized { .. } | .SegmentedRequest if too_long => {
+            .Some(reject_frame(request.source, request.invoke, REJECT_REASON_BUFFER_OVERFLOW))
+        }
+        .Read { object, property, index } => .Some(read_answer(state, request, object, property, index))
+        .ReadMany(specs) => .Some(read_many_answer(state, request, specs))
+        .Unrecognized { service } if layered && (service == CONFIRMED_COV_NOTIFICATION || service == CONFIRMED_EVENT_NOTIFICATION_SERVICE) => .None
+        .Write(_) | .WriteMany(_) | .Subscribe(_) | .Unrecognized { .. } => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
+        .SegmentedRequest => .Some(abort_frame(request.source, request.invoke, ABORT_REASON_SEGMENTATION_NOT_SUPPORTED))
+        _ => .None
+    }
+}
