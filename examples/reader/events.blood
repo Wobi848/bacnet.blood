@@ -1,5 +1,6 @@
 /// The `events` command: listens for the event notifications that one device sends, for a time, and writes a line for each.
-/// It does not make the device send them: the device sends only to the recipients in its own configuration (docs/alarms.md).
+/// It sends nothing and does not make the device send: the device sends only to the recipients in its own configuration
+/// (docs/alarms.md).
 namespace bacnet_reader
 
 /// The time stamp, the object, the event type, the states, the priority, the notify type, whether it needs an
@@ -11,14 +12,14 @@ priv fn event_row(event: bacnet.EventNotification) -> Vec<str> {
 }
 
 /// Listens for `seconds`, for the notifications of `process` from the device at `address`.
-priv fn listen_for_events(address: str, process: u32, seconds: u64, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn listen_for_events(address: str, process: u32, seconds: u64, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     if seconds == 0 || seconds > MAX_WAIT_SECONDS { return complain("--seconds is 1 to $MAX_WAIT_SECONDS") }
     let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
     let own = std.sys.Ipv4Addr.parse(bind)?
     provide { bacnet.Wire.Udp(own, port, .Unheard) } {
         let client = bacnet.Client.new()
-        let device = client.identify(target)?
-        client.accept_events(device, process)
+        // the device is named by its address alone: it names itself in what it sends
+        client.accept_events(bacnet.Device { id: bacnet.ANY_DEVICE, address: target, station: .None, max_apdu: .None }, process)
         let end = std.sys.Clock.now().saturating_add(seconds * NANOS_PER_SECOND)
         let heard: u64 = 0
         loop {

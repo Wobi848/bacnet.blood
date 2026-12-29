@@ -355,45 +355,6 @@ priv fn find_object(search: Search, wait: u64, query: bacnet.Query, sought: bacn
     }
 }
 
-/// A search as a foreign device: registers with the BBMD, searches through it, and deletes the entry
-/// again right after the search, also when the search fails, so that naming the devices or writing the
-/// output cannot let it run out. The search is one request, so the registration is not renewed; `ttl` is only for
-/// the case that the entry cannot be deleted.
-priv fn scan_through_bbmd(bbmd: str, bind: str, port: u16, wait: u64, query: bacnet.Query, ttl: u16) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    if own == std.sys.Ipv4Addr.UNSPECIFIED { fail bacnet.Error.OutOfRange }
-    let bbmd_address = socket_address(bbmd, port)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let registration = client.register_foreign_device(std.sys.SocketAddr.v4(own, port), bbmd_address, ttl)?
-        errdefer { delete_entry(mut client, registration) }
-        let devices = bacnet.search_through(mut registration, query, wait * NANOS_PER_SECOND)?
-        delete_entry(mut client, registration)
-        report_devices(mut client, devices)?
-    }
-}
-
-/// Deletes the entry of this host at the BBMD. A BBMD that does not is a remark on stderr and not a failure: the
-/// entry ends by itself after its time to live, and the search has its result or its own error.
-priv fn delete_entry(mut client: bacnet.Client, registration: bacnet.Registration) needs { std.sys.Stdio, bacnet.Wire } {
-    try {
-        client.unregister(registration)?
-    } catch {
-        std.sys.IoError { path, kind } => report_entry_left(network_problem(kind, path), registration)
-        error => report_entry_left(error.show(), registration)
-    }
-}
-
-priv fn report_entry_left(problem: str, registration: bacnet.Registration) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bacnet_reader: the entry at the BBMD was not deleted ($problem); it ends by itself after ${registration.time_to_live} seconds, plus the BBMD's grace period")
-}
-
-/// `ADDRESS` with the default port, or `ADDRESS:PORT`.
-priv fn socket_address(text: str, port: u16) -> std.sys.SocketAddr fails { std.Malformed } {
-    if std.text.contains(text, ":") { return std.sys.SocketAddr.parse(text)? }
-    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(text)?, port)
-}
-
 priv fn report_devices(mut client: bacnet.Client, devices: Vec<bacnet.Device>) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError } {
     for listed in client.name_devices(devices)? {
         report_problems(listed.problems)

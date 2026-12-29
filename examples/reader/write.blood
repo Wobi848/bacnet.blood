@@ -76,8 +76,23 @@ priv fn value_like(current: bacnet.Value, text: str) -> Option<bacnet.Value> {
         }
         .Boolean(_) => if text == "true" { .Some(.Boolean(true)) } else if text == "false" { .Some(.Boolean(false)) } else { .None }
         .Text(_) => .Some(.Text(text.clone()))
+        .BitString { unused, octets } => bits_like(text, octets.len() * 8 - unused.to_u64())
         _ => .None
     }
+}
+
+/// A bit string from `text`, as many 0 and 1 as the bit string that is there has bits (the first bit first).
+priv fn bits_like(text: str, bit_count: u64) -> Option<bacnet.Value> {
+    if bit_count == 0 || text.len() != bit_count { return .None }
+    let octets: Vec<u8> = []
+    let position: u64 = 0
+    for character in std.text.chars(text) {
+        if character != std.text.Char(0x30) && character != std.text.Char(0x31) { return .None }
+        if position % 8 == 0 { octets.push(0) }
+        if character == std.text.Char(0x31) { octets.items.set(octets.len() - 1, octets[octets.len() - 1] | (0x80u8 >> (position % 8).to_u8())) }
+        position += 1
+    }
+    .Some(.BitString { unused: ((8 - bit_count % 8) % 8).to_u8(), octets })
 }
 
 /// The value the plan writes, given what the property holds now: Null for a release, else the typed text in the
@@ -136,7 +151,7 @@ priv fn carry_out(plan: Plan, address: str, yes: bool, bind: str, port: u16) -> 
         let client = bacnet.Client.new()
         let device = client.identify(target)?
         let .Some(before) = current_value(mut client, device, plan)? else { fail Refusal { reason: "the property holds no single value now; this command writes only a property that holds one" } }
-        let .Some(value) = value_of(plan, before) else { fail Refusal { reason: "the value does not fit: the property holds ${kind_of(before)} now (${before.show()}), and only a real, a double, an unsigned, a signed, an enumerated, a boolean (true or false) or a text is written by this command" } }
+        let .Some(value) = value_of(plan, before) else { fail Refusal { reason: "the value does not fit: the property holds ${kind_of(before)} now (${before.show()}), and only a real, a double, an unsigned, a signed, an enumerated, a boolean (true or false), a bit string (as 0 and 1) or a text is written by this command" } }
         let priority = if plan.priority is .Some(level) { "priority $level" } else { "no priority" }
         write_row(["will write", plan.object.show(), property_text(plan.property), value.show(), priority])?
         if !yes {

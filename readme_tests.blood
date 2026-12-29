@@ -232,6 +232,44 @@ test "the COV example follows an object in memory" {
     }
 }
 
+fn list_the_alarms(mut client: bacnet.Client, device: bacnet.Device) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let lines: Vec<str> = []
+    for alarm in client.read_alarms(device)? {
+        lines.push("${alarm.object.show()} ${alarm.state.show()} ${alarm.unacknowledged().len()} to acknowledge")
+    }
+    lines
+}
+
+fn acknowledge_the_first(mut client: bacnet.Client, device: bacnet.Device) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    for alarm in client.read_alarms(device)? {
+        let open = alarm.unacknowledged()
+        if open.is_empty() { continue }
+        return client.acknowledge_alarm(device, alarm, open[0], "Operator 1", .None)? is .Accepted
+    }
+    false
+}
+
+fn listen_for_alarms(mut client: bacnet.Client, device: bacnet.Device) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError } {
+    client.accept_events(device, 7)
+    let lines: Vec<str> = []
+    while client.next_event(10_000_000_000)? is .Some(event) {
+        lines.push("${event.object.show()} ${bacnet.event_type_name(event.event_type)} ${event.to_state.show()} ${event.message ?? ""}")
+    }
+    lines
+}
+
+test "the alarm examples list, acknowledge and listen in memory" {
+    provide { Wire.Alarming(.Accepts) } {
+        let client = Client.new()
+        assert list_the_alarms(mut client, alarm_device())? == ["analog-input 5 high-limit 1 to acknowledge", "binary-input 2 off-normal 0 to acknowledge"]
+        assert acknowledge_the_first(mut client, alarm_device())?
+    }
+    provide { Wire.Alarming(.Notifying) } {
+        let client = Client.new()
+        assert listen_for_alarms(mut client, alarm_device())? == ["analog-input 5 out-of-range high-limit Zone too warm"]
+    }
+}
+
 /// The pages that may hold a Blood block: the README and every page of docs/ (`tests/structure.sh` sees to it that none is missing).
 priv fn documents() -> Vec<str> {
     [
@@ -239,6 +277,7 @@ priv fn documents() -> Vec<str> {
         "CHANGELOG.md"
         "CONTRIBUTING.md"
         "SECURITY.md"
+        "docs/alarms.md"
         "docs/blood-notes.md"
         "docs/cov.md"
         "docs/features.md"
@@ -278,8 +317,8 @@ test "every Blood block of the README and of the pages of docs is in this file" 
                 blocks += 1
             }
         }
-        // the README has 7 blocks, the pages 13 more
-        assert blocks >= 20
+        // the README has 8 blocks, the pages 15 more
+        assert blocks >= 23
     }
 }
 
