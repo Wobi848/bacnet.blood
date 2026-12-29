@@ -1,0 +1,19 @@
+namespace bacnet
+
+test "a warmstart with a password is the example of the standard (annex F)" {
+    assert reinitialize_parameters(.Warmstart, .Some("AbCdEfGh"))? == b"\x09\x01\x1d\x09\x00AbCdEfGh".to_vec()
+}
+
+test "every state has its number of clause 16.4" {
+    let states = [ReinitializedState.Coldstart, ReinitializedState.Warmstart, ReinitializedState.StartBackup, ReinitializedState.EndBackup, ReinitializedState.StartRestore, ReinitializedState.EndRestore, ReinitializedState.AbortRestore]
+    let number: u8 = 0
+    for state in states {
+        assert reinitialize_parameters(state, .None)? == [0x09, number]
+        number += 1
+    }
+}
+
+test "a password that cannot be sent is out of range" {
+    let result = try reinitialize_parameters(.Coldstart, .Some(""))
+    assert result is .Err(.OutOfRange)
+}

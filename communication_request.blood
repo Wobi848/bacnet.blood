@@ -1,0 +1,21 @@
+/// DeviceCommunicationControl (ASHRAE 135, clause 16.1) as bytes. It knows no network; `Client.disable_communication` and
+/// its neighbours send what it builds.
+namespace bacnet
+
+priv const DEVICE_COMMUNICATION_CONTROL: u8 = 17
+priv const COMMUNICATION_ENABLE: u32 = 0
+priv const COMMUNICATION_DISABLE: u32 = 1
+priv const COMMUNICATION_DISABLE_INITIATION: u32 = 2
+
+/// The parameters: the duration in minutes (context tag 0), if there is one, the state (1) and the password (2), if there is
+/// one. A duration of 0 fails as `Error.OutOfRange`: a device may take it for one without an end.
+priv fn communication_parameters(state: u32, minutes: Option<u16>, password: Option<str>) -> Vec<u8> fails { Error } {
+    let parameters = std.bytes.Bytes.new()
+    if minutes is .Some(duration) {
+        if duration == 0 { fail Error.OutOfRange }
+        push_context_number(mut parameters, 0, duration.to_u32())
+    }
+    push_context_number(mut parameters, 1, state)
+    push_password(mut parameters, 2, password)?
+    std.bytes.Bytes.into_vec(move parameters)
+}

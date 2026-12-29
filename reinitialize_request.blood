@@ -1,0 +1,40 @@
+/// ReinitializeDevice (ASHRAE 135, clause 16.4) as bytes. It knows no network; `Client.reinitialize_device` sends what it
+/// builds.
+namespace bacnet
+
+priv const REINITIALIZE_DEVICE: u8 = 20
+
+/// What a device is told to do with itself. `Coldstart` and `Warmstart` restart it; the others begin and end the backup and
+/// the restore of its configuration (clause 19.1).
+@derive(Copy, Eq)
+pub enum ReinitializedState {
+    /// Restart as after switching on: what was not saved is gone.
+    Coldstart
+    /// Restart and keep what the device keeps over a restart.
+    Warmstart
+    StartBackup
+    EndBackup
+    StartRestore
+    EndRestore
+    AbortRestore
+}
+
+priv fn ReinitializedState.number(state: ReinitializedState) -> u32 {
+    match state {
+        .Coldstart => 0
+        .Warmstart => 1
+        .StartBackup => 2
+        .EndBackup => 3
+        .StartRestore => 4
+        .EndRestore => 5
+        .AbortRestore => 6
+    }
+}
+
+/// The parameters: the state (context tag 0) and the password (1), if there is one.
+priv fn reinitialize_parameters(state: ReinitializedState, password: Option<str>) -> Vec<u8> fails { Error } {
+    let parameters = std.bytes.Bytes.new()
+    push_context_number(mut parameters, 0, state.number())
+    push_password(mut parameters, 1, password)?
+    std.bytes.Bytes.into_vec(move parameters)
+}

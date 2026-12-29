@@ -1,0 +1,99 @@
+/// The `restart`, `silence` and `wake` commands: ReinitializeDevice and DeviceCommunicationControl to one device, sent
+/// only with `--yes`. Without it they say what they would send and send nothing that changes anything. The password is
+/// never printed.
+namespace bacnet_reader
+
+/// The identifier of the device object with instance 0: the type device (8) above the 22 bits of the instance.
+priv const DEVICE_INSTANCE_ZERO: u32 = 8 << 22
+
+/// What a command is to tell the device.
+@derive(Copy, Eq)
+priv enum Order {
+    Restart(bacnet.ReinitializedState)
+    Silence { everything: bool, minutes: u16 }
+    Wake
+}
+
+/// The restarts of the command line; the states of backup and restore are not for a command by themselves.
+priv fn restart_state_of(text: str) -> Option<bacnet.ReinitializedState> {
+    if text == "coldstart" { return .Some(bacnet.ReinitializedState.Coldstart) }
+    if text == "warmstart" { return .Some(bacnet.ReinitializedState.Warmstart) }
+    .None
+}
+
+/// The silencing of `--minutes` and `--all`; none without a number of minutes above zero.
+priv fn silence_of(minutes: Option<u16>, everything: bool) -> Option<Order> {
+    let .Some(duration) = minutes else { return .None }
+    if duration == 0 { return .None }
+    .Some(Order.Silence { everything, minutes: duration })
+}
+
+priv fn order_text(order: Order) -> str {
+    match order {
+        .Restart(state) => if state == bacnet.ReinitializedState.Coldstart { "restart (coldstart)" } else { "restart (warmstart)" }
+        .Silence { everything, minutes } => {
+            let what = if everything { "stop all communication" } else { "send nothing of its own" }
+            let unit = if minutes == 1 { "minute" } else { "minutes" }
+            "$what for $minutes $unit"
+        }
+        .Wake => "communicate again"
+    }
+}
+
+/// The `restart` command; returns the exit code.
+priv fn restart_device(link: Link, kind: str, password: Option<str>, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let .Some(state) = restart_state_of(kind) else { return complain("the restart is coldstart or warmstart") }
+    carry_out_order(.Restart(state), link, password, yes)?
+}
+
+/// The `silence` command; returns the exit code.
+priv fn silence_device(link: Link, minutes: Option<u16>, everything: bool, password: Option<str>, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let .Some(order) = silence_of(minutes, everything) else { return complain("--minutes is how long the device is silent, 1 to 65535; there is no silencing without an end") }
+    carry_out_order(order, link, password, yes)?
+}
+
+/// The device at `target`. One that has been silenced altogether answers nothing that is read, so it can still be woken
+/// without: the instance is not part of the request that wakes it.
+priv fn device_to_order(mut client: bacnet.Client, target: std.sys.SocketAddr, order: Order) -> bacnet.Device needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    try {
+        client.identify(target)?
+    } catch {
+        bacnet.Error.NoAnswer if order == .Wake => bacnet.Device { id: bacnet.ObjectId.from_bits(DEVICE_INSTANCE_ZERO), address: target, station: .None, max_apdu: .None }
+        _ => ?
+    }
+}
+
+priv fn carry_out_order(order: Order, link: Link, password: Option<str>, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
+    let own = std.sys.Ipv4Addr.parse(link.bind)?
+    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = device_to_order(mut client, target, order)?
+        write_row(["will send", link.address.clone(), order_text(order)])?
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to send it")
+            return 0
+        }
+        try {
+            match send_order(mut client, device, order, password)? {
+                .Accepted => {
+                    write_row(["accepted"])?
+                    0
+                }
+                .Unconfirmed => complain("the device did not answer: it may or may not have done it")
+            }
+        } catch {
+            bacnet.Error.OutOfRange => complain("not sent: a password has 1 to 20 characters, and the address has to be that of one device")
+            _ => ?
+        }
+    }
+}
+
+priv fn send_order(mut client: bacnet.Client, device: bacnet.Device, order: Order, password: Option<str>) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    match order {
+        .Restart(state) => client.reinitialize_device(device, state, password)?
+        .Silence { everything, minutes } if everything => client.disable_communication(device, minutes, password)?
+        .Silence { minutes, .. } => client.disable_initiation(device, minutes, password)?
+        .Wake => client.enable_communication(device, password)?
+    }
+}

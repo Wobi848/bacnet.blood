@@ -1,0 +1,57 @@
+namespace bacnet
+
+/// What silencing (`.Some(true)`: everything, `.Some(false)`: only what the device starts itself) or waking (`.None`)
+/// comes to, in words, and the frames sent.
+fn communication_of(behaviour: SimManaged, device: Device, everything: Option<bool>, minutes: u16) -> (str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Managed(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        word = try {
+            let outcome = match everything {
+                .Some(true) => client.disable_communication(device, minutes, .None)?
+                .Some(false) => client.disable_initiation(device, minutes, .None)?
+                .None => client.enable_communication(device, .None)?
+            }
+            if outcome is .Accepted { "accepted" } else { "unconfirmed" }
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    (word, frames_sent(move log))
+}
+
+/// The service and the parameters of a confirmed request in a frame to one device.
+fn service_and_parameters(frame: Vec<u8>) -> Vec<u8> {
+    frame[9..frame.len()].to_vec()
+}
+
+test "each of the three calls sends service 17 once with its own state, silencing with its time limit" {
+    let (word, frames) = communication_of(.Accepts, managed_device(), .Some(true), 2)
+    assert word == "accepted" && frames.len() == 1 && service_and_parameters(frames[0]) == b"\x11\x09\x02\x19\x01".to_vec()
+    let (_, initiation) = communication_of(.Accepts, managed_device(), .Some(false), 300)
+    assert service_and_parameters(initiation[0]) == b"\x11\x0a\x01\x2c\x19\x02".to_vec()
+    let (_, wake) = communication_of(.Accepts, managed_device(), .None, 1)
+    assert service_and_parameters(wake[0]) == b"\x11\x19\x00".to_vec()
+}
+
+test "silencing for no minutes is refused before anything is sent" {
+    let (word, frames) = communication_of(.Accepts, managed_device(), .Some(false), 0)
+    assert word == Error.OutOfRange.show() && frames.len() == 0
+}
+
+test "silencing is sent once, silence is unconfirmed, and a refusal is the device's error" {
+    let (word, frames) = communication_of(.Silent, managed_device(), .Some(true), 1)
+    assert word == "unconfirmed" && frames.len() == 1
+    let (refused, _) = communication_of(.Refuses, managed_device(), .Some(true), 1)
+    assert refused == Error.Device { class: 4, code: 26 }.show()
+}
+
+test "a broadcast is never silenced or woken" {
+    let everyone = Device { id: object_of(8, 1), address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+    let (silencing, sent) = communication_of(.Accepts, everyone, .Some(true), 1)
+    assert silencing == Error.OutOfRange.show() && sent.len() == 0
+    let (waking, none) = communication_of(.Accepts, everyone, .None, 1)
+    assert waking == Error.OutOfRange.show() && none.len() == 0
+}

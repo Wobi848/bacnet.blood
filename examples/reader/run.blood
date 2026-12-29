@@ -36,6 +36,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             .Acknowledge { address, object, name, transition, state, yes, bind, port } => return acknowledge_alarm(address, object, name, transition, state, yes, bind, port)?
             .File { address, object, output, overwrite, max_octets, bind, port } => return read_file(Link { address, bind, port }, object, output, overwrite, max_octets)?
             .WriteFile { address, object, input, start, append, max_octets, yes, bind, port } => return write_file(Link { address, bind, port }, object, input, start, append, max_octets, yes)?
+            .Restart { address, kind, password, yes, bind, port } => return restart_device(Link { address, bind, port }, kind, password, yes)?
+            .Silence { address, minutes, all, password, yes, bind, port } => return silence_device(Link { address, bind, port }, minutes, all, password, yes)?
+            .Wake { address, password, yes, bind, port } => return carry_out_order(.Wake, Link { address, bind, port }, password, yes)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
         }
         0
