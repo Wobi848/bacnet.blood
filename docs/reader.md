@@ -62,6 +62,9 @@ bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--
 # write one value (read first; writes only with --yes) and take it back at a priority (writes Null; the priority is always named)
 bacnet_reader write ADDRESS TYPE,INSTANCE VALUE [--priority N] [--property P] [--yes] [--bind IP] [--port N]
 bacnet_reader release ADDRESS TYPE,INSTANCE --priority N [--yes] [--bind IP] [--port N]
+
+# write several values in one request (WritePropertyMultiple); each is TYPE,INSTANCE=VALUE or TYPE,INSTANCE/PROPERTY=VALUE
+bacnet_reader write-many ADDRESS WRITE... [--priority N] [--yes] [--bind IP] [--port N]
 ```
 
 - Output is tab-separated on stdout; counts and warnings go to stderr.
@@ -128,4 +131,9 @@ With `--yes` they write, then print `before`, `accepted` and `after` (the value 
 - The wildcard device (instance 4194303) is refused as the object, and the address is one device, never a broadcast.
 - When the device does not answer, the write is not known to have failed: the command says so, shows what the property
   holds after it, and exits with 1.
+- `write-many` takes the same care for a list: `analog-output,1=50 analog-value,2/relinquish-default=21.5` (one `--priority` for all of
+  them; `null` as the value releases that priority). Every property is read first and typed as for `write`, and nothing is sent when any of them
+  does not fit. Without `--yes` it prints a `will write` line for each. With `--yes` it prints `before` for each, then one line for what became of each
+  write (`accepted`, `refused: ...`, `not done`, `not known`, `not sent`: [writing](writing.md#several-writes-in-one-request)), then `after` for each,
+  and exits with 1 when any write is not `accepted`. The device stops at the first write it refuses, so those before it are done and those after it are not.
 

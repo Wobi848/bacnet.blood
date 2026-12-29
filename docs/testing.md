@@ -49,7 +49,7 @@ test "the valve is open once something is written to it" {
 ```
 
 The tests of this repository use it where it is enough (a silent device, writes with a priority array: `fake_tests.blood`,
-`fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_frames_tests.blood`, and `write_property_tests.blood`). What it does not do on purpose
+`fake_writes_tests.blood`, `fake_write_many_tests.blood`, `fake_faults_tests.blood`, `fake_frames_tests.blood`, and `write_property_tests.blood`). What it does not do on purpose
 (late, repeated, stray and cut answers, lost segments, routers, BBMDs) and what it does not have (COV, alarms, trend logs,
 schedules) is done by the devices of `memory/` and `simulated/`: layers of `Wire` of the tests, `Wire.Memory(scenario)`
 and the like, with lost, late, repeated and foreign answers and a virtual clock. You can write such a layer yourself
@@ -111,7 +111,9 @@ writes nothing, that a write at priority 8 is accepted and that `bacnetio read` 
 priority 12 stays hidden behind it, and that releasing 8 and then 12 brings the old value back; on the plant's analog value 1 the
 same, and on the binary output 1 (an enumeration) and a multi-state object (an unsigned number) of both. A write to the present value of an analog input must come back with the device's own error (write-access-denied), and a
 value that does not fit, a priority of 17, a release without a priority and the wildcard device must write nothing. The
-analog value of bacnet-stack has no priority array, so it is not used for the release.
+analog value of bacnet-stack has no priority array, so it is not used for the release. `bacnet_reader write-many` writes the analog output 1 and
+the binary output 1 of each in one request (WritePropertyMultiple) and bacnetio reads both; with an analog input as the second of three writes
+the first is done, the second comes back with the device's own error and the third is not done, which bacnetio's reads confirm; a release of both in one request brings the old values back.
 
 `tests/logs.sh` reads trend logs: the Trend Log and the Trend Log Multiple of bacnetio's plant (a day of quarter hours) and
 the Trend Log of the server of bacnet-stack, whose buffer of 1000 records is full. `bacnet_reader trend` must list the same

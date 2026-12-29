@@ -159,6 +159,44 @@ check_refusals() {
     echo "ok: device $id: a refused property gives the device's error; a value that does not fit, a priority of 17, a release without a priority and the wildcard device write nothing"
 }
 
+# check_many ID PORT AO_OLD BO_OLD: several writes in one request (WritePropertyMultiple), by `write-many`, on the analog output 1 and the binary
+# output 1 (AO_OLD and BO_OLD are what they hold; both have a priority array): a dry run writes nothing; both writes are accepted and bacnetio reads both
+# values; when the second of three is refused, the first is done, the third is not, and bacnetio reads exactly that; releasing both
+# in one request brings the old values back.
+check_many() {
+    local id=$1 port=$2 ao_old=$3 bo_old=$4 tab=$'\t'
+    expect_held "$id" "$port" "Analog output" 1 "$ao_old" "before write-many"
+    expect_held "$id" "$port" "Binary output" 1 "$bo_old" "before write-many"
+
+    run_reader "$port" write-many analog-output,1=7 binary-output,1=1 --priority 8
+    [ "$code" -eq 0 ] || fail "write-many without --yes failed for device $id: $(cat "$work/err-$port")"
+    [ "$(grep -c '^will write' "$work/out-$port")" -eq 2 ] || fail "write-many without --yes does not say what it would write: $(cat "$work/out-$port")"
+    grep -q "nothing was written" "$work/err-$port" || fail "write-many without --yes does not say that nothing was written"
+    expect_held "$id" "$port" "Analog output" 1 "$ao_old" "after a write-many without --yes"
+    expect_held "$id" "$port" "Binary output" 1 "$bo_old" "after a write-many without --yes"
+
+    run_reader "$port" write-many analog-output,1=7 binary-output,1=1 --priority 8 --yes
+    [ "$code" -eq 0 ] || fail "write-many failed for device $id: $(cat "$work/err-$port") / $(cat "$work/out-$port")"
+    [ "$(grep -c '^accepted' "$work/out-$port")" -eq 2 ] || fail "write-many of device $id is not said to be accepted twice: $(cat "$work/out-$port")"
+    expect_held "$id" "$port" "Analog output" 1 7 "after write-many"
+    expect_held "$id" "$port" "Binary output" 1 1 "after write-many"
+
+    # the second write is refused: the first stays done, the third is not done
+    run_reader "$port" write-many analog-output,1=9 analog-input,1=5 binary-output,1=0 --priority 8 --yes
+    [ "$code" -eq 1 ] || fail "write-many with a refused write gave exit code $code for device $id: $(cat "$work/err-$port")"
+    grep -q "^accepted${tab}analog-output 1" "$work/out-$port" || fail "the write before the refused one is not said to be accepted for device $id: $(cat "$work/out-$port")"
+    grep -q "^refused: error class property, code write-access-denied${tab}analog-input 1" "$work/out-$port" || fail "the refused write is not named for device $id: $(cat "$work/out-$port")"
+    grep -q "^not done.*${tab}binary-output 1" "$work/out-$port" || fail "the write after the refused one is not said to be not done for device $id: $(cat "$work/out-$port")"
+    expect_held "$id" "$port" "Analog output" 1 9 "after a write-many that failed at its second write"
+    expect_held "$id" "$port" "Binary output" 1 1 "after a write-many that failed at its second write"
+
+    run_reader "$port" write-many analog-output,1=null binary-output,1=null --priority 8 --yes
+    [ "$code" -eq 0 ] || fail "the release of write-many failed for device $id: $(cat "$work/err-$port")"
+    expect_held "$id" "$port" "Analog output" 1 "$ao_old" "after the release by write-many"
+    expect_held "$id" "$port" "Binary output" 1 "$bo_old" "after the release by write-many"
+    echo "ok: device $id: write-many: a dry run writes nothing, two writes in one request, a refused second write leaves the first done and the third not, a release; read by bacnetio"
+}
+
 group() {
     local name=$1
     shift
@@ -173,6 +211,7 @@ plant_checks() {
     check_cycle 1001 47808 "Binary output" binary-output,1 1 0 1 0
     check_cycle 1001 47808 "Multi state value" multi-state-value,1 1 1 3 2
     check_refusals 1001 47808
+    check_many 1001 47808 35 0
 }
 
 stack_checks() {
@@ -180,6 +219,7 @@ stack_checks() {
     check_cycle 3001 47811 "Binary output" binary-output,1 1 0 1 0
     check_cycle 3001 47811 "Multi state output" multi-state-output,1 1 1 3 2
     check_refusals 3001 47811
+    check_many 3001 47811 0 0
 }
 
 group_pids=()

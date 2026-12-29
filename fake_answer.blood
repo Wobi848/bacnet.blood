@@ -84,6 +84,23 @@ priv fn error_frame(invoke: u8, service: u8, class: u64, code: u64) -> Vec<u8> {
     frame_for_client(apdu.view_of())
 }
 
+/// The Error PDU of a WritePropertyMultiple (clause 15.10.3): the error between the tags 0, and the first write that failed
+/// between the tags 1, as the object, the property and the element if there is one.
+priv fn write_many_error_frame(invoke: u8, class: u64, code: u64, failed: FakeWrite) -> Vec<u8> {
+    let apdu: Vec<u8> = [ERROR_PDU, invoke, WRITE_PROPERTY_MULTIPLE, 0x0e]
+    apdu.push_bytes(value_octets([Value.Enumerated(class), Value.Enumerated(code)]).view_of())
+    let reference = std.bytes.Bytes.new()
+    reference.push_byte(0x1e)
+    reference.push_byte(0x0c)
+    reference.push_u32_be(failed.object.bits())
+    push_context_number(mut reference, 1, failed.property)
+    if failed.index is .Some(element) { push_context_number(mut reference, 2, element) }
+    reference.push_byte(0x1f)
+    apdu.push_byte(0x0f)
+    apdu.push_bytes(std.bytes.Bytes.into_vec(move reference).view_of())
+    frame_for_client(apdu.view_of())
+}
+
 priv fn simple_ack_frame(invoke: u8, service: u8) -> Vec<u8> {
     let apdu: Vec<u8> = [SIMPLE_ACK, invoke, service]
     frame_for_client(apdu.view_of())

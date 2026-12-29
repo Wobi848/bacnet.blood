@@ -1,0 +1,42 @@
+namespace bacnet_reader
+
+fn item_text(item: str) -> str {
+    try {
+        let plan = plan_of_item(item, .Some(8))?
+        "${plan.object.show()} ${property_text(plan.property)} ${plan.typed ?? "release"}"
+    } catch {
+        Refusal { reason } => reason
+    }
+}
+
+test "a write is OBJECT=VALUE for the present value, or OBJECT/PROPERTY=VALUE" {
+    assert item_text("analog-output,1=50") == "analog-output 1 present-value 50"
+    assert item_text("analog-value,2/relinquish-default=21.5") == "analog-value 2 relinquish-default 21.5"
+    assert item_text("analog-value,2/104=3") == "analog-value 2 relinquish-default 3"
+}
+
+test "the value may hold an equals sign, and null releases" {
+    assert item_text("analog-value,1/description=a=b") == "analog-value 1 description a=b"
+    assert item_text("analog-output,1=null") == "analog-output 1 present-value release"
+}
+
+test "what is not a write is refused in words, and so is the wildcard device" {
+    assert item_text("analog-output,1").starts_with("a write is OBJECT=VALUE")
+    assert item_text("analog-output,1/a/b=1").starts_with("a write is OBJECT=VALUE or OBJECT/PROPERTY=VALUE: only one /")
+    assert item_text("av,1=1").starts_with("the object is")
+    assert item_text("analog-output,1/no-such-property=1").starts_with("--property is")
+    assert item_text("device,4194303=1").starts_with("the wildcard device")
+}
+
+test "what became of a write is said in a word" {
+    assert state_word(bacnet.WriteState.Accepted) == "accepted"
+    assert state_word(bacnet.WriteState.Refused(bacnet.Error.Device { class: 2, code: 40 })) == "refused: error class property, code write-access-denied"
+    assert state_word(bacnet.WriteState.NotDone).starts_with("not done")
+    assert state_word(bacnet.WriteState.Unconfirmed).starts_with("not known")
+    assert state_word(bacnet.WriteState.NotSent).starts_with("not sent")
+}
+
+test "only a list of accepted writes is all accepted" {
+    assert all_accepted([bacnet.WriteState.Accepted, bacnet.WriteState.Accepted])
+    assert !all_accepted([bacnet.WriteState.Accepted, bacnet.WriteState.NotSent])
+}

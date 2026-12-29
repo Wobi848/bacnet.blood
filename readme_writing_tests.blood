@@ -1,0 +1,28 @@
+/// The code of the section of docs/writing.md on several writes, compiled and run here; `readme_tests.blood` checks that the page shows it word for word.
+namespace bacnet
+
+fn set_the_valves(mut client: bacnet.Client, device: bacnet.Device, valves: Vec<bacnet.ObjectId>) -> Vec<bacnet.WriteState> needs { bacnet.Wire } fails { bacnet.Error } {
+    let writes = [bacnet.PropertyWrite { object: valve, property: bacnet.PROPERTY_PRESENT_VALUE, index: .None, values: [bacnet.Value.Real(50.0)], priority: .Some(8) } for valve in valves]
+    client.write_many(device, writes)?
+}
+
+fn has_no_multiple_write(states: Vec<bacnet.WriteState>) -> bool {
+    states.len() > 0 && states[0] is .Refused(bacnet.Error.Rejected { reason: 9 })
+}
+
+test "the writing example writes two valves in one request, and tells a device without the service" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    let valves: Vec<ObjectId> = [object_of(1, 1), object_of(1, 2)]
+    for valve in valves { fake.add_commandable(plant, valve, "Valve", Value.Real(0.0))? }
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let states = set_the_valves(mut client, plant, valves)?
+        assert states == [WriteState.Accepted, WriteState.Accepted] && !has_no_multiple_write(states)
+    }
+    provide { Wire.Canned(0x60, [0x09]) } {
+        let client = Client.new()
+        assert has_no_multiple_write(set_the_valves(mut client, plant_device(), valves)?)
+    }
+}

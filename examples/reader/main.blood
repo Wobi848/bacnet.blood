@@ -5,7 +5,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000
 /// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
 const MAX_WAIT_SECONDS: u64 = 3600
 
-/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `release`, `acknowledge`, `schedule-day`, `schedule-exception` and `calendar-dates` are told to, and only with `--yes`.
+/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `write-many`, `release`, `acknowledge`, `schedule-day`, `schedule-exception` and `calendar-dates` are told to, and only with `--yes`.
 @derive(cli.Command)
 pub enum Command {
     /// List the devices that answer a bacnet.search
@@ -100,6 +100,21 @@ pub enum Command {
         priority: Option<u8>
         @cli.Command(help: "The property: its name in the standard (present-value, relinquish-default, units) or its number", default: "present-value")
         property: str
+        @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Write several values to one device in one request (WritePropertyMultiple); writes only with --yes
+    WriteMany {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "What to write, one or more of OBJECT=VALUE or OBJECT/PROPERTY=VALUE, for example analog-output,1=50 or analog-value,2/relinquish-default=21.5; null as the value releases the --priority")
+        writes: Vec<str>
+        @cli.Command(help: "Priority 1 (highest) to 16 for all of them, for objects with a priority array; leave it out for objects without one")
+        priority: Option<u8>
         @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
         yes: bool
         @cli.Command(help: "Own address to send from", default: "0.0.0.0")
@@ -296,6 +311,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             }
             .Bbmd { address, bind, port } => return show_bbmd_tables(address, bind, port)?
             .Write { address, object, value, priority, property, yes, bind, port } => return write_property(address, object, value, .Some(property), priority, yes, bind, port)?
+            .WriteMany { address, writes, priority, yes, bind, port } => return write_several(address, writes, priority, yes, bind, port)?
             .Release { address, object, priority, yes, bind, port } => return release_property(address, object, priority, yes, bind, port)?
             .Trend { address, object, last, bind, port } => return show_trend(address, object, last, bind, port)?
             .Schedule { address, object, at, bind, port } => return show_schedule(address, object, at, bind, port)?

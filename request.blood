@@ -28,6 +28,8 @@ priv enum Reply {
     Page(RangePage)
     /// The objects with an alarm that a GetEventInformation or a GetAlarmSummary gave.
     Events(EventPage)
+    /// A WritePropertyMultiple that the device stopped at the write `at`, with the error it gave for it.
+    Stopped { error: Error, at: Question }
     Failed(Error)
 }
 
@@ -37,6 +39,8 @@ priv enum Request {
     Many(Vec<ReadSpec>)
     /// A WriteProperty, as the parameters that `write_property_parameters` made of it.
     Write(Vec<u8>)
+    /// A WritePropertyMultiple, with the parameters that `write_many_batches` made of it.
+    WriteMany(Vec<u8>)
     /// A ReadRange, with the parameters that `read_range_parameters` made of it.
     Range { question: Question, parameters: Vec<u8> }
     /// A SubscribeCOV, with the parameters that `subscribe_cov_parameters` made of it.
@@ -55,7 +59,7 @@ priv fn outcome_of(move reply: Reply) -> Outcome {
         .Values(values) => .Values(values)
         .Failed(error) => .Failed(error)
         .Many(_) => .Failed(unasked_answer())
-        .Done | .Page(_) | .Events(_) => .Failed(unasked_answer())
+        .Done | .Page(_) | .Events(_) | .Stopped { .. } => .Failed(unasked_answer())
     }
 }
 
@@ -136,7 +140,7 @@ priv fn attempts_of(client: Client) -> u64 {
 
 /// `attempts_of`, except that a write and an acknowledgement have a number of their own (`Options.write_attempts`).
 priv fn attempts_for(client: Client, request: Request) -> u64 {
-    if request is .Write(_) || request is .Acknowledge(_) { at_least_one(client.options.write_attempts) } else { attempts_of(client) }
+    if request is .Write(_) || request is .WriteMany(_) || request is .Acknowledge(_) { at_least_one(client.options.write_attempts) } else { attempts_of(client) }
 }
 
 priv fn take_invoke(mut client: Client) -> u8 {
@@ -150,6 +154,7 @@ priv fn request_frame_of(client: Client, pending: Pending) -> std.bytes.Bytes {
         .One(question) => read_property_for(pending.device.station, pending.invoke, question.object, question.property, question.index, client.options.max_apdu)
         .Many(specs) => multiple_request_for(pending.device.station, pending.invoke, specs.view_of(), client.options.max_apdu)
         .Write(parameters) => confirmed_request(pending.device.station, pending.invoke, WRITE_PROPERTY, parameters.view_of(), client.options.max_apdu)
+        .WriteMany(parameters) => confirmed_request(pending.device.station, pending.invoke, WRITE_PROPERTY_MULTIPLE, parameters.view_of(), client.options.max_apdu)
         .Range { parameters, .. } => confirmed_request(pending.device.station, pending.invoke, READ_RANGE, parameters.view_of(), client.options.max_apdu)
         .Subscribe(parameters) => confirmed_request(pending.device.station, pending.invoke, SUBSCRIBE_COV, parameters.view_of(), client.options.max_apdu)
         .EventInformation(parameters) => confirmed_request(pending.device.station, pending.invoke, GET_EVENT_INFORMATION, parameters.view_of(), client.options.max_apdu)
@@ -255,6 +260,8 @@ priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> O
             .Some(Reply.Failed(unasked_answer()))
         }
         .SimpleAck { invoke: answered, service } if answered == invoke && service == WRITE_PROPERTY && request is .Write(_) => .Some(Reply.Done)
+        .SimpleAck { invoke: answered, service } if answered == invoke && service == WRITE_PROPERTY_MULTIPLE && request is .WriteMany(_) => .Some(Reply.Done)
+        .WriteMultipleError { invoke: answered, class, code, object, property, index } if answered == invoke && request is .WriteMany(_) => .Some(Reply.Stopped { error: Error.Device { class, code }, at: Question { object, property, index } })
         .SimpleAck { invoke: answered, service } if answered == invoke && service == SUBSCRIBE_COV && request is .Subscribe(_) => .Some(Reply.Done)
         .SimpleAck { invoke: answered, service } if answered == invoke && service == ACKNOWLEDGE_ALARM && request is .Acknowledge(_) => .Some(Reply.Done)
         .EventInformation { invoke: answered, page } if answered == invoke && request is .EventInformation(_) => .Some(Reply.Events(page))
