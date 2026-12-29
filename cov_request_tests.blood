@@ -86,8 +86,8 @@ test "a confirmed request of another service, or in segments, is nothing this li
 }
 
 test "a confirmed notification is acknowledged with its invoke ID, behind a router to its station" {
-    assert std.bytes.Bytes.into_vec(cov_acknowledgement(.None, 15)) == b"\x81\x0a\x00\x09\x01\x00\x20\x0f\x01".to_vec()
+    assert std.bytes.Bytes.into_vec(notification_acknowledgement(.None, 15, CONFIRMED_COV_NOTIFICATION)) == b"\x81\x0a\x00\x09\x01\x00\x20\x0f\x01".to_vec()
     let address: Vec<u8> = [9]
     let station = Station { network: 5, address }
-    assert std.bytes.Bytes.into_vec(cov_acknowledgement(.Some(station), 15)) == b"\x81\x0a\x00\x0e\x01\x20\x00\x05\x01\x09\xff\x20\x0f\x01".to_vec()
+    assert std.bytes.Bytes.into_vec(notification_acknowledgement(.Some(station), 15, CONFIRMED_COV_NOTIFICATION)) == b"\x81\x0a\x00\x0e\x01\x20\x00\x05\x01\x09\xff\x20\x0f\x01".to_vec()
 }

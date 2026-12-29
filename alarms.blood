@@ -1,0 +1,62 @@
+/// Which alarms a device has: `Client.read_alarms`. Only reads; nothing is acknowledged or changed.
+namespace bacnet
+
+/// The most objects `Client.read_alarms` collects; a device that lists more fails with `Error.TooLarge`.
+pub const MAX_LISTED_ALARMS: u64 = 1024
+/// The most pages `Client.read_alarms` asks for; a device that always says it has more fails with `Error.TooLarge`.
+pub const MAX_ALARM_PAGES: u64 = 64
+
+/// The objects of `device` that are in an alarm or have an alarm that was not acknowledged, with what the device says of
+/// each. It asks with GetEventInformation, page by page as the device says that it has more events, at most
+/// `MAX_ALARM_PAGES` pages and `MAX_LISTED_ALARMS` objects (`Error.TooLarge` beyond). A device that does not know the
+/// service (it rejects it as unrecognized, or denies it) is asked with GetAlarmSummary instead, which gives only the
+/// state and the acknowledged transitions; the other fields of `EventSummary` are then `.None`, and objects that are in
+/// a fault or have a transition to normal that was not acknowledged may be missing. A device that names an object
+/// twice, or says that it has more and gives none, fails with `Error.BadMessage`. Other refusals and silence fail as for
+/// `Client.read`.
+pub fn Client.read_alarms(mut client: Client, device: Device) -> Vec<EventSummary> needs { Wire } fails { std.sys.IoError, Error } {
+    let entries: Vec<EventSummary> = []
+    let after: Option<ObjectId> = .None
+    for _ in 0..MAX_ALARM_PAGES {
+        match move exchange(mut client, device, Request.EventInformation(event_information_parameters(after)))? {
+            .Events(page) => {
+                let more = page.more_events
+                let last = page.entries.get_cloned(page.entries.len().saturating_sub(1))
+                add_alarms(mut entries, move page.entries)?
+                if !more { return entries }
+                let .Some(final) = last else { fail Error.BadMessage { why: "the device has more events and gives none" } }
+                after = .Some(final.object)
+            }
+            .Failed(error) => {
+                if after is .None && is_unsupported_service(error) { return client.read_alarm_summary(device)? }
+                fail error
+            }
+            _ => fail unasked_answer()
+        }
+    }
+    fail Error.TooLarge
+}
+
+/// What the device says to a GetAlarmSummary.
+priv fn Client.read_alarm_summary(mut client: Client, device: Device) -> Vec<EventSummary> needs { Wire } fails { std.sys.IoError, Error } {
+    match move exchange(mut client, device, Request.AlarmSummary)? {
+        .Events(page) => {
+            let entries: Vec<EventSummary> = []
+            add_alarms(mut entries, move page.entries)?
+            entries
+        }
+        .Failed(error) => fail error
+        _ => fail unasked_answer()
+    }
+}
+
+/// Adds the objects of a page, which must be new and not too many.
+priv fn add_alarms(mut entries: Vec<EventSummary>, move page: Vec<EventSummary>) fails { Error } {
+    for entry in page {
+        for known in entries {
+            if known.object == entry.object { fail Error.BadMessage { why: "the device names an object twice" } }
+        }
+        if entries.len() >= MAX_LISTED_ALARMS { fail Error.TooLarge }
+        entries.push(entry.clone())
+    }
+}

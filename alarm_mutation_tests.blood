@@ -1,0 +1,79 @@
+namespace bacnet
+
+// The parts of mutation_tests.blood that belong to alarms and events.
+
+/// Event notifications of several event types and character sets, confirmed, unconfirmed and routed, and the answers
+/// to GetEventInformation and GetAlarmSummary.
+priv fn alarm_frames() -> Vec<Vec<u8>> {
+    [
+        event_frame(.None, .Some(1), 7, 3)
+        event_frame(.None, .None, 7, 3)
+        event_frame(.Some(sim_station()), .Some(2), 7, 3)
+        event_notification_frame(.None, .Some(3), 7, 4, 2, b"\x04\x00Z\x00o\x00n\x00e", b"\xce\x4e\x0c\x42\xc8\x00\x00\x1a\x04\x80\x2c\x41\x20\x00\x00\x3c\x40\xa0\x00\x00\x4f\xcf")
+        event_notification_frame(.None, .Some(4), 7, 19, 2, b"\x05Zone", b"\xce\xfe\x13\x09\x02\x1a\x04\x40\x2e\x2f\xff\x13\xcf")
+        event_notification_frame(.None, .Some(5), 7, 9, 2, b"\x03\x00\x00\x00Z", b"\xce\x9e\x0e\x91\x01\x0f\x9f\xcf")
+        information_frame(6, listed_entries(), false)
+        information_frame(7, listed_entries(), true)
+        summary_frame(8)
+    ]
+}
+
+test "alarm answers and notifications that are cut, repeated, flipped or set to telling octets never crash the parser" {
+    let frames = alarm_frames()
+    let read: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let frame = mutated(frames[seed % frames.len()].view_of(), mut rng)
+        if (try parse(frame.view_of())) is .Ok(incoming) {
+            match incoming.answer {
+                .EventNotification { .. } | .EventInformation { .. } | .AlarmSummary { .. } => read += 1
+                _ => {}
+            }
+        }
+    }
+    // some changes leave a message that is still read, so the parsers of the values were reached
+    assert read > 0 && read < SEEDS
+}
+
+test "random octets after the header of an alarm service never crash the parser" {
+    let refused: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let apdu = std.bytes.Bytes.new()
+        let starts: Vec<Vec<u8>> = [b"\x00\x05\x01\x02".to_vec(), b"\x10\x03".to_vec(), b"\x30\x01\x1d".to_vec(), b"\x30\x01\x03".to_vec(), b"\x00\x05\x01\x00".to_vec()]
+        apdu.push_bytes(starts[rng.below(starts.len())].view_of())
+        for _ in 0..rng.below(80) { apdu.push_byte(rng.below(256).to_u8()) }
+        if (try parse(to_client(.None, apdu.view_of()).view_of())) is .Err(_) { refused += 1 }
+    }
+    // some random octets are no message, so the parsers were met and said so
+    assert refused > 0 && refused < SEEDS
+}
+
+priv fn alarm_operations(behaviour: SimAlarms, seed: u64) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    provide { Wire.Alarming(behaviour), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        client.accept_events(alarm_device(), 7)
+        let listed: Option<Vec<EventSummary>> = try client.read_alarms(alarm_device())
+        if listed is .Some(alarms) {
+            assert alarms.len() <= MAX_LISTED_ALARMS
+            if alarms.len() > 0 {
+                let _: Option<WriteOutcome> = try client.acknowledge_alarm(alarm_device(), alarms[0].clone(), .ToNormal, "test", .None)
+            }
+        }
+        for _ in 0..MAX_WAITING_NOTIFICATIONS + 2 {
+            if next_event_word(mut client) == "none" { break }
+        }
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+test "a client that reads alarms, acknowledges and listens over changed frames does not crash and comes to an end" {
+    let behaviours = [SimAlarms.Lists, SimAlarms.Paged, SimAlarms.Endless, SimAlarms.OldDevice, SimAlarms.NotifiesStrays, SimAlarms.Accepts]
+    for seed in 0..SEEDS / 10 {
+        let operations = alarm_operations(behaviours[seed % behaviours.len()], seed)
+        assert operations > 0 && operations <= OPERATION_BUDGET
+    }
+}

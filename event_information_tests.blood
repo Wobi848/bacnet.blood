@@ -1,0 +1,64 @@
+namespace bacnet
+
+/// The page of a GetEventInformation answer in `frame`, or the reason it cannot be read.
+fn page_of(frame: Vec<u8>) -> EventPage fails { BadMessage } {
+    match move parse(frame.view_of())?.answer {
+        .EventInformation { page, .. } => page
+        .Garbled { why, .. } => fail BadMessage { why }
+        _ => fail BadMessage { why: "not an event information" }
+    }
+}
+
+test "a GetEventInformation asks for the first page, or after the last object it got" {
+    let nothing: Vec<u8> = []
+    assert event_information_parameters(.None) == nothing
+    assert event_information_parameters(.Some(object_of(0, 5))) == b"\x0c\x00\x00\x00\x05".to_vec()
+}
+
+test "an answer gives the objects with state, acknowledgements, time stamps, notify type, enable and priorities" {
+    let page = page_of(information_frame(7, listed_entries(), false))?
+    assert !page.more_events && page.entries.len() == 2
+    let first = page.entries[0].clone()
+    assert first.object == object_of(0, 5) && first.state == EventState.HighLimit
+    assert first.acknowledged == TransitionFlags { to_off_normal: false, to_fault: true, to_normal: true }
+    assert first.unacknowledged() == [Transition.ToOffNormal]
+    assert first.time_stamps is .Some(_)
+    let times = first.time_stamps ?? TransitionTimes { to_off_normal: TimeStamp.Sequence(0), to_fault: TimeStamp.Sequence(0), to_normal: TimeStamp.Sequence(0) }
+    assert times.to_off_normal == TimeStamp.DateTime(DateTime { year: 126, month: 11, day: 1, weekday: 7, hour: 14, minute: 3, second: 20, hundredth: 0 })
+    assert times.to_fault == TimeStamp.Sequence(1) && times.to_normal == TimeStamp.Sequence(2)
+    assert first.notify_type == .Some(NotifyType.Alarm)
+    assert first.enabled == .Some(TransitionFlags { to_off_normal: true, to_fault: true, to_normal: true })
+    assert first.priorities == .Some(TransitionPriorities { to_off_normal: 100, to_fault: 100, to_normal: 200 })
+    let second = page.entries[1].clone()
+    assert second.object == object_of(3, 2) && second.state == EventState.OffNormal && second.unacknowledged().is_empty()
+}
+
+test "the flag for more events and an empty list are read" {
+    assert page_of(information_frame(7, [], true))?.more_events
+    let none = page_of(information_frame(7, [], false))?
+    assert !none.more_events && none.entries.is_empty()
+}
+
+test "a state or a notify type that is not in the list is kept as its number" {
+    let entry = event_entry(object_of(0, 1), 9, 0xe0, plain_time().view_of())
+    let other = page_of(information_frame(7, [entry], false))?
+    assert other.entries[0].state == EventState.Other { number: 9 }
+    assert EventState.Other { number: 9 }.show() == "state 9" && EventState.Other { number: 9 }.number() == 9
+}
+
+test "an answer that is cut, has octets after it or a flag of two octets, or an impossible time stamp is not read" {
+    let whole = information_frame(7, listed_entries(), false)
+    for kept in 7..whole.len() - 1 {
+        assert (try page_of(cut_off(whole, kept))) is .Err(_)
+    }
+    let extra = whole.clone()
+    extra.push(0)
+    extra.items.set(3, extra.len().to_u8())
+    assert (try page_of(extra)) is .Err(_)
+    assert (try page_of(information_frame(7, [event_entry(object_of(0, 5), 3, 0x60, b"\x3c\x01\x02\x03\x04".to_vec().view_of())], false))) is .Err(_)
+    // priorities above 255
+    let big = event_entry(object_of(0, 5), 3, 0x60, plain_time().view_of())
+    big.truncate_zeroize(big.len() - 3)
+    big.append_cloned(b"\x22\x01\x2c\x6f".to_vec())
+    assert (try page_of(information_frame(7, [big], false))) is .Err(_)
+}

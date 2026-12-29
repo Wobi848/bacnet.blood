@@ -95,6 +95,13 @@ pub enum Answer {
     /// A COV notification; `invoke` is the invoke ID of a confirmed one, which its sender wants acknowledged. Whether
     /// it answers a subscription is for the caller to check; `Client` does.
     CovNotification { invoke: Option<u8>, notification: CovNotification }
+    /// An event notification (confirmed or not); `invoke` is the invoke ID of a confirmed one, which its sender wants
+    /// acknowledged. Whether the caller expects it is for the caller to check; `Client` does.
+    EventNotification { invoke: Option<u8>, notification: EventNotification }
+    /// The answer to a GetEventInformation: one page of the objects that have an alarm, and whether there are more.
+    EventInformation { invoke: u8, page: EventPage }
+    /// The answer to a GetAlarmSummary: the objects that are in an alarm, with what that service says of them.
+    AlarmSummary { invoke: u8, entries: Vec<EventSummary> }
     /// Anything this library did not ask for or does not understand.
     Other
 }
@@ -253,6 +260,7 @@ priv fn take_answer(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
         if second == 0 { return take_i_am(frame, mut at)? }
         if second == 1 { return take_i_have(frame, mut at)? }
         if second == UNCONFIRMED_COV_NOTIFICATION.to_u64() { return .CovNotification { invoke: .None, notification: take_cov_notification(frame, mut at, false)? } }
+        if second == UNCONFIRMED_EVENT_NOTIFICATION.to_u64() { return .EventNotification { invoke: .None, notification: take_event_notification(frame, mut at, false)? } }
         return .Other
     }
     if first >> 4 == 0 { return take_confirmed_request(frame, mut at, first)? }
@@ -298,6 +306,8 @@ priv fn take_ack(invoke: u8, service: u8, data: [u8]) -> Answer fails { BadMessa
         READ_PROPERTY => take_property_answer(data, mut at, invoke)?
         READ_PROPERTY_MULTIPLE => take_multiple_answer(data, mut at, invoke)?
         READ_RANGE => take_range_answer(data, mut at, invoke)?
+        GET_EVENT_INFORMATION => take_event_information_answer(data, mut at, invoke)?
+        GET_ALARM_SUMMARY => take_alarm_summary_answer(data, mut at, invoke)?
         _ => .Other
     }
 }

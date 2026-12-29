@@ -1,0 +1,106 @@
+namespace bacnet
+
+fn event_of(frame: Vec<u8>) -> EventNotification fails { BadMessage } {
+    match move parse(frame.view_of())?.answer {
+        .EventNotification { notification, .. } => notification
+        _ => fail BadMessage { why: "not an event notification" }
+    }
+}
+
+fn invoke_of_event(frame: Vec<u8>) -> Option<u8> fails { BadMessage } {
+    match move parse(frame.view_of())?.answer {
+        .EventNotification { invoke, .. } => invoke
+        _ => .None
+    }
+}
+
+fn message_frame(message: [u8]) -> Vec<u8> {
+    event_notification_frame(.None, .None, 7, 20, 2, message, b"")
+}
+
+fn values_frame(event_type: u8, values: [u8]) -> Vec<u8> {
+    event_notification_frame(.None, .None, 7, event_type, 2, b"\x00Zone", values)
+}
+
+fn values_of(event_type: u8, values: [u8]) -> EventValues fails { BadMessage } {
+    event_of(values_frame(event_type, values))?.values
+}
+
+test "a confirmed notification is read with its invoke ID, header and out-of-range values" {
+    let frame = event_frame(.None, .Some(9), 7, 3)
+    assert invoke_of_event(frame)? == .Some(9)
+    let notification = event_of(frame)?
+    assert notification.process == 7 && notification.device == object_of(8, PLANT_INSTANCE) && notification.object == object_of(0, 5)
+    assert notification.time_stamp == TimeStamp.Time { hour: 14, minute: 3, second: 20, hundredth: 0 }
+    assert notification.notification_class == 3 && notification.priority == 100 && notification.event_type == 5
+    assert notification.message == .Some("Zone too warm") && notification.notify_type == NotifyType.Alarm
+    assert notification.ack_required == .Some(true) && notification.from_state == .Some(EventState.Normal) && notification.to_state == EventState.HighLimit
+    assert notification.confirmed
+    assert notification.values.show() == "exceeding-value=100.0 exceeded-limit=80.0 deadband=5.0 status-flags=in-alarm"
+}
+
+test "an unconfirmed notification has no invoke ID, and one from behind a router is read" {
+    let frame = event_frame(.None, .None, 7, 3)
+    assert invoke_of_event(frame)? == .None
+    assert !event_of(frame)?.confirmed
+    assert event_of(event_frame(.Some(sim_station()), .Some(1), 7, 3))?.process == 7
+}
+
+test "the message is read in every character set the library reads, and the others are said so" {
+    assert event_of(message_frame(b"\x00Zone too warm"))?.message == .Some("Zone too warm")
+    assert event_of(message_frame(b"\x05Zone \xfcber"))?.message == .Some("Zone über")
+    assert event_of(message_frame(b"\x04\x00Z\x00o\x00n\x00e\x20\xac"))?.message == .Some("Zone€")
+    assert event_of(message_frame(b"\x03\x00\x00\x00Z\x00\x01\xf5\x25"))?.message == .Some("Z🔥")
+    assert event_of(message_frame(b"\x01\x82\xa0\x82\xa2\x82\xa4"))?.message == .Some("(not supported: character set 1)")
+    assert (try event_of(message_frame(b"\x04\x00Z\x00o\x00n"))) is .Ok(_)
+    assert (try event_of(message_frame(b"\x04\x00Z\x00o\x00"))) is .Err(_)
+    assert (try event_of(message_frame(b"\x03\x00\x00\xd8\x00\x00"))) is .Err(_)
+}
+
+test "a notification without event values has none, and without a message has none" {
+    assert event_of(message_frame(b"\x00Zone"))?.values.show() == ""
+    let frame = b"\x81\x0b\x00\x00\x01\x00\x10\x03\x09\x07\x1c\x02\x00\x03\xe9\x2c\x00\x00\x00\x05\x3e\x19\x04\x3f\x49\x03\x59\x64\x69\x14\x89\x01\xb9\x00".to_vec()
+    frame.items.set(3, frame.len().to_u8())
+    let bare = event_of(frame)?
+    assert bare.message is .None && bare.ack_required is .None && bare.from_state is .None
+    assert bare.time_stamp == TimeStamp.Sequence(4) && bare.notify_type == NotifyType.Event && bare.to_state == EventState.Normal
+}
+
+test "the common event types are typed" {
+    assert values_of(0, b"\xce\x0e\x0a\x04\xa0\x1a\x04\x80\x0f\xcf")?.show() == "referenced-bitstring=bits 1010 status-flags=in-alarm"
+    assert values_of(1, b"\xce\x1e\x0e\x09\x01\x0f\x1a\x04\x40\x1f\xcf")?.show() == "new-state=[0]0x01 status-flags=fault"
+    assert values_of(2, b"\xce\x2e\x0e\x1c\x41\x20\x00\x00\x0f\x1a\x04\x00\x2f\xcf")?.show() == "new-value=10.0 status-flags=normal"
+    assert values_of(2, b"\xce\x2e\x0e\x0a\x04\xf0\x0f\x1a\x04\x00\x2f\xcf")?.show() == "new-value=bits 1111 status-flags=normal"
+    assert values_of(3, b"\xce\x3e\x0e\x44\x41\x20\x00\x00\x0f\x1a\x04\x00\x2e\x44\x42\xc8\x00\x00\x2f\x3f\xcf")?.show() == "command-value=10.0 feedback-value=100.0 status-flags=normal"
+    assert values_of(4, b"\xce\x4e\x0c\x42\xc8\x00\x00\x1a\x04\x80\x2c\x41\x20\x00\x00\x3c\x40\xa0\x00\x00\x4f\xcf")?.show() == "reference-value=100.0 setpoint=10.0 error-limit=5.0 status-flags=in-alarm"
+    assert values_of(8, b"\xce\x8e\x09\x02\x19\x00\x2a\x04\x00\x39\x01\x8f\xcf")?.show() == "new-state=2 new-mode=0 operation-expected=1 status-flags=normal"
+    assert values_of(19, b"\xce\xfe\x13\x09\x02\x1a\x04\x40\x2e\x2f\xff\x13\xcf")?.show() == "reliability=2 status-flags=fault property-values="
+    assert values_of(5, b"\xce\x5e\x0c\x42\xc8\x00\x00\x1a\x04\xc0\x2c\x40\xa0\x00\x00\x3c\x42\xa0\x00\x00\x5f\xcf")?.show() == "exceeding-value=100.0 exceeded-limit=80.0 deadband=5.0 status-flags=in-alarm fault"
+}
+
+test "every other event type is kept as the values that came, also a typed one that lacks its fields" {
+    assert values_of(9, b"\xce\x9e\x0e\x91\x01\x0f\x9f\xcf")?.show() == "values=[9]{[0]{1}}"
+    assert values_of(30, b"\xce\x1e\x09\x01\x1f\xcf")?.show() == "values=[1]{[0]0x01}"
+    // out of range without its deadband and limit, with a choice that is not the event type's, with a real of five octets
+    assert values_of(5, b"\xce\x5e\x0c\x42\xc8\x00\x00\x1a\x04\x80\x5f\xcf")?.show().starts_with("values=")
+    assert values_of(5, b"\xce\x1e\x09\x01\x1f\xcf")?.show() == "values=[1]{[0]0x01}"
+    assert values_of(5, b"\xce\x5e\x0d\x05\x42\xc8\x00\x00\x00\x1a\x04\x80\x2c\x40\xa0\x00\x00\x3c\x42\xa0\x00\x00\x5f\xcf")?.show().starts_with("values=")
+    assert EventState.LowLimit.is_off_normal() && !EventState.Fault.is_off_normal() && event_type_name(5) == "out-of-range" && event_type_name(77) == "event type 77"
+}
+
+test "a notification that is cut, has octets after it or event values that do not close is not read" {
+    let whole = event_frame(.None, .Some(9), 7, 3)
+    // the event values, 22 octets, are the one part a notification may leave out
+    let without_values = whole.len() - 22
+    for kept in 7..whole.len() - 1 {
+        assert (try event_of(cut_off(whole, kept))) is .Ok(_) == (kept == without_values)
+    }
+    let extra = whole.clone()
+    extra.push(0)
+    extra.items.set(3, extra.len().to_u8())
+    assert (try event_of(extra)) is .Err(_)
+    assert (try event_of(values_frame(5, b"\xce\x5e\x0c\x42"))) is .Err(_)
+    assert (try event_of(values_frame(5, b"\xcf"))) is .Err(_)
+    // a priority of two octets, a broken time stamp
+    assert (try event_of(event_notification_frame(.None, .None, 7, 5, 2, b"\x00Zone", b"").clone())) is .Ok(_)
+}

@@ -1,0 +1,28 @@
+/// Acknowledging an alarm: `Client.acknowledge_alarm`. Nothing is acknowledged unless the caller calls it.
+namespace bacnet
+
+/// Acknowledges the `transition` of `alarm`, which `Client.read_alarms` gave, in `device`, in the name of `source` (the
+/// caller's name: a person or a program; it is kept by the device). The state and the time stamp of the event are taken
+/// from `alarm`, as the standard asks. `at` is the time of the acknowledgement, which the library cannot know: without
+/// it the device is sent a time with all fields unspecified.
+///
+/// Nothing is sent, and the call fails with `Error.OutOfRange`, when `source` is empty or longer than 252 octets, when
+/// `alarm` has no time stamps (it came from GetAlarmSummary), when the transition is to off-normal and the object is
+/// not in one of the states 2 to 5 now, or when `device` is a broadcast (as for `Client.write`); with
+/// `Error.Unwritable` for a date or time that does not exist; with `Error.TooLarge` when the request does not fit the
+/// device's APDU.
+///
+/// The result is as for a write: a SimpleACK is `WriteOutcome.Accepted`; silence is `WriteOutcome.Unconfirmed`, and
+/// the acknowledgement may have been done, so read the alarms again. It is sent `Options.write_attempts` times, once
+/// unless the caller says more. A refusal fails as `Error.Device`, `Error.Rejected` or `Error.Aborted`.
+pub fn Client.acknowledge_alarm(mut client: Client, device: Device, alarm: EventSummary, transition: Transition, source: str, at: Option<DateTime>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, alarm.object)?
+    let parameters = acknowledge_parameters(alarm, transition, source, at)?
+    if !fits_apdu(parameters, request_limit(device)) { fail Error.TooLarge }
+    match move exchange(mut client, device, Request.Acknowledge(parameters))? {
+        .Done => WriteOutcome.Accepted
+        .Failed(Error.NoAnswer) => WriteOutcome.Unconfirmed
+        .Failed(error) => fail error
+        _ => fail unasked_answer()
+    }
+}

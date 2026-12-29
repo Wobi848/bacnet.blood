@@ -1,0 +1,82 @@
+/// GetEventInformation (ASHRAE 135, clause 13.12) as bytes: the objects of a device that are in an alarm or have an
+/// alarm that was not acknowledged, a page at a time. It knows no network; `Client.read_alarms` sends what it builds.
+namespace bacnet
+
+priv const GET_EVENT_INFORMATION: u8 = 29
+
+/// One answer to a GetEventInformation: the objects, and whether the device has more than fit in it.
+pub struct EventPage {
+    pub entries: Vec<EventSummary>
+    /// The device says that a request that names the last object of this page gives more.
+    pub more_events: bool
+}
+
+/// The parameters of a GetEventInformation: after the object `after` (the last one of the page before), or from the
+/// first without one.
+priv fn event_information_parameters(after: Option<ObjectId>) -> Vec<u8> {
+    let parameters = std.bytes.Bytes.new()
+    if after is .Some(object) {
+        parameters.push_byte(0x0c)
+        parameters.push_u32_be(object.bits())
+    }
+    std.bytes.Bytes.into_vec(move parameters)
+}
+
+/// The answer of a GetEventInformation, from the octets of the service: the summaries between the tags 0 and the
+/// flag "more events" (context tag 1).
+priv fn take_event_information_answer(data: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    take_opening(data, mut at, 0)?
+    let entries: Vec<EventSummary> = []
+    while !is_closing(data, at)? {
+        entries.push(take_event_summary(data, mut at)?)
+    }
+    take_closing(data, mut at, 0)?
+    let length = take_context(data, mut at, 1)?
+    if length != 1 { fail BadMessage { why: "a flag for more events that is not one octet" } }
+    let more_events = take_number(data, mut at, 1)? != 0
+    if at != data.len() { fail BadMessage { why: "octets after the answer" } }
+    .EventInformation { invoke, page: EventPage { entries, more_events } }
+}
+
+/// One entry of the list: the object (context tag 0), its state (1), the acknowledged transitions (2), the three time
+/// stamps between the tags 3, the notify type (4), the enabled transitions (5) and the three priorities between the tags 6.
+priv fn take_event_summary(data: [u8], mut at: u64) -> EventSummary fails { BadMessage } {
+    let object = take_object_context(data, mut at, 0)?
+    let state = EventState.from_number(take_context_number(data, mut at, 1)?)
+    let acknowledged = take_transition_flags(data, mut at, 2)?
+    take_opening(data, mut at, 3)?
+    let to_off_normal = take_time_stamp(data, mut at)?
+    let to_fault = take_time_stamp(data, mut at)?
+    let to_normal = take_time_stamp(data, mut at)?
+    take_closing(data, mut at, 3)?
+    let notify_type = NotifyType.from_number(take_context_number(data, mut at, 4)?)
+    let enabled = take_transition_flags(data, mut at, 5)?
+    take_opening(data, mut at, 6)?
+    let priorities = TransitionPriorities { to_off_normal: take_priority(data, mut at)?, to_fault: take_priority(data, mut at)?, to_normal: take_priority(data, mut at)? }
+    take_closing(data, mut at, 6)?
+    EventSummary { object, state, acknowledged, time_stamps: .Some(TransitionTimes { to_off_normal, to_fault, to_normal }), notify_type: .Some(notify_type), enabled: .Some(enabled), priorities: .Some(priorities) }
+}
+
+/// The three bits in the context tag `number`.
+priv fn take_transition_flags(data: [u8], mut at: u64, number: u8) -> TransitionFlags fails { BadMessage } {
+    let length = take_context(data, mut at, number)?
+    transition_flags_of(take(data, mut at, length)?)?
+}
+
+/// The enumeration in the context tag `number`.
+priv fn take_context_number(data: [u8], mut at: u64, number: u8) -> u64 fails { BadMessage } {
+    let length = take_context(data, mut at, number)?
+    if length == 0 || length > 4 { fail BadMessage { why: "an enumeration of an impossible length" } }
+    take_number(data, mut at, length)?
+}
+
+/// An application-tagged unsigned number that is a priority, 0 to 255.
+priv fn take_priority(data: [u8], mut at: u64) -> u8 fails { BadMessage } {
+    let number = take_unsigned(data, mut at)?
+    if number > 255 { fail BadMessage { why: "a priority above 255" } }
+    number.to_u8()
+}
+
+priv fn take_closing(data: [u8], mut at: u64, number: u8) fails { BadMessage } {
+    if take_tag(data, mut at)? != (Tag { number, context: true, body: .Closing }) { fail BadMessage { why: "a closing tag is missing" } }
+}

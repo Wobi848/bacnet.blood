@@ -1,0 +1,67 @@
+namespace bacnet
+
+/// What acknowledging the transition of the first alarm of the simulated device comes to: the outcome in words, and the
+/// frames sent.
+fn acknowledge_of(behaviour: SimAlarms, device: Device, transition: Transition, source: str, attempts: u64) -> (str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Alarming(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.write_attempts = attempts
+        word = try {
+            let alarm = read_alarm()?
+            match client.acknowledge_alarm(device, alarm, transition, source, .None)? {
+                .Accepted => "accepted"
+                .Unconfirmed => "unconfirmed"
+            }
+        } catch {
+            std.sys.IoError { .. } => "network"
+            BadMessage { .. } => "unreadable"
+            error => error.show()
+        }
+    }
+    (word, frames_sent(move log))
+}
+
+test "an accepted acknowledgement sends the standard's request once" {
+    let (word, frames) = acknowledge_of(.Accepts, alarm_device(), .ToOffNormal, "Operator 1", 1)
+    assert word == "accepted" && frames.len() == 1
+    let parameters = acknowledge_parameters(read_alarm()?, .ToOffNormal, "Operator 1", .None)?
+    let expected = b"\x81\x0a\x00\x00\x01\x04\x02\x65\x00\x00".to_vec()
+    expected.append_cloned(parameters)
+    expected.items.set(3, expected.len().to_u8())
+    expected.items.set(8, frames[0][8])
+    assert frames[0] == expected
+}
+
+test "a refused acknowledgement fails with the device's error" {
+    let (word, frames) = acknowledge_of(.RefusesAcknowledgement, alarm_device(), .ToNormal, "me", 1)
+    assert word == Error.Device { class: 5, code: 0 }.show() && frames.len() == 1
+}
+
+test "a silent device is unconfirmed after one attempt, more when the caller says more" {
+    let (word, frames) = acknowledge_of(.Silent, alarm_device(), .ToNormal, "me", 1)
+    assert word == "unconfirmed" && frames.len() == 1
+    let (again, repeated) = acknowledge_of(.Silent, alarm_device(), .ToNormal, "me", 3)
+    assert again == "unconfirmed" && repeated.len() == 3 && repeated[0] == repeated[2]
+}
+
+test "an acknowledgement of another invoke ID or from another address is not taken for the answer" {
+    let (word, _) = acknowledge_of(.Strays, alarm_device(), .ToNormal, "me", 1)
+    assert word == "unconfirmed"
+}
+
+test "nothing is sent for a broadcast, an empty source or a transition that cannot be named" {
+    let everyone = Device { id: ANY_DEVICE, address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+    let (word, frames) = acknowledge_of(.Accepts, everyone, .ToNormal, "me", 1)
+    assert word == Error.OutOfRange.show()
+    let (silent, sent) = acknowledge_of(.Accepts, alarm_device(), .ToNormal, "", 1)
+    assert silent == Error.OutOfRange.show()
+    assert frames.len() + sent.len() == 0
+}
+
+test "an acknowledgement that does not fit the device's APDU is not sent" {
+    let small = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(50) }
+    let (word, frames) = acknowledge_of(.Accepts, small, .ToOffNormal, std.text.repeat("x", 100), 1)
+    assert word == Error.TooLarge.show() && frames.len() == 0
+}

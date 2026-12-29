@@ -1,0 +1,173 @@
+/// What a device says about the alarms and events of one object (ASHRAE 135, clauses 13.6 and 21): the event state, which
+/// transitions are acknowledged, and the rest of BACnetGetEventInformation-ACK's entry. A device that does not say
+/// something leaves it `.None`; nothing is guessed. It knows no network.
+namespace bacnet
+
+/// The state of an object's event (BACnetEventState), by its number in clause 21.
+@derive(Copy, Eq)
+pub enum EventState {
+    Normal
+    Fault
+    OffNormal
+    HighLimit
+    LowLimit
+    LifeSafetyAlarm
+    /// A number that is none of the above (a state of a later edition or a vendor's own).
+    Other { number: u64 }
+}
+
+/// What a notification is for (BACnetNotifyType).
+@derive(Copy, Eq)
+pub enum NotifyType {
+    Alarm
+    Event
+    AckNotification
+    Other { number: u64 }
+}
+
+/// The three transitions of an object that have a time stamp, an acknowledgement and an enable of their own.
+@derive(Copy, Eq)
+pub enum Transition {
+    ToOffNormal
+    ToFault
+    ToNormal
+}
+
+/// A flag for each transition: which are acknowledged, or enabled (the bits of BACnetEventTransitionBits).
+@derive(Copy, Eq)
+pub struct TransitionFlags {
+    pub to_off_normal: bool
+    pub to_fault: bool
+    pub to_normal: bool
+}
+
+/// The time stamp of the last of each transition.
+@derive(Copy, Eq)
+pub struct TransitionTimes {
+    pub to_off_normal: TimeStamp
+    pub to_fault: TimeStamp
+    pub to_normal: TimeStamp
+}
+
+/// The priority of the notification of each transition.
+@derive(Copy, Eq)
+pub struct TransitionPriorities {
+    pub to_off_normal: u8
+    pub to_fault: u8
+    pub to_normal: u8
+}
+
+/// One object of a device that is in an event state other than normal, or has a transition that was not acknowledged.
+pub struct EventSummary {
+    pub object: ObjectId
+    pub state: EventState
+    /// Which transitions were acknowledged.
+    pub acknowledged: TransitionFlags
+    /// The fields below are what GetEventInformation gives and GetAlarmSummary does not, so a device that could only be
+    /// asked the second leaves them `.None`.
+    pub time_stamps: Option<TransitionTimes>
+    pub notify_type: Option<NotifyType>
+    /// For which transitions the object sends notifications.
+    pub enabled: Option<TransitionFlags>
+    pub priorities: Option<TransitionPriorities>
+}
+
+priv const MAX_KNOWN_STATE: u64 = 5
+
+/// The state with this number.
+pub fn EventState.from_number(number: u64) -> EventState {
+    match number {
+        0 => EventState.Normal
+        1 => EventState.Fault
+        2 => EventState.OffNormal
+        3 => EventState.HighLimit
+        4 => EventState.LowLimit
+        5 => EventState.LifeSafetyAlarm
+        other => EventState.Other { number: other }
+    }
+}
+
+/// The number of the state in clause 21.
+pub fn EventState.number(state: EventState) -> u64 {
+    match state {
+        .Normal => 0
+        .Fault => 1
+        .OffNormal => 2
+        .HighLimit => 3
+        .LowLimit => 4
+        .LifeSafetyAlarm => 5
+        .Other { number } => number
+    }
+}
+
+/// The state as text, for example "off-normal" or "state 9".
+pub fn EventState.show(state: EventState) -> str {
+    match state {
+        .Normal => "normal"
+        .Fault => "fault"
+        .OffNormal => "off-normal"
+        .HighLimit => "high-limit"
+        .LowLimit => "low-limit"
+        .LifeSafetyAlarm => "life-safety-alarm"
+        .Other { number } => "state $number"
+    }
+}
+
+/// Whether the state is one that a transition to off-normal leads to (the states 2 to 5).
+pub fn EventState.is_off_normal(state: EventState) -> bool {
+    let number = state.number()
+    number >= 2 && number <= MAX_KNOWN_STATE
+}
+
+/// The notify type with this number.
+pub fn NotifyType.from_number(number: u64) -> NotifyType {
+    match number {
+        0 => NotifyType.Alarm
+        1 => NotifyType.Event
+        2 => NotifyType.AckNotification
+        other => NotifyType.Other { number: other }
+    }
+}
+
+/// The notify type as text.
+pub fn NotifyType.show(notify_type: NotifyType) -> str {
+    match notify_type {
+        .Alarm => "alarm"
+        .Event => "event"
+        .AckNotification => "ack-notification"
+        .Other { number } => "notify type $number"
+    }
+}
+
+/// The transition as text.
+pub fn Transition.show(transition: Transition) -> str {
+    match transition {
+        .ToOffNormal => "to-off-normal"
+        .ToFault => "to-fault"
+        .ToNormal => "to-normal"
+    }
+}
+
+/// Whether the transition is acknowledged.
+pub fn TransitionFlags.of(flags: TransitionFlags, transition: Transition) -> bool {
+    match transition {
+        .ToOffNormal => flags.to_off_normal
+        .ToFault => flags.to_fault
+        .ToNormal => flags.to_normal
+    }
+}
+
+/// The transitions that were not acknowledged, in the order off-normal, fault, normal.
+pub fn EventSummary.unacknowledged(summary: EventSummary) -> Vec<Transition> {
+    let open: Vec<Transition> = []
+    if !summary.acknowledged.to_off_normal { open.push(Transition.ToOffNormal) }
+    if !summary.acknowledged.to_fault { open.push(Transition.ToFault) }
+    if !summary.acknowledged.to_normal { open.push(Transition.ToNormal) }
+    open
+}
+
+/// The three bits of a BACnetEventTransitionBits in the content of a bit string tag (its first octet counts the unused bits).
+priv fn transition_flags_of(content: [u8]) -> TransitionFlags fails { BadMessage } {
+    let bits = bits_of(content)?
+    TransitionFlags { to_off_normal: bits & 0x80 != 0, to_fault: bits & 0x40 != 0, to_normal: bits & 0x20 != 0 }
+}
