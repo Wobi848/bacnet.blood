@@ -1,7 +1,7 @@
 # Being a device: the plan (0.5.0)
 
-Part of the [README](../README.md); the order of versions is in the [roadmap](roadmap.md). The [tasks](#tasks) 1 and 2 are done: a device is found and
-read ([being a device](device.md)), not yet written or followed. It says how a program is to offer a device object and a few values that others can find, read and follow.
+Part of the [README](../README.md); the order of versions is in the [roadmap](roadmap.md). The [tasks](#tasks) are done: a device is found, read, written
+and followed ([being a device](device.md)). It says how a program is to offer a device object and a few values that others can find, read and follow.
 
 ## Decisions
 
@@ -83,14 +83,16 @@ Everything received is untrusted. The bounds are fixed in the library.
 | Reply | building stops at the requester's APDU size and the reply is aborted, so ALL many times over costs no memory |
 | Replies | 100 a second in all, I-Am and I-Have among them; more are dropped (a small request can ask for a large reply to a forged source) |
 | I-Am, I-Have | 10 a second in all |
-| Subscriptions | 32, at most 8 for one address; a full table answers with an Error (resources) |
+| Subscriptions | 32, at most 8 for one IP address; a full table answers with an Error (resources) |
 | Lifetime | 1 s to 8 h; without an end it is refused unless the program allows it |
-| Notifications | at most one a second for one subscription; a confirmed one is sent again 3 times, then given up, with one waiting per subscription |
+| Notifications | at most one a second for one subscription and 32 a second in all; a confirmed one is sent again 3 times, then given up, with one waiting per subscription |
 | Writes not yet taken by the program | 64; the oldest is dropped (the value is in the object already) |
 
 A forwarded frame (from a BBMD) is answered for Who-Is and Who-Has only: a confirmed request is never forwarded. A
-confirmed request sent by broadcast is not answered. Whether refusing a subscription without an end, and these numbers,
-agree with what clause 13.14 and the DS-COV-B requirements ask of a device is to be checked when it is built.
+confirmed request sent by broadcast is not answered. A web search gave summaries of ASHRAE interpretations: a server
+may refuse a subscription without an end (Error, services, value-out-of-range, as built), and DS-COV-B asks for at least
+5 subscriptions and one for each object that can be followed. The second is **not** kept by a server with more than 32
+objects. Neither the interpretations nor the standard were read, and the 8 hours are still unchecked.
 
 ## What is reused of Fake
 
@@ -133,10 +135,11 @@ way (`make` in its `apps` folder; the sources are not read); the part says what 
    `server_limits.blood`, `server_wire.blood` and their tests, `server_mutation_tests.blood`, `examples/device`,
    `workspace.blood`, `tests/serving.sh`, `tests/simulators.sh`, `tests/structure.sh`, `docs/device.md`,
    `docs/layout.md`, `docs/testing.md`, `readme_server_tests.blood`, `readme_tests.blood`.
-3. **Written and followed** (after 2): WriteProperty with the priority array, SubscribeCOV, `ServerWrite`. Files:
-   `server_write.blood`, `server_cov.blood` and their tests, `server_cov_mutation_tests.blood`, `server.blood`,
-   `examples/device`, `tests/serving.sh`, `tests/structure.sh`, `docs/device.md`, `docs/layout.md`,
-   `readme_server_tests.blood`.
+3. **Written and followed.** Done: WriteProperty with the priority array, SubscribeCOV, `ServerWrite`,
+   `server_write.blood`, `server_cov.blood`, their tests and `server_cov_mutation_tests.blood`. The plan missed that
+   sending notifications (pace, repeats, the next time to wake) is a job of its own (`server_notify.blood`), that a
+   program needs `Server.present_value` when a write was dropped from the queue, that notifications need a bound in
+   all, and that a subscriber's Error, Reject or Abort has to be read to end the repeats (`served_request.blood`).
 
 The layer of the server sits beside the network layer's files and below the client: the server and the client do not use
 each other.
