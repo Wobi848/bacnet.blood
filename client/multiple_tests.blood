@@ -35,7 +35,7 @@ priv fn lines_of(results: Vec<ObjectResult>) -> Vec<str> {
                 .Values(values) => Value.show_list(values)
                 .Failed(error) => "!${error.show()}"
             }
-            parts.push("${property_name(property.property)}=$text")
+            parts.push("${problem_property_name(property.property)}=$text")
         }
         lines.push("${result.object.show()}: ${std.text.join(parts, " ")}")
     }

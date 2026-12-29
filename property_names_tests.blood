@@ -1,0 +1,101 @@
+namespace bacnet
+
+test "a property of the standard is named by its number" {
+    assert property_name(0) == "acked-transitions"
+    assert property_name(28) == "description"
+    assert property_name(75) == "object-identifier"
+    assert property_name(77) == "object-name"
+    assert property_name(85) == "present-value"
+    assert property_name(111) == "status-flags"
+    assert property_name(417) == "command"
+    assert property_name(117) == "units"
+}
+
+test "the first and the last property of each table" {
+    assert property_name(0) == "acked-transitions"
+    assert property_name(255) == "active-authentication-policy"
+    assert property_name(256) == "assigned-access-rights"
+    assert property_name(467) == "group-mode"
+    assert property_name(4194328) == "color-override"
+    assert property_name(4194337) == "trim-fade-time"
+}
+
+test "a number without a name in the standard, a number of a vendor and a number out of range are shown as the number" {
+    assert property_name(18) == "18"
+    assert property_name(55) == "55"
+    assert property_name(466) == "466"
+    assert property_name(4194327) == "4194327"
+    assert property_name(512) == "512"
+    assert property_name(65535) == "65535"
+    assert property_name(4194338) == "4194338"
+    assert property_name(4294967295) == "4294967295"
+}
+
+test "a property is read from its name or its number" {
+    assert property_number("present-value") == .Some(85)
+    assert property_number("description") == .Some(28)
+    assert property_number("acked-transitions") == .Some(0)
+    assert property_number("trim-fade-time") == .Some(4194337)
+    assert property_number("85") == .Some(85)
+    assert property_number(" present-value ") == .Some(85)
+    assert property_number("512") == .Some(512)
+    assert property_number("4294967295") == .Some(4294967295)
+}
+
+test "a text that is no property is refused" {
+    assert property_number("") == .None
+    assert property_number("no-such-property") == .None
+    assert property_number("Present-Value") == .None
+    assert property_number("4294967296") == .None
+    assert property_number("-1") == .None
+    assert property_number("present value") == .None
+}
+
+test "every property of the standard has a name that is its own: name to number and back, number to name and back" {
+    assert round_trip_of_properties(0, 512) + round_trip_of_properties(4194304, 4194432) == 486
+}
+
+test "the constants for the properties most programs need are the numbers of the standard" {
+    assert property_name(PROPERTY_DESCRIPTION) == "description"
+    assert property_name(PROPERTY_UNITS) == "units"
+    assert property_name(PROPERTY_STATUS_FLAGS) == "status-flags"
+    assert property_name(PROPERTY_EVENT_STATE) == "event-state"
+    assert property_name(PROPERTY_OUT_OF_SERVICE) == "out-of-service"
+    assert property_name(PROPERTY_RELIABILITY) == "reliability"
+    assert property_name(PROPERTY_NUMBER_OF_STATES) == "number-of-states"
+    assert property_name(PROPERTY_STATE_TEXT) == "state-text"
+    assert property_name(PROPERTY_ACTIVE_TEXT) == "active-text"
+    assert property_name(PROPERTY_INACTIVE_TEXT) == "inactive-text"
+    assert property_name(PROPERTY_COV_INCREMENT) == "cov-increment"
+    assert property_name(PROPERTY_HIGH_LIMIT) == "high-limit"
+    assert property_name(PROPERTY_LOW_LIMIT) == "low-limit"
+    assert property_name(PROPERTY_FIRMWARE_REVISION) == "firmware-revision"
+    assert property_name(PROPERTY_MODEL_NAME) == "model-name"
+    assert property_name(PROPERTY_VENDOR_NAME) == "vendor-name"
+    assert property_name(PROPERTY_VENDOR_IDENTIFIER) == "vendor-identifier"
+    assert property_name(PROPERTY_APPLICATION_SOFTWARE_VERSION) == "application-software-version"
+    assert property_name(PROPERTY_LOCATION) == "location"
+    assert property_name(PROPERTY_OBJECT_TYPE) == "object-type"
+    assert property_name(PROPERTY_PRIORITY_ARRAY) == "priority-array"
+    assert property_name(PROPERTY_RELINQUISH_DEFAULT) == "relinquish-default"
+    assert property_name(PROPERTY_OBJECT_IDENTIFIER) == "object-identifier"
+    assert property_name(PROPERTY_OBJECT_LIST) == "object-list"
+    assert property_name(PROPERTY_OBJECT_NAME) == "object-name"
+    assert property_name(PROPERTY_PRESENT_VALUE) == "present-value"
+    assert property_name(PROPERTY_LOG_BUFFER) == "log-buffer"
+    assert property_name(PROPERTY_ALL) == "all"
+    assert property_name(PROPERTY_REQUIRED) == "required"
+    assert property_name(PROPERTY_OPTIONAL) == "optional"
+}
+
+/// How many numbers of `first` up to `end` have a name; every one must be found again by its name or its number.
+priv fn round_trip_of_properties(first: u32, end: u32) -> u64 {
+    let named: u64 = 0
+    for property in first..end {
+        let name = property_name(property)
+        assert property_number(name) == .Some(property)
+        assert property_number("$property") == .Some(property)
+        if name != "$property" { named += 1 }
+    }
+    named
+}

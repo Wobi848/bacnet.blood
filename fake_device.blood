@@ -2,13 +2,7 @@
 /// time, no `Wire`.
 namespace bacnet
 
-/// The priority array of an object that has one (clause 12): sixteen slots, `Value.Null` for a priority that holds nothing.
-pub const PROPERTY_PRIORITY_ARRAY: u32 = 87
-/// The value a commandable object has when its priority array holds nothing.
-pub const PROPERTY_RELINQUISH_DEFAULT: u32 = 104
 priv const PRIORITY_SLOTS: u64 = 16
-priv const PROPERTY_SEGMENTATION_SUPPORTED: u32 = 107
-priv const PROPERTY_STATE_TEXT: u32 = 110
 priv const ERROR_CODE_UNKNOWN_OBJECT: u64 = 31
 priv const ERROR_CODE_INVALID_DATA_TYPE: u64 = 9
 priv const ERROR_CODE_VALUE_OUT_OF_RANGE: u64 = 37

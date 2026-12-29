@@ -41,11 +41,11 @@ pub struct Problem {
 
 /// The problem as a line for a person, for example "analog-input 1: object-name: no answer".
 pub fn Problem.show(problem: Problem) -> str {
-    let place = if problem.index is .Some(index) { "${property_name(problem.property)}[$index]" } else { property_name(problem.property) }
+    let place = if problem.index is .Some(index) { "${problem_property_name(problem.property)}[$index]" } else { problem_property_name(problem.property) }
     "${problem.object.show()}: $place: ${problem.error.show()}"
 }
 
-priv fn property_name(property: u32) -> str {
+priv fn problem_property_name(property: u32) -> str {
     match property {
         PROPERTY_OBJECT_IDENTIFIER => "object-identifier"
         PROPERTY_OBJECT_LIST => "object-list"
