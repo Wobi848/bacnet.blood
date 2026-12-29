@@ -89,6 +89,20 @@ networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.
 
+## The package bacnet_mstp
+
+The folder `mstp/` is a second package, `bacnet_mstp`, a member of the workspace that depends on `bacnet` by path. It
+holds the pure parts of MS/TP so far: no port is opened and there is no master node. It cannot be added as a
+subfolder of the git repository; `mstp/package.blood` says why and what works instead. Its dependencies go one way:
+checksums -> frames -> receiver and addresses.
+
+| File | What it holds |
+|---|---|
+| `mstp/crc.blood` | the header CRC-8 and the data CRC-16 (annex G) |
+| `mstp/frame.blood` | `Frame`, `FrameKind` (types 0 to 7), `Frame.encode` (at most 501 data octets) |
+| `mstp/receiver.blood` | `Receiver`: the receive frame state machine (clause 9.5.4), `Received`, `Fault` |
+| `mstp/bvlc.blood` | between a BACnet/IP datagram and the NPDU of a frame, and a station as an address |
+
 ## Rules of the structure
 
 `tests/structure.sh` checks them (it needs Blood on the `PATH`, because it asks `blood map` which file defines which name):

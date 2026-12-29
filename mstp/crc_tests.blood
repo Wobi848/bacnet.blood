@@ -1,0 +1,22 @@
+namespace bacnet_mstp
+
+test "the header of the Token of annex G, from station 05 to station 10, has the CRC 8C" {
+    assert header_crc([0x00, 0x10, 0x05, 0x00, 0x00]) == 0x8c
+}
+
+test "a header followed by its own CRC leaves the residue of annex G" {
+    // a receiver accumulates the CRC octet too and finds 55; the ones' complement of that is AA
+    assert header_crc([0x00, 0x10, 0x05, 0x00, 0x00, 0x8c]) == 0x55 ^ 0xff
+}
+
+test "the data 01 22 30 of annex G has the CRC sent as 10 BD" {
+    assert data_crc([0x01, 0x22, 0x30]) == 0xbd10
+}
+
+test "data followed by its own CRC leaves the residue F0B8 of annex G" {
+    assert data_crc([0x01, 0x22, 0x30, 0x10, 0xbd]) == 0xf0b8 ^ 0xffff
+}
+
+test "the data CRC agrees with the check value of CRC-16/X-25" {
+    assert data_crc([0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39]) == 0x906e
+}

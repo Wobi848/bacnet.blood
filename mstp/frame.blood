@@ -1,0 +1,84 @@
+/// The frame of BACnet MS/TP (ASHRAE 135, clause 9.3) as octets: preamble 55 FF, frame type, destination,
+/// source, length (high octet first), header CRC, and when the length is not zero the data and its CRC (low
+/// octet first). Pure.
+namespace bacnet_mstp
+
+/// The destination of a frame to every station.
+pub const BROADCAST: u8 = 255
+/// The most data a frame of the types of `FrameKind` carries.
+pub const MAX_DATA: u64 = 501
+
+priv const PREAMBLE_FIRST: u8 = 0x55
+priv const PREAMBLE_SECOND: u8 = 0xff
+
+/// The frame types 0 to 7. The others (proprietary, COBS-encoded extended and reserved ones) are only
+/// skipped by the `Receiver`.
+@derive(Copy, Eq)
+pub enum FrameKind {
+    Token
+    PollForMaster
+    ReplyToPollForMaster
+    TestRequest
+    TestResponse
+    DataExpectingReply
+    DataNotExpectingReply
+    ReplyPostponed
+}
+
+pub struct Frame {
+    pub kind: FrameKind
+    pub destination: u8
+    pub source: u8
+    pub data: Vec<u8>
+}
+
+/// A frame was to carry more than `MAX_DATA` octets.
+@derive(Copy, Eq)
+pub struct TooMuchData {
+    pub length: u64
+}
+
+/// The number of the frame type on the line.
+pub fn FrameKind.code(kind: FrameKind) -> u8 {
+    match kind {
+        .Token => 0
+        .PollForMaster => 1
+        .ReplyToPollForMaster => 2
+        .TestRequest => 3
+        .TestResponse => 4
+        .DataExpectingReply => 5
+        .DataNotExpectingReply => 6
+        .ReplyPostponed => 7
+    }
+}
+
+/// The frame type of a number, or `.None` for a type that is only skipped.
+priv fn kind_of(code: u8) -> Option<FrameKind> {
+    match code {
+        0 => .Some(.Token)
+        1 => .Some(.PollForMaster)
+        2 => .Some(.ReplyToPollForMaster)
+        3 => .Some(.TestRequest)
+        4 => .Some(.TestResponse)
+        5 => .Some(.DataExpectingReply)
+        6 => .Some(.DataNotExpectingReply)
+        7 => .Some(.ReplyPostponed)
+        _ => .None
+    }
+}
+
+/// The octets of the frame as they are sent.
+pub fn Frame.encode(frame: Frame) -> Vec<u8> fails { TooMuchData } {
+    let length = frame.data.len()
+    if length > MAX_DATA { fail TooMuchData { length } }
+    let header: Vec<u8> = [frame.kind.code(), frame.destination, frame.source, (length >> 8).to_u8(), (length & 0xff).to_u8()]
+    let octets: Vec<u8> = [PREAMBLE_FIRST, PREAMBLE_SECOND]
+    octets.append_cloned(header)
+    octets.push(header_crc(header.view_of()))
+    if length == 0 { return octets }
+    for octet in frame.data { octets.push(octet) }
+    let crc = data_crc(frame.data.view_of())
+    octets.push((crc & 0xff).to_u8())
+    octets.push((crc >> 8).to_u8())
+    octets
+}

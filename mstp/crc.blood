@@ -1,0 +1,24 @@
+/// The two checksums of an MS/TP frame (ASHRAE 135, annex G): CRC-8 over the five octets of the header,
+/// CRC-16 over the data. Pure.
+namespace bacnet_mstp
+
+/// The header CRC as it is sent: the ones' complement of the CRC-8.
+priv fn header_crc(header: [u8]) -> u8 {
+    let crc: u16 = 0xff
+    for octet in header {
+        let mixed: u16 = (crc ^ octet.to_u16()) & 0xff
+        let wide: u16 = mixed ^ (mixed << 1) ^ (mixed << 2) ^ (mixed << 3) ^ (mixed << 4) ^ (mixed << 5) ^ (mixed << 6) ^ (mixed << 7)
+        crc = (wide & 0xfe) ^ ((wide >> 8) & 1)
+    }
+    (crc ^ 0xff).to_u8()
+}
+
+/// The data CRC as it is sent, low octet first: the ones' complement of the CRC-16 (CRC-16/X-25).
+priv fn data_crc(data: [u8]) -> u16 {
+    let crc: u16 = 0xffff
+    for octet in data {
+        let low: u16 = (crc & 0xff) ^ octet.to_u16()
+        crc = (crc >> 8) ^ ((low << 8) & 0xffff) ^ ((low << 3) & 0xffff) ^ ((low << 12) & 0xffff) ^ (low >> 4) ^ (low & 0x0f) ^ ((low & 0x0f) << 7)
+    }
+    crc ^ 0xffff
+}

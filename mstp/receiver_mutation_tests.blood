@@ -1,0 +1,155 @@
+namespace bacnet_mstp
+
+// Valid frames, changed the way a bad line or a broken station could change them (cut, one bit flipped,
+// an octet set to a telling value, a piece left out or repeated), and random octets, cut into pieces at
+// random and with silences between them. Nothing may trap, the receiver keeps at most one frame, a frame
+// it gives is one that was on the line octet for octet, and after a silence it hears the next frame.
+// The seeds are fixed, so a failure can be run again.
+
+priv const SEEDS: u64 = 3000
+priv const ABORT_NS: u64 = 10_000_000
+/// The most the receiver may keep: a header, the data of one frame and its CRC.
+priv const KEPT_OCTETS: u64 = 6 + MAX_DATA + 2
+
+priv fn valid_frames() -> Vec<Vec<u8>> {
+    let long: Vec<u8> = Vec.filled(MAX_DATA, 0x55u8)
+    let frames: Vec<Frame> = [
+        Frame { kind: .Token, destination: 2, source: 1, data: [] }
+        Frame { kind: .PollForMaster, destination: 3, source: 1, data: [] }
+        Frame { kind: .DataExpectingReply, destination: 4, source: 1, data: [1, 4, 0x55, 0xff, 0] }
+        Frame { kind: .DataNotExpectingReply, destination: BROADCAST, source: 1, data: long }
+    ]
+    let out: Vec<Vec<u8>> = []
+    for frame in frames { out.push(frame.encode() catch { TooMuchData { .. } => [] }) }
+    out
+}
+
+/// An octet that means something to the receiver.
+priv fn telling_octet(mut rng: std.rand.Rng) -> u8 {
+    let octets: Vec<u8> = [0, 1, 2, 5, 6, 7, 8, 32, 33, 127, 128, 0x55, 0xff]
+    octets[rng.below(octets.len())]
+}
+
+priv fn mutated(frame: [u8], mut rng: std.rand.Rng) -> Vec<u8> {
+    let out: Vec<u8> = frame.to_vec()
+    for _ in 0..1 + rng.below(3) {
+        if out.is_empty() { break }
+        let at = rng.below(out.len())
+        match rng.below(5) {
+            0 => out.truncate_zeroize(at)
+            1 => out.items.set(at, out[at] ^ (1 << rng.below(8)).to_u8())
+            2 => out.items.set(at, telling_octet(mut rng))
+            3 => {
+                let rest = out[at..out.len()].to_vec()
+                out.truncate_zeroize(at)
+                for i in 1..rest.len() { out.push(rest[i]) }
+            }
+            _ => {
+                let rest = out[at..out.len()].to_vec()
+                out.append_cloned(rest)
+            }
+        }
+    }
+    out
+}
+
+/// A line of several frames, most of them changed, or of random octets.
+priv fn line_of(frames: Vec<Vec<u8>>, mut rng: std.rand.Rng) -> Vec<u8> {
+    let line: Vec<u8> = []
+    for _ in 0..1 + rng.below(6) {
+        let pick = rng.below(frames.len() + 1)
+        if pick == frames.len() {
+            for _ in 0..rng.below(40) { line.push(if rng.below(2) == 0 { telling_octet(mut rng) } else { rng.below(256).to_u8() }) }
+        } else if rng.below(4) == 0 {
+            line.append_cloned(frames[pick])
+        } else {
+            line.append_cloned(mutated(frames[pick].view_of(), mut rng))
+        }
+    }
+    line
+}
+
+priv fn contains(line: [u8], part: [u8]) -> bool {
+    if part.len() > line.len() { return false }
+    for start in 0..line.len() - part.len() + 1 {
+        let same = true
+        for i in 0..part.len() {
+            if line[start + i] != part[i] {
+                same = false
+                break
+            }
+        }
+        if same { return true }
+    }
+    false
+}
+
+/// Feeds `line` in pieces of random size; every frame given must have been on it.
+priv fn feed(mut receiver: Receiver, line: [u8], now_ns: u64, mut rng: std.rand.Rng) -> Vec<str> {
+    let heard: Vec<str> = []
+    let at: u64 = 0
+    while at < line.len() {
+        let size = 1 + rng.below(if rng.below(2) == 0 { 4 } else { 600 })
+        let end = if at + size < line.len() { at + size } else { line.len() }
+        let events = receiver.push(line[at..end], now_ns)
+        assert receiver.octets.len() <= KEPT_OCTETS
+        for event in events {
+            if event is .Frame(frame) {
+                let again = frame.encode() catch { TooMuchData { .. } => [] }
+                assert !again.is_empty() && contains(line, again.view_of())
+            }
+        }
+        heard.append_cloned(words(events))
+        at = end
+    }
+    heard
+}
+
+test "changed frames never stop the receiver, and it gives only frames that were on the line" {
+    let frames = valid_frames()
+    let damaged: u64 = 0
+    let given: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let receiver = Receiver.new(ABORT_NS)
+        let now: u64 = 0
+        for _ in 0..3 {
+            let line = line_of(frames, mut rng)
+            for word in feed(mut receiver, line.view_of(), now, mut rng) {
+                if word.starts_with("frame") { given += 1 } else { damaged += 1 }
+            }
+            now += if rng.below(2) == 0 { 0 } else { 2 * ABORT_NS }
+        }
+        let _ = receiver.check_silence(now + 2 * ABORT_NS)
+        let after = receiver.push(frames[0].view_of(), now + 2 * ABORT_NS)
+        assert words(after).view_of() == ["frame 0 from 1 with 0"]
+    }
+    // both kinds of outcome were reached
+    assert given > SEEDS && damaged > SEEDS
+}
+
+test "how the line is cut into pieces does not change what is heard" {
+    let frames = valid_frames()
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let line = line_of(frames, mut rng)
+        let whole = Receiver.new(ABORT_NS)
+        let at_once = words(whole.push(line.view_of(), 0))
+        let pieces = Receiver.new(ABORT_NS)
+        assert feed(mut pieces, line.view_of(), 0, mut rng).view_of() == at_once.view_of()
+    }
+}
+
+test "random octets never stop the receiver, and it keeps at most one frame" {
+    let rng = std.rand.seeded(7)
+    let receiver = Receiver.new(ABORT_NS)
+    for round in 0..20000 {
+        let pick = rng.below(8)
+        let octet = if pick == 0 { 0x55 } else if pick == 1 { 0xff } else if pick == 2 { telling_octet(mut rng) } else { rng.below(256).to_u8() }
+        let _ = receiver.push([octet], round)
+        assert receiver.octets.len() <= KEPT_OCTETS
+    }
+    let _ = receiver.check_silence(20000 + 2 * ABORT_NS)
+    let after = receiver.push(valid_frames()[0].view_of(), 20000 + 2 * ABORT_NS)
+    assert words(after).view_of() == ["frame 0 from 1 with 0"]
+}
