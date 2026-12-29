@@ -1,6 +1,6 @@
 # bacnet.blood: concept and roadmap
 
-Status: milestones 1 to 7 and the list after them are done, in version 0.2.0. Next is a try with real devices.
+Status: 0.2.0 is published. Next is [0.3.0](#030-reach-and-follow).
 
 ## Goal
 
@@ -40,56 +40,109 @@ Each layer knows only the ones above it in this table.
 
 ## Roadmap
 
-A milestone is done when its tests pass, the comparison with the reference devices passes, the
-README names what it can and cannot do, and a review found nothing open.
+A version is done when its tests pass, the comparison with the reference devices passes, the README names what it can
+and cannot do, and a review found nothing open. Dates are not promised; the order is.
 
-| Milestone | Contents | State |
+| Version | Contents | State |
 |---|---|---|
-| 1 Core | Who-Is, I-Am, ReadProperty, simple values, devices behind routers | done |
-| 2 Library | package `bacnet`, deliberate public interface, typed errors, docs, licence | done |
-| 3 Reading well | all value types, constructed values, ReadPropertyMultiple, segmented answers, second reference device | done |
-| 4 Whole networks | BBMD and foreign device, Who-Is ranges, Who-Has, routers, several requests at once | done |
-| 5 Writing | WriteProperty with priority, and release (Null); only what the caller asks for, never by itself | done |
-| 7 Living data | ReadRange for trend logs, COV subscriptions, alarms and events (read, receive, acknowledge), reading schedules and calendars (done) | done |
-| 6 A simulated device for your tests | `bacnet.Fake`: a public simulated network with devices that users put under their own tests (search, read, ReadPropertyMultiple, writes with a priority array, silent, late, refusing, small APDU; no COV, alarms, trend logs or schedules yet) | done |
-| Open | MS/TP (serial port, exact timing); BACnet/SC (Blood's TLS has no client certificates) | - |
+| 0.1.0 | Reading: search, all value types, many properties at once, segments, BBMD, routers, Who-Has, several devices at once | done |
+| 0.2.0 | Writing, COV, alarms, logs, schedules, setting the time, names, `bacnet.Fake` | done |
+| **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | **next** |
+| **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | planned; its trial runs beside 0.3.0 |
+| 0.5.0 Files | reading files, then writing them | planned |
+| 0.6.0 Managing a device | restart, silencing, backup and restore, creating and deleting objects, single list elements | planned |
+| 0.7.0 Being a device | offering values of one's own to the network | planned |
+| 0.8.0 IPv6 | BACnet/IPv6 (annex U) | planned |
+| 1.0.0 | a stable public interface | when [its conditions](#before-100) are met |
 
-Milestones 1 to 4 are in version 0.1.0, the others and the list below in 0.2.0. The controller of bacnetio and the server of bacnet-stack answer
-Who-Has as independent checks. No independent router was at hand: the installed bacnet-stack 1.8.0 has only its
-server built, so the reader's `routers` is checked against a router made of `socat` and a shell script, and the
-standard's bytes in the unit tests. Building the router program of bacnet-stack (run only, its source not read)
-is a task for whoever has the build.
+A try with **real devices** does not wait for a version: it comes as soon as there is a test setup
+([issue 4](https://github.com/Wobi848/bacnet.blood/issues/4)), and what it finds goes before everything planned here.
 
-## After these milestones
+### 0.3.0 Reach and follow
 
-In this order, after the milestones of the table above:
+Nothing in it changes a value in a device. In this order:
 
-1. **Names instead of numbers** (done, [names](names.md)): the properties of the standard by name, engineering units and the states of the standard,
-   so that a program shows `°C` and not `62`. Not yet: reading the state texts and the active and inactive texts from the device.
-2. **Writing schedules** and calendars (done, [schedules](schedules.md#writing)): the week, the exceptions, the effective period, the default value and the dates of a Calendar. Not yet: List_Of_Object_Property_References, Priority_For_Writing, segmented requests, AddListElement and RemoveListElement. `Schedule.value_at` is unchanged.
-3. **WritePropertyMultiple** (done, [writing](writing.md#several-writes-in-one-request)): several values in one request, with a state for each write. Not yet: a fallback to single writes (the caller decides), a Fake device without the service.
-4. **Setting the time** of devices (done, [time](time.md)): `send_local_time` and `send_utc_time` to one device, no answer pretended. Not: to many devices at once (left out on purpose, the reason is on that page), a check helper beyond reading the clock back.
-5. **Event logs** (done, [trend logs](trend-logs.md#event-logs)), read like trend logs with the same cursor. Not: setting up a log, the Audit Log.
+1. **An independent router in the tests**: a router program of bacnet-stack, run without reading its source, between a search
+   and a device. Until now only a router made of `socat` and a shell script has answered. A first try built the program, but
+   it answered nothing; when none can be made to work, that is written down and the version goes on without it.
+2. **Finding the router.** A device on another network is reached without the caller naming the router: the library asks
+   which router leads to the network (`search_routers` has the messages) and says so when none or several answer.
+3. **COV of one property** (SubscribeCOVProperty): a chosen property, with an increment of the caller's choice. The rules of
+   `subscribe_cov` hold: only when called, never without an end.
+4. **COV in `Fake`**, so that users can test a program that follows values.
 
-All five points of this list are done.
+### 0.4.0 MS/TP
 
-A try with **real devices** on a test setup comes as soon as there is one, whatever is being built then: so far
-everything has been checked against simulators only.
+Many controllers are only on an RS-485 trunk, so this is needed. The library stays plain Blood, without C. Blood 0.0.26 has no
+call for the speed of a serial port, but it opens a device file and waits on it; `stty` can set the port before.
 
-Later, in no order yet:
+1. **The trial**, before anything is promised: a small program opens a serial port, reads and writes frames, and measures
+   how late it answers. A master has to answer a poll or a token within 15 ms (T_usage_delay, clause 9.5.6). The answer is yes, no, or
+   up to which speed. When it is no, the ways left are written down here for a decision: a small package of its own with
+   `ffi` beside the library, or a router between the trunk and the IP network, which works today.
+2. **The frames** (clause 9.3) with both checksums, as bytes, without a port.
+3. **The master node** (clause 9.5): token, poll for master, lost token, a second station with the same address. A mistake here
+   disturbs the whole trunk, so the program listens first and joins only when the caller asks.
+4. **`Wire` over MS/TP**, so that search, read and write work as they do over IP, and the reader has an option for it.
 
-- restarting a device and silencing it (ReinitializeDevice, DeviceCommunicationControl)
-- creating and deleting objects
-- reading and writing files (AtomicReadFile, AtomicWriteFile), which the backup of a controller needs
-- COV of a single property (SubscribeCOVProperty)
-- reaching a device behind a router without naming the router
-- IPv6
+Checked over a pseudo-terminal against `simulated_mstp` of bacnetio and an MS/TP program of bacnet-stack, then on a test bench
+with a USB RS-485 adapter: only that shows the timing of a real trunk.
 
-Big pieces, each with a plan of its own first:
+### 0.5.0 Files
 
-- **Being a device**: offering values of one's own to the network (a server). `bacnet.Fake` is not that: it answers only what a client of this library asks, in memory, and opens nothing.
-- **MS/TP** over a serial port: whether plain Blood is exact enough in time has to be tried first.
-- **BACnet/SC**: waits until Blood's TLS takes client certificates. The library stays plain Blood, without C.
+1. **Reading** (AtomicReadFile), by position and by record, piece by piece within the APDU of the device.
+2. **Writing** (AtomicWriteFile), under the rules of [writing](writing.md): sent once, and an answer that did not come is
+   `Unconfirmed`, not a failure.
+
+### 0.6.0 Managing a device
+
+The calls that disturb a device most, so each says in its name what it does, goes to one named device, and is sent once.
+
+1. **Restart and silencing** (ReinitializeDevice, DeviceCommunicationControl), silencing always with a time limit.
+2. **Backup and restore** of a device's configuration, made of the restart service and the files of 0.5.0.
+3. **Creating and deleting objects** (CreateObject, DeleteObject).
+4. **Single list elements** (AddListElement, RemoveListElement).
+
+### 0.7.0 Being a device
+
+A plan of its own comes first. The first step is small: a device object and a few values that others can find, read and follow; writing
+to it only where the program allows it. `bacnet.Fake` is not that: it answers only what a client of this library asks, in
+memory, and opens nothing. What `Fake` knows about answering is reused where it fits.
+
+### 0.8.0 IPv6
+
+A second network layer beside `Wire.Udp`. It needs a plan of its own first: the addresses in the public types are the
+hard part, because nothing public may break.
+
+### Before 1.0.0
+
+- Real devices of at least two makers were read, and what was found is fixed.
+- Blood itself promises compatibility, or the library says which compiler versions it holds for.
+- Every public name was looked at once more; what is deprecated by then is removed only in this step.
+
+### What each step can be checked against
+
+What the reference devices say they support (`Protocol_Services_Supported`), asked on 2026-12-29. It is what they claim;
+whether it works shows when the tests are written.
+
+| Service | bacnetio's simulators | server of bacnet-stack 1.8.0 |
+|---|---|---|
+| SubscribeCOVProperty | yes | no |
+| AtomicReadFile, AtomicWriteFile | yes | yes |
+| ReinitializeDevice, DeviceCommunicationControl | yes | yes |
+| CreateObject, DeleteObject | yes | yes |
+| AddListElement, RemoveListElement | yes | no |
+
+Where only one answers, the page of the feature says so.
+
+### Without a version
+
+- **Left for contributors**: the [first issues](first-issues.md).
+- **Small gaps**, taken along when their file is open anyway: reading the state texts of a device, List_Of_Object_Property_References
+  and Priority_For_Writing of a schedule, SubscribeCOVPropertyMultiple, GetEnrollmentSummary, the Audit Log.
+- **Open: BACnet/SC.** Every hub demands a client certificate, and no call for one was found in the TLS of Blood 0.0.26. It gets a
+  version when Blood has it; the library stays plain Blood, without C.
+- **Left out on purpose**: setting the time of many devices at once ([time](time.md)), and a fallback of `write_many` to single writes (the caller decides).
 
 ## Tests
 
