@@ -113,8 +113,10 @@ test "a file the device does not have is created" {
 test "a file that cannot be emptied and stays longer fails the restore, which is aborted" {
     let device = sim_backup()
     device.fixed_size = true
-    let (word, mode, states, _) = restore_of(device, wanted_backup(), .SameDevice)
+    let (word, mode, states, writes) = restore_of(device, wanted_backup(), .SameDevice)
     assert word == "files 1, other size 17 700, left" && mode == 0 && states == [4, 6]
+    // only the refused try to empty it: nothing is written over the longer file
+    assert writes == 1
 }
 
 test "a file that cannot be emptied but grows is written" {
@@ -126,11 +128,23 @@ test "a file that cannot be emptied but grows is written" {
     assert word == "restored, left"
 }
 
-test "a file of the other access fails the restore" {
+test "a file of the other access is found before the restore starts, also behind one that fits" {
     let backup = wanted_backup()
     backup.files = [BackupFile { file: object_of(10, 1), content: .Records(two_backed_records()) }]
     let (word, mode, states, writes) = restore_of(sim_backup(), backup, .SameDevice)
-    assert word == "files 1, other access, left" && mode == 0 && states == [4, 6] && writes == 0
+    assert word == "files 1, other access, not started" && mode == 0 && states.len() == 0 && writes == 0
+
+    let second = wanted_backup()
+    second.files = [BackupFile { file: object_of(10, 1), content: .Octets([1]) }, BackupFile { file: object_of(10, 2), content: .Octets([2]) }]
+    let (later, _, started, written) = restore_of(sim_backup(), second, .AnyDevice)
+    assert later == "files 2, other access, not started" && started.len() == 0 && written == 0
+}
+
+test "a file that is created with the other access fails the restore, which is aborted" {
+    let backup = wanted_backup()
+    backup.files = [BackupFile { file: object_of(10, 9), content: .Records(two_backed_records()) }]
+    let (word, mode, states, _) = restore_of(sim_backup(), backup, .SameDevice)
+    assert word == "files 9, other access, left" && mode == 0 && states == [4, 6]
 }
 
 test "a refused start sends nothing more" {

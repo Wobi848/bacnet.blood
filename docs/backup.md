@@ -28,15 +28,16 @@ device.** What the files mean is the device's own matter: a backup of one firmwa
 
 | | Backup | Restore |
 |---|---|---|
-| before | reads the vendor and model | reads them and compares them with the backup |
+| before | reads the vendor and model | reads them and compares them with the backup; compares how each file is accessed |
 | start | ReinitializeDevice `StartBackup` | ReinitializeDevice `StartRestore` |
 | wait | while Backup_And_Restore_State says preparing | the same |
-| files | reads Configuration_Files and each file whole | creates a File object that is missing, empties each file (File_Size or Record_Count 0) if it holds something, writes it whole, and compares its size |
+| files | reads Configuration_Files and each file whole | creates a File object that is missing, empties each file (File_Size or Record_Count 0) if it holds something, writes it whole unless it stayed longer than the backup's, and compares its size |
 | end | `EndBackup` | `EndRestore` |
 
 A device without Backup_And_Restore_State is waited for as long as its Backup_Preparation_Time or
-Restore_Preparation_Time says. `BackupLimits.max_wait_seconds` (300) bounds the waiting, `BackupLimits.max_octets`
-(16 MiB) what a backup may hold; there are at most `MAX_BACKUP_FILES` (1024) files.
+Restore_Preparation_Time says. `BackupLimits.max_wait_seconds` (300) bounds the waiting: a device that needs longer is
+taken out of the mode again (`BackupCause.NotReady`). `BackupLimits.max_octets`
+(16 MiB) bounds what a backup may hold; there are at most `MAX_BACKUP_FILES` (1024) files.
 
 The rules of [writing](writing.md) hold: the one device you name (never the wildcard, never a broadcast), no segmented
 request, one attempt for each write and each ReinitializeDevice unless `Options.write_attempts` says more.
@@ -75,7 +76,8 @@ bacnet_reader backup save ADDRESS --output FILE [--overwrite] [--password P] [--
 bacnet_reader backup restore ADDRESS FILE [--password P] [--other-device] [--yes] [--bind IP] [--port N]
 ```
 
-Without `--yes` they say what they would do and leave the device alone. A password on the command line is visible to
+Without `--yes` they say what they would do and leave the device alone. The backup file gets the ordinary permissions of a
+new file, so other users of the machine can often read it, and with it the secrets of the device: set `umask 077` first. A password on the command line is visible to
 other users of the machine in its list of processes, and stays in the history of the shell.
 
 ## Tests

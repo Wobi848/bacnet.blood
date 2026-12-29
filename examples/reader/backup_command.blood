@@ -8,7 +8,7 @@ pub enum BackupCommand {
     Save {
         @cli.Command(positional: true, help: "IP address of the device")
         address: str
-        @cli.Command(help: "The file the backup is stored in; it may hold passwords of the device")
+        @cli.Command(help: "The file the backup is stored in; it may hold passwords of the device, and other users may be able to read it (umask)")
         output: str
         @cli.Command(help: "Replace --output if it is there")
         overwrite: bool

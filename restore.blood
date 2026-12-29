@@ -1,7 +1,6 @@
 /// The restore of a device (clause 19.1): `Client.restore_device`. Nothing is written unless the caller calls it.
 namespace bacnet
 
-
 /// Which device a restore may go to.
 @derive(Copy, Eq)
 pub enum RestoreTarget {
@@ -16,7 +15,8 @@ pub enum RestoreTarget {
 /// written whole), and `EndRestore`. **This replaces the configuration of the device**, which may restart to take it.
 ///
 /// First the device is read and compared with the backup (`BackupCause.OtherDevice`, with `RestoreTarget.SameDevice`):
-/// nothing is changed then. Nothing is sent at all for a backup with files that are no File objects or are named twice,
+/// nothing is changed then, nor when a file of the device is accessed in another way than the backup's
+/// (`BackupCause.OtherAccess`). Nothing is sent at all for a backup with files that are no File objects or are named twice,
 /// or with a record that does not fit a request to the device (`BackupStep.Check`).
 ///
 /// Every failure after the start sends `AbortRestore`; `BackupError.mode` says whether that is certain (see
@@ -28,6 +28,7 @@ pub fn Client.restore_device(mut client: Client, device: Device, backup: Backup,
     check_backup_call(device, password)?
     check_restorable(device, backup)?
     if target == .SameDevice { check_same_device(mut client, device, backup)? }
+    check_access(mut client, device, backup)?
     enter_mode(mut client, device, .Restoring, password, limits)?
     let file: Option<ObjectId> = .None
     let failed: Option<BackupCause> = .None
@@ -82,6 +83,23 @@ priv fn check_same_device(mut client: Client, device: Device, backup: Backup) ne
     }
 }
 
+/// Compares the access of every file before the restore starts, so that a file that cannot be written is not found behind
+/// others that already were. A file the device does not show now (it may be missing, or be there only in restore mode)
+/// is looked at again when it is written.
+priv fn check_access(mut client: Client, device: Device, backup: Backup) needs { Wire } fails { BackupError } {
+    for entry in backup.files {
+        let failed: Option<BackupCause> = .None
+        try {
+            if is_read_by_record(mut client, device, entry.file)? != (entry.content is .Records(_)) { failed = .Some(.OtherAccess) }
+        } catch {
+            std.sys.IoError { path, kind } => failed = .Some(.Network(std.sys.IoError { path, kind }))
+            Error.NoAnswer => failed = .Some(.Failed(Error.NoAnswer))
+            _ => {}
+        }
+        if failed is .Some(cause) { fail BackupError { step: .Files, file: .Some(entry.file), cause: cause.clone(), mode: .NotStarted } }
+    }
+}
+
 /// A file of the device that does not fit the backup.
 priv struct BackupMismatch {
     priv cause: BackupCause
@@ -106,7 +124,9 @@ priv fn write_back(mut client: Client, device: Device, entry: BackupFile) needs 
         .Octets(octets) => octets.len()
         .Records(records) => records.len()
     }
-    empty_file(mut client, device, entry.file, size_property)?
+    let left = empty_file(mut client, device, entry.file, size_property)?
+    // what is written would only cover its beginning
+    if left > length { fail BackupMismatch { cause: .OtherSize { expected: length, found: left } } }
     if length > 0 {
         let report = match entry.content {
             .Octets(octets) => client.write_file(device, entry.file, .At(0), octets.view_of())?
@@ -130,11 +150,17 @@ priv fn make_file(mut client: Client, device: Device, file: ObjectId) needs { Wi
     }
 }
 
-/// Writes 0 to the size of a file that holds something. A device that does not let it be written keeps its content; the
-/// size afterwards shows whether that matters.
-priv fn empty_file(mut client: Client, device: Device, file: ObjectId, size_property: u32) needs { Wire } fails { std.sys.IoError, Error } {
-    if file_size(mut client, device, file, size_property)? == 0 { return }
-    let _ = client.write(device, file, size_property, .None, [Value.Unsigned(0)], .None) ?? .Unconfirmed
+/// Writes 0 to the size of a file that holds something, and returns the size it has then. A device that does not let it
+/// be written keeps its content; the size shows whether that matters.
+priv fn empty_file(mut client: Client, device: Device, file: ObjectId, size_property: u32) -> u64 needs { Wire } fails { std.sys.IoError, Error } {
+    if file_size(mut client, device, file, size_property)? == 0 { return 0 }
+    try {
+        let _ = client.write(device, file, size_property, .None, [Value.Unsigned(0)], .None)?
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        _ => {}
+    }
+    file_size(mut client, device, file, size_property)?
 }
 
 priv fn file_size(mut client: Client, device: Device, file: ObjectId, size_property: u32) -> u64 needs { Wire } fails { std.sys.IoError, Error } {

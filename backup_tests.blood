@@ -125,6 +125,20 @@ test "a device that goes on preparing is given up after the caller's limit, and 
     assert final_count(move mode) == 0
 }
 
+test "a preparation time longer than the caller's limit is not taken for ready" {
+    let device = sim_backup()
+    device.has_state = false
+    device.preparation_seconds = 6
+    let mode = counted()
+    let word = ""
+    provide { Wire.Backed(device, mode) } {
+        let client = Client.new()
+        word = backup_word(mut client, backed_device(), BackupLimits { max_octets: 10_000, max_wait_seconds: 5 })
+    }
+    assert word == "prepare, not ready 99, left"
+    assert final_count(move mode) == 0
+}
+
 test "a refused start is not followed by an end: the mode may be someone else's" {
     let device = sim_backup()
     device.start = .Refuses

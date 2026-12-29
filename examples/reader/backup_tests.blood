@@ -16,3 +16,9 @@ test "what a file of a backup holds is counted" {
     assert content_text(.Octets([1, 2])) == "2 octets"
     assert content_text(.Records([])) == "0 records"
 }
+
+test "a device that did not get ready is told by its state" {
+    let failed = bacnet.BackupError { step: bacnet.BackupStep.Prepare, file: .None, cause: bacnet.BackupCause.NotReady(.Some(6)), mode: bacnet.DeviceMode.Left }
+    assert std.text.contains(backup_problem(failed, "restore"), "it says that the restore failed")
+    assert std.text.contains(not_ready_text(.None), "longer to prepare")
+}

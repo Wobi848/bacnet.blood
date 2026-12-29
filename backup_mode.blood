@@ -49,7 +49,8 @@ pub enum BackupCause {
     /// The socket failed.
     Network(std.sys.IoError)
     /// The device did not get ready: its Backup_And_Restore_State was something else than preparing or performing, or
-    /// it was still preparing after `BackupLimits.max_wait_seconds`.
+    /// it was still preparing after `BackupLimits.max_wait_seconds`. `.None`: it has no such property and names a
+    /// preparation time longer than that.
     NotReady(Option<u64>)
     /// Restore: the device is not the one the backup was made from; this is what it is.
     OtherDevice { device: ObjectId, vendor: u32, model: str }
@@ -200,8 +201,9 @@ priv fn await_ready(mut client: Client, device: Device, procedure: Procedure, li
     }
 }
 
-/// Backup_Preparation_Time or Restore_Preparation_Time, in seconds; a device that names none is ready.
-priv fn wait_without_state(mut client: Client, device: Device, procedure: Procedure, longest: u64) needs { Wire } fails { std.sys.IoError, Error } {
+/// Backup_Preparation_Time or Restore_Preparation_Time, in seconds; a device that names none is ready. One that names
+/// more than `longest` is not waited for: it would not be ready then.
+priv fn wait_without_state(mut client: Client, device: Device, procedure: Procedure, longest: u64) needs { Wire } fails { std.sys.IoError, Error, NotReady } {
     let property: u32 = if procedure == .BackingUp { 339 } else { 341 }
     let seconds: u64 = 0
     try {
@@ -211,7 +213,9 @@ priv fn wait_without_state(mut client: Client, device: Device, procedure: Proced
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
         error => if !error.is_unknown_property() { fail error }
     }
-    pause(mut client, std.num.min(seconds.saturating_mul(PREPARATION_LOOK_NS), longest))?
+    let needed = seconds.saturating_mul(PREPARATION_LOOK_NS)
+    if needed > longest { fail NotReady { state: .None } }
+    pause(mut client, needed)?
 }
 
 /// Lets `duration_ns` pass. Notifications that arrive are kept as during a request; everything else is dropped.

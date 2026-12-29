@@ -95,10 +95,21 @@ priv fn backup_problem(failure: bacnet.BackupError, procedure: str) -> str {
     let cause = match failure.cause {
         .Failed(error) => error.show()
         .Network(error) => network_problem(error.kind, error.path)
-        .NotReady(_) => "the device did not get ready"
+        .NotReady(state) => not_ready_text(state)
         .OtherDevice { device, vendor, model } => "this is another device: ${device.show()}, vendor $vendor, ${model.clone()}; --other-device restores into it all the same"
         .OtherAccess => "the device's file is accessed in another way than the backup's"
         .OtherSize { expected, found } => "the file has $found where the backup has $expected: the device does not let it be emptied"
     }
     "the $procedure failed at $step$file: $cause; ${mode_text(failure.mode, procedure)}"
+}
+
+/// Backup_And_Restore_State of a device that did not get ready.
+priv fn not_ready_text(state: Option<u64>) -> str {
+    match state {
+        .None => "it needs longer to prepare than is waited for"
+        .Some(1) | .Some(2) => "it was still preparing when the time was up"
+        .Some(5) => "it says that the backup failed"
+        .Some(6) => "it says that the restore failed"
+        .Some(number) => "it is not in the mode (Backup_And_Restore_State $number)"
+    }
 }
