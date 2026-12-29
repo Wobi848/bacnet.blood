@@ -1,0 +1,30 @@
+/// The two commands that take part in the trunk: reading through the library's client, and only answering.
+namespace mstp_trial
+
+/// Searches the trunk as `station`, and reads the name and the present value of analog input 1 of each device.
+pub fn read_points(port: std.os.Fd, station: u8) needs { std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, bacnet.Error, bacnet.ObjectIdError } {
+    let input = bacnet.ObjectId.new(ANALOG_INPUT, 1)?
+    provide { Mstp(port, station) } {
+        let client = bacnet.Client.new()
+        client.options.max_apdu = TRUNK_APDU_OCTETS
+        client.options.timeout_ns = REQUEST_TIMEOUT_NS
+        let devices = bacnet.search(address_of(BROADCAST), .Broadcast, SEARCH_WAIT_NS)?
+        std.sys.Stdio.write_out("${devices.len()} device(s) found\n")?
+        for device in devices {
+            let name = client.read_name(device, input)?
+            let value = client.read(device, input, bacnet.PROPERTY_PRESENT_VALUE, .None)?
+            std.sys.Stdio.write_out("station ${station_of(device.address)}, ${device.id.show()}, ${input.show()}: $name = ${bacnet.Value.show_list(value)}\n")?
+        }
+    }
+}
+
+/// Takes part in the trunk as `station` for `seconds`: answers polls and passes the token on.
+pub fn answer(port: std.os.Fd, station: u8, seconds: u64) needs { std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Mstp(port, station) } {
+        std.sys.Stdio.write_out("ready\n")?
+        let end = bacnet.Wire.now().saturating_add(seconds.saturating_mul(1_000_000_000))
+        while bacnet.Wire.now() < end {
+            let _ = bacnet.Wire.receive(end.saturating_sub(bacnet.Wire.now()))?
+        }
+    }
+}
