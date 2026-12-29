@@ -5,7 +5,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000
 /// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
 const MAX_WAIT_SECONDS: u64 = 3600
 
-/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates` and `write-file` are told to, and only with `--yes`.
+/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates`, `write-file`, `restart`, `silence` and `wake` are told to, and only with `--yes`.
 @derive(cli.Command)
 pub enum Command {
     /// List the devices that answer a bacnet.search
@@ -327,6 +327,51 @@ pub enum Command {
         @cli.Command(help: "The largest local file taken", default: "16777216")
         max_octets: u64
         @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Restart one device (ReinitializeDevice); sends only with --yes
+    Restart {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "coldstart or warmstart")
+        kind: str
+        @cli.Command(help: "The password the device asks for, 1 to 20 characters; it is sent unencrypted")
+        password: Option<str>
+        @cli.Command(help: "Really send it. Without it nothing is changed: the command says what it would send")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Silence one device for a time (DeviceCommunicationControl): it sends nothing of its own; sends only with --yes
+    Silence {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(help: "How long, 1 to 65535 minutes; required, after it the device talks again")
+        minutes: Option<u16>
+        @cli.Command(help: "Stop all communication, not only what the device starts itself (newer devices refuse this)")
+        all: bool
+        @cli.Command(help: "The password the device asks for, 1 to 20 characters; it is sent unencrypted")
+        password: Option<str>
+        @cli.Command(help: "Really send it. Without it nothing is changed: the command says what it would send")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Let a silenced device communicate again; sends only with --yes
+    Wake {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(help: "The password the device asks for, 1 to 20 characters; it is sent unencrypted")
+        password: Option<str>
+        @cli.Command(help: "Really send it. Without it nothing is changed: the command says what it would send")
         yes: bool
         @cli.Command(help: "Own address to send from", default: "0.0.0.0")
         bind: str

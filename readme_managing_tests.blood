@@ -1,0 +1,19 @@
+/// The code of docs/managing.md, compiled and run here; `readme_tests.blood` checks that the page shows it word for word.
+namespace bacnet
+
+fn quiet_for_ten_minutes(mut client: bacnet.Client, device: bacnet.Device, password: str) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.disable_initiation(device, 10, .Some(password.clone()))?
+}
+
+fn wake_and_restart(mut client: bacnet.Client, device: bacnet.Device, password: str) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let _ = client.enable_communication(device, .Some(password.clone()))?
+    client.reinitialize_device(device, bacnet.ReinitializedState.Warmstart, .Some(password.clone()))?
+}
+
+test "the managing example silences a device, wakes it and restarts it" {
+    provide { Wire.Managed(.Accepts) } {
+        let client = Client.new()
+        assert quiet_for_ten_minutes(mut client, managed_device(), "secret")? == .Accepted
+        assert wake_and_restart(mut client, managed_device(), "secret")? == .Accepted
+    }
+}

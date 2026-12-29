@@ -72,6 +72,11 @@ bacnet_reader calendar-dates ADDRESS calendar,1 "2026-12-25,2026-12-24..2027-01-
 # list the objects of one device: type and instance, name, present value, and the present value in words (with its unit)
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
 
+# restart, silence for so many minutes, wake again: sends only with --yes (docs/managing.md)
+bacnet_reader restart ADDRESS coldstart|warmstart [--password P] [--yes] [--bind IP] [--port N]
+bacnet_reader silence ADDRESS --minutes N [--all] [--password P] [--yes] [--bind IP] [--port N]
+bacnet_reader wake ADDRESS [--password P] [--yes] [--bind IP] [--port N]
+
 # write one value (read first; writes only with --yes) and take it back at a priority (writes Null; the priority is always named)
 bacnet_reader write ADDRESS TYPE,INSTANCE VALUE [--priority N] [--property P] [--yes] [--bind IP] [--port N]
 bacnet_reader release ADDRESS TYPE,INSTANCE --priority N [--yes] [--bind IP] [--port N]
@@ -130,7 +135,7 @@ bacnet_reader write-many ADDRESS WRITE... [--priority N] [--yes] [--bind IP] [--
 
 ## Writing
 
-`write` and `release` change a device, so they ask first (as `write-file` does, [files](files.md#from-the-command-line)). Without `--yes` they read the property, print one line
+`write` and `release` change a device, so they ask first (as `write-file` does, [files](files.md#from-the-command-line), and `restart`, `silence` and `wake`, [managing](managing.md#from-the-command-line)). Without `--yes` they read the property, print one line
 `will write`, the object, the property, the value and the priority, say on stderr that nothing was written, and stop.
 With `--yes` they write, then print `before`, `accepted` and `after` (the value read again after the write), one line each.
 
