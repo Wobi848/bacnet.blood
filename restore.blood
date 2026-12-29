@@ -89,13 +89,20 @@ priv fn check_same_device(mut client: Client, device: Device, backup: Backup) ne
 priv fn check_access(mut client: Client, device: Device, backup: Backup) needs { Wire } fails { BackupError } {
     for entry in backup.files {
         let failed: Option<BackupCause> = .None
-        try {
-            if is_read_by_record(mut client, device, entry.file)? != (entry.content is .Records(_)) { failed = .Some(.OtherAccess) }
+        let fits = try {
+            is_read_by_record(mut client, device, entry.file)? == (entry.content is .Records(_))
         } catch {
-            std.sys.IoError { path, kind } => failed = .Some(.Network(std.sys.IoError { path, kind }))
-            Error.NoAnswer => failed = .Some(.Failed(Error.NoAnswer))
-            _ => {}
+            std.sys.IoError { path, kind } => {
+                failed = .Some(.Network(std.sys.IoError { path, kind }))
+                true
+            }
+            Error.Device { .. } => true
+            error => {
+                failed = .Some(.Failed(move error))
+                true
+            }
         }
+        if !fits { failed = .Some(.OtherAccess) }
         if failed is .Some(cause) { fail BackupError { step: .Files, file: .Some(entry.file), cause: cause.clone(), mode: .NotStarted } }
     }
 }
@@ -154,11 +161,12 @@ priv fn make_file(mut client: Client, device: Device, file: ObjectId) needs { Wi
 /// be written keeps its content; the size shows whether that matters.
 priv fn empty_file(mut client: Client, device: Device, file: ObjectId, size_property: u32) -> u64 needs { Wire } fails { std.sys.IoError, Error } {
     if file_size(mut client, device, file, size_property)? == 0 { return 0 }
-    try {
-        let _ = client.write(device, file, size_property, .None, [Value.Unsigned(0)], .None)?
+    let _ = try {
+        client.write(device, file, size_property, .None, [Value.Unsigned(0)], .None)?
     } catch {
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
-        _ => {}
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } => WriteOutcome.Unconfirmed
+        _ => ?
     }
     file_size(mut client, device, file, size_property)?
 }

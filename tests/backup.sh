@@ -122,7 +122,13 @@ run_reader 47808 backup save --output "$work/plant.backup" --yes
     fail "a backup of the plant: $(cat "$work/out" "$work/err")"
 run_reader 47808 backup restore "$stored" --yes
 [ "$code" -ne 0 ] && grep -q "this is another device" "$work/err" || fail "the backup of another device: $(cat "$work/out" "$work/err")"
+# the plant's file is read by record, the backup holds octets: found before the restore starts
 run_reader 47808 backup restore "$stored" --other-device --yes
+[ "$code" -ne 0 ] && grep -q "accessed in another way than the backup's; the device was not put into restore mode" "$work/err" ||
+    fail "a file of the other access: $(cat "$work/out" "$work/err")"
+# a backup without a file, so that the start itself is reached: device 1001, vendor 7, no model name
+printf 'BACBKUP1\002\000\003\351\000\000\000\007\000\000\000\000\000\000\000\000' >"$work/empty.backup"
+run_reader 47808 backup restore "$work/empty.backup" --other-device --yes
 [ "$code" -ne 0 ] && grep -q "service-request-denied; the device was not put into restore mode" "$work/err" ||
     fail "a restore into the plant: $(cat "$work/out" "$work/err")"
 echo "device 1001: refuses backup and restore; the backup of another device not restored without --other-device"
