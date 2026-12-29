@@ -8,6 +8,8 @@
 # below are where the maintainer has them (see docs/testing.md for how to get them).
 simulators=${BACNET_SIMULATORS:-$HOME/.cache/bacnet-blood-simulators/debug}
 stack_server=${BACNET_STACK:-$HOME/.cache/bacnet-stack}/bin/bacserv
+# optional: the part that needs it says so and passes without it
+router_program=${BACNET_ROUTER:-$HOME/.cache/bacnet-stack-router/bin/router}
 simulator_programs="examples/simulated_plant examples/simulated_controller bacnetio"
 
 fail() {

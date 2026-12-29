@@ -65,8 +65,8 @@ does not use it.
 tests/simulators.sh
 ```
 
-builds the example `bacnet_reader`, then runs seven parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh` and `tests/clock.sh`. It takes
+builds the example `bacnet_reader`, then runs nine parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh` and `tests/clock.sh`. It takes
 about a minute and a half. It first lists everything this machine lacks, then stops.
 
 What it needs:
@@ -76,6 +76,7 @@ What it needs:
 | `unshare`, `nsenter`, `ip`, `ss` (util-linux, iproute2), `socat`, `awk`, `od`, `timeout`, `curl` | the namespaces, the networks in them, real broadcasts, the checks | your package manager; `unshare -Urn true` has to work, so unprivileged user and network namespaces have to be allowed |
 | the simulators of [bacnetio](https://github.com/Wobi848/bacnetio): `examples/simulated_plant`, `examples/simulated_controller` and `bacnetio`, built | two simulated devices, and the reference that `scan` and `read` are compared with | clone the repository and build them with Rust (`cargo build --bin bacnetio --example simulated_plant --example simulated_controller`); the folder to give is its `target/debug` |
 | [bacnet-stack](https://github.com/bacnet-stack/bacnet-stack) 1.8.0, its server `bacserv` built | a third device (and, in `tests/subnets.sh`, a BBMD) written by someone else | check out the tag `bacnet-stack-1.8.0` and build the server there (`make -C apps server`); the folder to give is the repository folder, which then holds `bin/bacserv` |
+| optional: the router program of the same bacnet-stack, and `nft` (nftables) | `tests/routers.sh`, a router written by someone else; without them that part says that it is skipped | see [The router program](#the-router-program) |
 
 bacnet-stack is under the GPL. This repository only **runs** it as a program, and its sources are not read or
 copied (see [CONTRIBUTING.md](../CONTRIBUTING.md)). The commands above are what the maintainer's build logs
@@ -89,12 +90,40 @@ no other machine:
 |---|---|---|
 | `BACNET_SIMULATORS` | `~/.cache/bacnet-blood-simulators/debug` | the folder that holds `bacnetio` and `examples/simulated_plant` and `examples/simulated_controller` |
 | `BACNET_STACK` | `~/.cache/bacnet-stack` | the folder of bacnet-stack, which holds `bin/bacserv` |
+| `BACNET_ROUTER` | `~/.cache/bacnet-stack-router/bin/router` | the router program of bacnet-stack (optional) |
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`).
+
+### The router program
+
+It is not part of the server build and needs libconfig (on Debian `libconfig-dev`). In a copy of the bacnet-stack
+folder, so that the built server is left alone:
+
+```sh
+make clean
+make OPTIMIZATION=-O0 router    # gives bin/router
+```
+
+**Build it without optimisation.** With the Makefile's default (`-Os`, seen with 1.8.0) the router starts and binds its
+sockets but does not work: its threads for the ports are busy all the time, what arrives stays unread in the socket, and
+nothing is announced or answered. Built with `-O0` or `-O1` it answers. Its sources were not read, so why is not known.
+The router also leaves System V message queues behind when it is stopped; `tests/routers.sh` runs it in an IPC namespace
+of its own.
 
 ## What the parts check
+
+`tests/routers.sh` puts the router program of bacnet-stack 1.8.0 between `bacnet_reader` (network 1) and the server of
+bacnet-stack (device 3005, network 2), with no IP route between the two. It checks that `routers` lists the router with
+network 2, asked at its address and by broadcast, for every network and for network 2, and none for network 7; that
+`scan --network 2` finds the device behind it, with the router's address and network 2, and its name (which the reader
+reads with a ReadProperty through the router), and `scan --network 7` nothing; and that `find` by name (Who-Has) is
+answered through it. The router binds only its unicast addresses, so nftables in its namespace rewrites the destination
+of broadcasts to them (without NAT), otherwise it hears none. **Not checked against it:** a `read` through the router
+(the reader's `read` takes the device's own IP address), writing, segments, a second router, Reject-Message-To-Network.
+The router announces both networks on network 1 when it starts, so the script waits for that before it asks.
+
 
 `tests/devices.sh` starts `simulated_plant` (device 1001 AHU-01) and
 `simulated_controller` (device 21) and the server of
@@ -175,10 +204,10 @@ Broadcast Distribution Table, that a silent BBMD is reported, that out-of-range 
 a search of one remote network, with hops and a range, the question for routers to one network and the Who-Has for a name arrive as the
 standard encodes them, and that the reader deletes its entry at the BBMD also when its output cannot be
 written (`/dev/full`) and when the search fails (a BBMD of `socat` and a shell script that registers the host and refuses to
-distribute; there the BBMD sees registration, search and deletion in that order). That the deletion comes before the first line of output is not tested; the code does it in that order. The router program of bacnet-stack is not built here (only its server), so there is no independent BACnet router: `routers` is checked against a
+distribute; there the BBMD sees registration, search and deletion in that order). That the deletion comes before the first line of output is not tested; the code does it in that order. An independent BACnet router is in `tests/routers.sh`; here, where it is not needed, `routers` is checked against a
 router made of `socat` and a shell script, which proves what the reader sends, hears and shows, not that the standard is read right;
 that is for the unit tests with the bytes of the standard. Who-Has is checked against the independent implementations: the controller of
-bacnetio and the server of bacnet-stack answer `find` by name and by identifier. Answers from behind a router are covered by the unit tests only. Both servers answered the search
+bacnetio and the server of bacnet-stack answer `find` by name and by identifier. Both servers answered the search
 directly, not as Forwarded-NPDU: the relaying of an answer by the BBMD is covered by the BBMD in memory
 (`memory/bbmd_tests.blood`), which accepts, refuses, stays silent, forgets and lets a registration run out.
 
