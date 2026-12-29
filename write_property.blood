@@ -2,7 +2,7 @@
 /// Nothing is written unless the caller calls one of them.
 namespace bacnet
 
-/// What a write came to when the device could be asked. A device that refused, rejected or aborted it is an
+/// What a write (or an acknowledgement of an alarm) came to when the device could be asked. A device that refused, rejected or aborted it is an
 /// `Error`, not an outcome.
 @derive(Copy, Eq)
 pub enum WriteOutcome {

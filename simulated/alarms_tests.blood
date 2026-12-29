@@ -17,12 +17,14 @@ pub enum SimAlarms {
     EmptyMore
     /// No alarms at all.
     Nothing
-    /// An Error PDU for everything.
+    /// An Error PDU for GetEventInformation and for GetAlarmSummary.
     Refuses
     /// GetEventInformation is rejected as an unrecognized service; GetAlarmSummary lists the alarms.
     OldDevice
     /// GetEventInformation is refused with "service request denied"; GetAlarmSummary lists the alarms.
     DeniesInformation
+    /// GetEventInformation is refused with "device, operational problem"; GetAlarmSummary lists the alarms.
+    Troubled
     /// Both services are rejected.
     KnowsNeither
     /// No answer.
@@ -43,6 +45,8 @@ pub enum SimAlarms {
     NotifiesStrays
     /// ... more notifications than may wait.
     NotifiesFlood
+    /// The alarms of `Lists`, and an event notification (confirmed, process 7) that waits from the start.
+    Notifying
     /// AcknowledgeAlarm is accepted.
     Accepts
     /// AcknowledgeAlarm is refused.
@@ -131,7 +135,7 @@ priv fn alarm_datagram(move frame: Vec<u8>) -> Datagram {
 priv fn information_answers(behaviour: SimAlarms, requests: u64, frame: [u8]) -> Vec<Datagram> {
     let invoke = invoke_of(frame)
     match behaviour {
-        .Lists | .Accepts | .RefusesAcknowledgement => [alarm_datagram(information_frame(invoke, listed_entries(), false))]
+        .Lists | .Notifying | .Accepts | .RefusesAcknowledgement => [alarm_datagram(information_frame(invoke, listed_entries(), false))]
         .Paged => [alarm_datagram(paged_answer(invoke, asked_after(frame)))]
         .Repeats => [alarm_datagram(information_frame(invoke, [listed_entries()[0].clone()], true))]
         .Endless => {
@@ -142,6 +146,7 @@ priv fn information_answers(behaviour: SimAlarms, requests: u64, frame: [u8]) ->
         .Nothing => [alarm_datagram(information_frame(invoke, [], false))]
         .Refuses => [alarm_datagram(write_error_of(invoke, 29))]
         .OldDevice | .KnowsNeither => [alarm_datagram(reject(invoke))]
+        .Troubled => [alarm_datagram(to_client(.None, [0x50u8, invoke, 29, 0x91, 0, 0x91, 25]))]
         .DeniesInformation => [alarm_datagram(to_client(.None, [0x50u8, invoke, 29, 0x91, 5, 0x91, 29]))]
         .Silent => []
         .LateStart => if requests == 0 { [] } else { [alarm_datagram(information_frame(invoke, listed_entries(), false))] }
@@ -182,6 +187,11 @@ priv fn notifications_before_list(behaviour: SimAlarms) -> Vec<Datagram> {
     }
 }
 
+/// What is on the network before the client sends anything.
+priv fn waiting_from_start(behaviour: SimAlarms) -> Vec<Datagram> {
+    if behaviour == .Notifying { [alarm_datagram(event_frame(.None, .Some(9), 7, 3))] } else { [] }
+}
+
 /// `frame` without its last octets, with the length of the BACnet/IP frame put right.
 priv fn cut_off(frame: Vec<u8>, kept: u64) -> Vec<u8> {
     let part = frame[0..kept].to_vec()
@@ -193,7 +203,8 @@ priv fn cut_off(frame: Vec<u8>, kept: u64) -> Vec<u8> {
 priv fn summary_answers(behaviour: SimAlarms, frame: [u8]) -> Vec<Datagram> {
     let invoke = invoke_of(frame)
     match behaviour {
-        .OldDevice | .DeniesInformation => [alarm_datagram(summary_frame(invoke))]
+        .OldDevice | .DeniesInformation | .Troubled => [alarm_datagram(summary_frame(invoke))]
+        .Refuses => [alarm_datagram(write_error_of(invoke, 3))]
         .KnowsNeither => [alarm_datagram(reject(invoke))]
         _ => []
     }
@@ -249,10 +260,13 @@ priv struct AlarmerState {
     requests: u64
 }
 
+priv fn new_alarmer_state(behaviour: SimAlarms) -> std.sync.Shared<std.sync.Mutex<AlarmerState>> {
+    std.sync.Shared.new_mutex<AlarmerState>(AlarmerState { now: 0, inbox: waiting_from_start(behaviour), read: 0, requests: 0 })
+}
+
 /// The network with the one device that lists alarms, takes acknowledgements and sends events, at the plant's address.
 pub layer Wire.Alarming(behaviour: SimAlarms): Wire {
-    let state: std.sync.Shared<std.sync.Mutex<AlarmerState>> =
-        std.sync.Shared.new_mutex<AlarmerState>(AlarmerState { now: 0, inbox: [], read: 0, requests: 0 })
+    let state: std.sync.Shared<std.sync.Mutex<AlarmerState>> = new_alarmer_state(behaviour)
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
         std.sync.Shared.with_mutex<AlarmerState, ()>(state) { mut memory =>
             let answers: Vec<Datagram> = []

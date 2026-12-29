@@ -69,14 +69,14 @@ test "a device that says more events and gives none fails" {
     assert word == Error.BadMessage { why: "the device has more events and gives none" }.show() && frames.len() == 1
 }
 
-test "a refusal other than that of the service is the answer, and GetAlarmSummary is not tried" {
+test "a device that refuses both services fails with the first refusal" {
     let (word, frames) = read_alarms_of(.Refuses)
     assert word == Error.Device { class: 5, code: 0 }.show()
-    assert frames.len() == 1
+    assert services_of(frames) == [29, 3]
 }
 
-test "a device that does not know GetEventInformation is asked with GetAlarmSummary, which says less" {
-    for behaviour in [SimAlarms.OldDevice, SimAlarms.DeniesInformation] {
+test "a device that refuses GetEventInformation is asked with GetAlarmSummary, which says less" {
+    for behaviour in [SimAlarms.OldDevice, SimAlarms.DeniesInformation, SimAlarms.Troubled] {
         let (word, frames) = read_alarms_of(behaviour)
         assert word == "analog-input 5 high-limit 1 open; binary-input 2 off-normal 0 open"
         assert services_of(frames) == [29, 3]
