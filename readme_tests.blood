@@ -214,6 +214,24 @@ test "the trend log examples read the records of a log in memory" {
     }
 }
 
+fn follow_an_object(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.subscribe_cov(device, object, 7, 300, true)?
+    let lines: Vec<str> = []
+    while client.next_cov(10_000_000_000)? is .Some(notification) {
+        for value in notification.values { lines.push("${notification.object.show()} ${value.property}: ${bacnet.Value.show_list(value.values)}") }
+    }
+    client.cancel_cov(device, object, 7)?
+    lines
+}
+
+test "the COV example follows an object in memory" {
+    provide { Wire.Subscribed(.Confirms) } {
+        let client = Client.new()
+        let lines = follow_an_object(mut client, cov_device(.Confirms), object_of(2, 5))?
+        assert lines.len() == 1 && lines[0] == "analog-value 5 85: 20"
+    }
+}
+
 /// The pages that may hold a Blood block: the README and every page of docs/ (`tests/structure.sh` sees to it that none is missing).
 priv fn documents() -> Vec<str> {
     [
@@ -222,6 +240,7 @@ priv fn documents() -> Vec<str> {
         "CONTRIBUTING.md"
         "SECURITY.md"
         "docs/blood-notes.md"
+        "docs/cov.md"
         "docs/features.md"
         "docs/first-issues.md"
         "docs/install.md"
@@ -259,8 +278,8 @@ test "every Blood block of the README and of the pages of docs is in this file" 
                 blocks += 1
             }
         }
-        // the README has 7 blocks, the pages 12 more
-        assert blocks >= 19
+        // the README has 7 blocks, the pages 13 more
+        assert blocks >= 20
     }
 }
 

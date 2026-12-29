@@ -1,5 +1,6 @@
 /// The messages this library sends and understands: BACnet/IP (annex J), the network header
-/// (clause 6) and the services Who-Is, I-Am, ReadProperty, ReadPropertyMultiple, ReadRange and WriteProperty, as bytes. It
+/// (clause 6) and the services Who-Is, I-Am, ReadProperty, ReadPropertyMultiple, ReadRange and WriteProperty, as bytes (COV is in
+/// `cov_request.blood`). It
 /// knows no network.
 namespace bacnet
 
@@ -91,6 +92,9 @@ pub enum Answer {
     /// An I-Have: `device` has the object `object`, which it calls `name`; `.None` when the name is in a character set
     /// that is not read (see `Value.Unsupported`).
     IHave { device: ObjectId, object: ObjectId, name: Option<str> }
+    /// A COV notification; `invoke` is the invoke ID of a confirmed one, which its sender wants acknowledged. Whether
+    /// it answers a subscription is for the caller to check; `Client` does.
+    CovNotification { invoke: Option<u8>, notification: CovNotification }
     /// Anything this library did not ask for or does not understand.
     Other
 }
@@ -248,8 +252,10 @@ priv fn take_answer(frame: [u8], mut at: u64) -> Answer fails { BadMessage } {
     if first >> 4 == 1 {
         if second == 0 { return take_i_am(frame, mut at)? }
         if second == 1 { return take_i_have(frame, mut at)? }
+        if second == UNCONFIRMED_COV_NOTIFICATION.to_u64() { return .CovNotification { invoke: .None, notification: take_cov_notification(frame, mut at, false)? } }
         return .Other
     }
+    if first >> 4 == 0 { return take_confirmed_request(frame, mut at, first)? }
     // the second octet of every confirmed answer is the invoke ID; with it known, a body that
     // cannot be read is still an answer to that request
     let invoke = second.to_u8()

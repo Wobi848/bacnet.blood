@@ -135,6 +135,23 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
+    /// Follow the changes of one object (SubscribeCOV) until --seconds pass or Ctrl-C, then cancel the subscription
+    Watch {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The object: TYPE,INSTANCE with the type as a name (analog-input,1) or a number (0,1)")
+        object: str
+        @cli.Command(help: "Stop after so many seconds (at most 3600); without it, at Ctrl-C")
+        seconds: Option<u64>
+        @cli.Command(help: "Seconds the device keeps the subscription unless it is renewed, which happens at half that time", default: "300")
+        lifetime: u32
+        @cli.Command(help: "Ask for unconfirmed notifications, which are not acknowledged")
+        unconfirmed: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
     /// List the objects of the device at an address, with name and present value
     Read {
         @cli.Command(positional: true, help: "IP address of the device")
@@ -152,7 +169,7 @@ pub enum Command {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
     try {
         match cli.parse<Command>(std.os.args())? {
             .Scan { target, unicast, bind, broadcast, port, wait, from, to, network, hops, bbmd, ttl } => {
@@ -172,6 +189,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             .Write { address, object, value, priority, property, yes, bind, port } => return write_property(address, object, value, .Some(property), priority, yes, bind, port)?
             .Release { address, object, priority, yes, bind, port } => return release_property(address, object, priority, yes, bind, port)?
             .Trend { address, object, last, bind, port } => return show_trend(address, object, last, bind, port)?
+            .Watch { address, object, seconds, lifetime, unconfirmed, bind, port } => return watch_object(address, object, seconds, lifetime, unconfirmed, bind, port)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
         }
         0
@@ -338,41 +356,6 @@ priv fn report_devices(mut client: bacnet.Client, devices: Vec<bacnet.Device>) n
         write_row(["${listed.device.id.instance()}", (listed.name ?? "").clone(), listed.device.address.ip().text(), network])?
     }
     std.sys.Stdio.eprintln("${devices.len()} device(s)")
-}
-
-/// The two tables of a BBMD, one tab-separated line for each entry. A table the BBMD does not give is
-/// said on stderr and makes the exit code 1; the other is still shown.
-priv fn show_bbmd_tables(address: str, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let bbmd = socket_address(address, port)?
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let failures: u8 = 0
-        try {
-            for entry in client.read_broadcast_table(bbmd)? {
-                write_row(["bdt", entry.address.text(), entry.mask.text()])?
-            }
-        } catch {
-            bacnet.Error.BbmdRefused { code } => failures += report_table_problem("broadcast distribution table", bacnet.Error.BbmdRefused { code })
-            bacnet.Error.NoAnswer => failures += report_table_problem("broadcast distribution table", bacnet.Error.NoAnswer)
-            _ => ?
-        }
-        try {
-            for entry in client.read_foreign_table(bbmd)? {
-                write_row(["fdt", entry.address.text(), "${entry.time_to_live}", "${entry.remaining}"])?
-            }
-        } catch {
-            bacnet.Error.BbmdRefused { code } => failures += report_table_problem("foreign device table", bacnet.Error.BbmdRefused { code })
-            bacnet.Error.NoAnswer => failures += report_table_problem("foreign device table", bacnet.Error.NoAnswer)
-            _ => ?
-        }
-        if failures > 0 { 1 } else { 0 }
-    }
-}
-
-priv fn report_table_problem(table: str, error: bacnet.Error) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bacnet_reader: the $table cannot be read: ${error.show()}")
-    1
 }
 
 priv fn report_problems(problems: Vec<bacnet.Problem>) needs { std.sys.Stdio } {

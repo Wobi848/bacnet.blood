@@ -56,6 +56,8 @@ pub struct Client {
     priv without_multiple: Vec<Device>
     /// Devices that answered ReadPropertyMultiple, which one lost answer does not count against.
     priv with_multiple: Vec<Device>
+    /// The COV subscriptions and the notifications that wait for `Client.next_cov`.
+    priv cov: CovInbox
 }
 
 /// A client with the default `Options`. The first invoke ID is taken from the clock of the `Wire`
@@ -65,7 +67,7 @@ pub struct Client {
 pub fn Client.new() -> Client needs { Wire } {
     let without_multiple: Vec<Device> = []
     let with_multiple: Vec<Device> = []
-    Client { options: Options.default(), devices_at_once: DEFAULT_DEVICES_AT_ONCE, next_invoke: (Wire.now() & 0xff).to_u8(), without_multiple, with_multiple }
+    Client { options: Options.default(), devices_at_once: DEFAULT_DEVICES_AT_ONCE, next_invoke: (Wire.now() & 0xff).to_u8(), without_multiple, with_multiple, cov: empty_cov_inbox() }
 }
 
 /// The device at `address`, found by asking it which device it is, for a device whose I-Am does not arrive.
@@ -84,7 +86,7 @@ priv fn Client.read_max_apdu(mut client: Client, device: Device) -> Option<u64> 
     match move ask_property(mut client, device, device.id, PROPERTY_MAX_APDU_LENGTH_ACCEPTED, .None)? {
         .Values(values) => if values.len() == 1 && values[0] is .Unsigned(octets) { .Some(octets) } else { .None }
         .Many(_) => .None
-        .Written => .None
+        .Done => .None
         .Page(_) => .None
         .Failed(_) => .None
     }
@@ -98,7 +100,7 @@ pub fn Client.read(mut client: Client, device: Device, object: ObjectId, propert
         .Values(values) => values
         .Failed(error) => fail error
         .Many(_) => fail unasked_answer()
-        .Written => fail unasked_answer()
+        .Done => fail unasked_answer()
         .Page(_) => fail unasked_answer()
     }
 }

@@ -1,0 +1,93 @@
+namespace bacnet
+
+/// The octets of a ConfirmedCOVNotification (invoke ID 15) after the standard's example of annex F.1.2: process 18,
+/// device 4, analog input 10, no end, present value 65.0 and the status flags.
+fn standard_notification() -> Vec<u8> {
+    b"\x81\x0a\x00\x30\x01\x04\x00\x02\x0f\x01\x09\x12\x1c\x02\x00\x00\x04\x2c\x00\x00\x00\x0a\x39\x00\x4e\x09\x55\x2e\x44\x42\x82\x00\x00\x2f\x09\x6f\x2e\x82\x04\x00\x2f\x4f".to_vec()
+}
+
+/// `standard_notification` with the length of the frame put right.
+fn sized(move frame: Vec<u8>) -> Vec<u8> {
+    frame.items.set(3, frame.len().to_u8())
+    frame
+}
+
+fn parsed_notification(frame: Vec<u8>) -> Option<CovNotification> {
+    match try parse(frame.view_of()) {
+        .Ok(incoming) => match move incoming.answer {
+            .CovNotification { notification, .. } => .Some(notification)
+            _ => .None
+        }
+        .Err(_) => .None
+    }
+}
+
+/// The invoke ID of the confirmed notification in `frame`.
+fn invoke_of_notification(frame: Vec<u8>) -> Option<u8> {
+    match try parse(frame.view_of()) {
+        .Ok(incoming) => match move incoming.answer {
+            .CovNotification { invoke, .. } => invoke
+            _ => .None
+        }
+        .Err(_) => .None
+    }
+}
+
+test "a SubscribeCOV names the process, the object, the kind of notification and the lifetime" {
+    let object = object_of(2, 5)
+    assert subscribe_cov_parameters(object, 7, .Some(CovTerms { lifetime_s: 300, confirmed: true })) == b"\x09\x07\x1c\x00\x80\x00\x05\x29\x01\x3a\x01\x2c".to_vec()
+    assert subscribe_cov_parameters(object, 70_000, .Some(CovTerms { lifetime_s: 60, confirmed: false })) == b"\x0b\x01\x11\x70\x1c\x00\x80\x00\x05\x29\x00\x39\x3c".to_vec()
+}
+
+test "a cancellation has neither the kind of notification nor a lifetime" {
+    assert subscribe_cov_parameters(object_of(2, 5), 7, .None) == b"\x09\x07\x1c\x00\x80\x00\x05".to_vec()
+}
+
+test "a confirmed notification is read with its invoke ID and its values" {
+    let invoke = invoke_of_notification(sized(standard_notification()))
+    assert invoke == .Some(15)
+    let read = parsed_notification(sized(standard_notification()))
+    assert read is .Some(_)
+    if read is .Some(notification) {
+        assert notification.process == 18 && notification.device == object_of(8, 4) && notification.object == object_of(0, 10)
+        assert notification.time_remaining_s == 0 && notification.confirmed && notification.values.len() == 2
+        assert notification.values[0].property == PROPERTY_PRESENT_VALUE && notification.values[1].property == 111
+        assert Value.show_list(notification.values[0].values.clone()) == "65.0"
+    }
+}
+
+test "an unconfirmed notification is read, with an array index and a priority" {
+    let frame = sized(b"\x81\x0b\x00\x00\x01\x00\x10\x02\x09\x12\x1c\x02\x00\x00\x04\x2c\x00\x00\x00\x0a\x3a\x01\x2c\x4e\x09\x55\x19\x02\x2e\x91\x01\x2f\x39\x08\x4f".to_vec())
+    let read = parsed_notification(frame)
+    assert read is .Some(_)
+    if read is .Some(notification) {
+        assert !notification.confirmed && notification.time_remaining_s == 300
+        assert notification.values[0].index == .Some(2) && notification.values[0].priority == .Some(8)
+    }
+}
+
+test "a notification that is cut off anywhere is not read" {
+    let whole = standard_notification()
+    for length in 10..whole.len() {
+        let cut: Vec<u8> = []
+        for i in 0..length { cut.push(whole[i]) }
+        assert parsed_notification(sized(cut)) is .None
+    }
+    assert parsed_notification(sized(whole)) is .Some(_)
+}
+
+test "a confirmed request of another service, or in segments, is nothing this library asked for" {
+    let other = sized(standard_notification())
+    other.items.set(9, 2)
+    assert parsed_notification(other) is .None
+    let segmented = sized(standard_notification())
+    segmented.items.set(6, 0x08)
+    assert parsed_notification(segmented) is .None
+}
+
+test "a confirmed notification is acknowledged with its invoke ID, behind a router to its station" {
+    assert std.bytes.Bytes.into_vec(cov_acknowledgement(.None, 15)) == b"\x81\x0a\x00\x09\x01\x00\x20\x0f\x01".to_vec()
+    let address: Vec<u8> = [9]
+    let station = Station { network: 5, address }
+    assert std.bytes.Bytes.into_vec(cov_acknowledgement(.Some(station), 15)) == b"\x81\x0a\x00\x0e\x01\x20\x00\x05\x01\x09\xff\x20\x0f\x01".to_vec()
+}

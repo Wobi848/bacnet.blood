@@ -1,0 +1,87 @@
+/// The subscriptions of a `Client` and the COV notifications that wait to be taken. A notification is taken only from
+/// the address (and the station) of a device that was subscribed to, with the process identifier of that subscription.
+namespace bacnet
+
+/// The most notifications that wait; a further one is not taken (a confirmed one is then sent again by its device).
+pub const MAX_WAITING_NOTIFICATIONS: u64 = 64
+
+/// What a `Client` subscribed to, and so what a notification has to name to be taken.
+priv struct CovSubscription {
+    priv device: Device
+    priv object: ObjectId
+    priv process: u32
+}
+
+priv struct CovInbox {
+    priv subscriptions: Vec<CovSubscription>
+    priv waiting: Vec<CovNotification>
+}
+
+priv fn empty_cov_inbox() -> CovInbox {
+    let subscriptions: Vec<CovSubscription> = []
+    let waiting: Vec<CovNotification> = []
+    CovInbox { subscriptions, waiting }
+}
+
+priv fn is_same_subscription(subscription: CovSubscription, device: Device, object: ObjectId, process: u32) -> bool {
+    subscription.device.address == device.address && subscription.device.station == device.station && subscription.device.id == device.id && subscription.object == object && subscription.process == process
+}
+
+/// Takes notifications of this subscription from now on; true when it was not expected before.
+priv fn expect_cov(mut inbox: CovInbox, move device: Device, object: ObjectId, process: u32) -> bool {
+    for i in 0..inbox.subscriptions.len() {
+        if is_same_subscription(inbox.subscriptions[i], device, object, process) { return false }
+    }
+    inbox.subscriptions.push(CovSubscription { device, object, process })
+    true
+}
+
+/// Takes no more notifications of this subscription, and drops those that wait.
+priv fn forget_cov(mut inbox: CovInbox, device: Device, object: ObjectId, process: u32) {
+    let subscriptions: Vec<CovSubscription> = []
+    for subscription in inbox.subscriptions {
+        if !is_same_subscription(subscription, device, object, process) { subscriptions.push(subscription.clone()) }
+    }
+    inbox.subscriptions = subscriptions
+    let waiting: Vec<CovNotification> = []
+    for notification in inbox.waiting {
+        if notification.process != process || notification.object != object || notification.device != device.id { waiting.push(notification.clone()) }
+    }
+    inbox.waiting = waiting
+}
+
+/// The oldest notification that waits.
+priv fn take_waiting(mut inbox: CovInbox) -> Option<CovNotification> {
+    let first = inbox.waiting.get_cloned(0)?
+    let rest: Vec<CovNotification> = []
+    for i in 1..inbox.waiting.len() { rest.push(inbox.waiting[i].clone()) }
+    inbox.waiting = rest
+    .Some(first)
+}
+
+/// Whether the sender and what the notification names are those of one subscription. A device subscribed to as
+/// `ANY_DEVICE` names itself in the notification.
+priv fn expects_cov(inbox: CovInbox, address: std.sys.SocketAddr, station: Option<Station>, notification: CovNotification) -> bool {
+    for i in 0..inbox.subscriptions.len() {
+        let device = inbox.subscriptions[i].device.clone()
+        if device.address != address || device.station != station { continue }
+        if device.id != ANY_DEVICE && device.id != notification.device { continue }
+        if inbox.subscriptions[i].object == notification.object && inbox.subscriptions[i].process == notification.process { return true }
+    }
+    false
+}
+
+/// Keeps `answer` if it is a notification of a subscription, and sends the SimpleACK a confirmed one asks for; any
+/// other notification is neither kept nor answered. An answer that is no notification is given back.
+priv fn take_notification(mut client: Client, address: std.sys.SocketAddr, station: Option<Station>, move answer: Answer) -> Option<Answer> needs { Wire } fails { std.sys.IoError } {
+    match move answer {
+        .CovNotification { invoke, notification } => {
+            if client.cov.waiting.len() < MAX_WAITING_NOTIFICATIONS && expects_cov(client.cov, address, station, notification) {
+                if invoke is .Some(id) { Wire.send(address, cov_acknowledgement(station, id).view_of())? }
+                client.cov.waiting.push(notification.clone())
+            }
+            .None
+        }
+        other => .Some(other)
+    }
+}

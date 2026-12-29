@@ -4,6 +4,16 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Change of value, with SubscribeCOV:
+
+- `Client.subscribe_cov` (also to renew), `Client.cancel_cov` and `Client.next_cov` follow the changes of an object
+  (`CovNotification`, `CovValue`, `MAX_WAITING_NOTIFICATIONS`). A subscription always has a limited lifetime, and only
+  notifications from the subscribed device with its process number are taken; confirmed ones are answered.
+- `bacnet_reader watch` follows one object and cancels its subscription at the end. The reader package now declares the
+  capability `Process` (for Ctrl-C).
+- For users of the library: `Answer` has a new variant, `CovNotification`, so a `match` that names every variant needs
+  one more arm. Whoever matched on `Answer.Other` for a COV notification now gets `CovNotification`.
+
 Trend logs, with ReadRange:
 
 - `Client.read_log`, `Client.read_log_records` and `Client.read_next_log_records` with a `LogCursor` read the records of a

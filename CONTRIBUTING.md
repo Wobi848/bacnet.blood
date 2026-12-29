@@ -48,10 +48,11 @@ coding agents are given.
 
 ## Rules for a change
 
-- **A new way to change a device needs an issue first.** Only `Client.write` and `Client.release` change a device, and
-  the library's own registration at a BBMD as a foreign device is the only entry it makes anywhere else. Agree on any other
-  way (WritePropertyMultiple, a BBMD's tables, a router) in an issue before you write code for it. Nothing may ever write
-  without the caller asking for exactly that, and tests write only to simulators, never to a real device.
+- **A new way to change a device needs an issue first.** Only `Client.write` and `Client.release` change a value in a
+  device; the only entries the library makes elsewhere are a subscription that runs out (`Client.subscribe_cov`) and its
+  own registration at a BBMD as a foreign device. Agree on any other way (WritePropertyMultiple, a BBMD's tables, a
+  router) in an issue before you write code for it. Nothing may ever write without the caller asking for exactly that,
+  and tests write only to simulators, never to a real device.
 - **No `ffi`.** The package needs only the capabilities `Net` and `Clock`, and no `SO_REUSEADDR`.
 - **Every new BACnet service gets a file and a test file of its own**, like `multiple.blood` and
   `multiple_tests.blood`, and a line in the layer lists of `tests/structure.sh`.

@@ -1,0 +1,93 @@
+/// The `watch` command: subscribes to one object (SubscribeCOV), writes a line for each notification and cancels the
+/// subscription when it ends.
+namespace bacnet_reader
+
+/// The number of this program's subscription; only one program at a time can use the port of an address.
+priv const COV_PROCESS: u32 = 1
+/// How long one wait for a notification is, so that a signal to end is seen soon.
+priv const SIGNAL_CHECK_NS: u64 = 200_000_000
+priv const PROPERTY_STATUS_FLAGS: u32 = 111
+
+/// What `watch` was asked to do with the subscription.
+@derive(Copy)
+priv struct Watch {
+    object: bacnet.ObjectId
+    lifetime_s: u32
+    confirmed: bool
+    seconds: Option<u64>
+}
+
+priv fn property_name(property: u32) -> str {
+    if property == bacnet.PROPERTY_PRESENT_VALUE { return "present-value" }
+    if property == PROPERTY_STATUS_FLAGS { return "status-flags" }
+    "property $property"
+}
+
+/// The object, then `property=value` for each property reported.
+priv fn notification_row(notification: bacnet.CovNotification) -> Vec<str> {
+    let row: Vec<str> = [notification.object.show()]
+    for value in notification.values {
+        row.push("${property_name(value.property)}=${bacnet.Value.show_list(value.values)}")
+    }
+    row
+}
+
+/// Subscribes, follows until the time is up or a signal asks to end, and cancels, also when following fails.
+priv fn watch_object(address: str, object: str, seconds: Option<u64>, lifetime_s: u32, unconfirmed: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let .Some(watched) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example analog-input,1 or 0,1") }
+    if lifetime_s == 0 { return complain("--lifetime is the number of seconds the device keeps the subscription, at least 1") }
+    if seconds is .Some(wanted) && wanted > MAX_WAIT_SECONDS { return complain("--seconds is at most $MAX_WAIT_SECONDS; leave it out to watch until Ctrl-C") }
+    let watch = Watch { object: watched, lifetime_s, confirmed: !unconfirmed, seconds }
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    // before the subscription: from here on Ctrl-C ends the watching and no longer kills the program
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer std.sys.Signals.close(move signals)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        client.subscribe_cov(device, watch.object, COV_PROCESS, watch.lifetime_s, watch.confirmed)?
+        errdefer { cancel_subscription(mut client, device, watch) }
+        follow(mut client, device, watch, signals)?
+        if cancel_subscription(mut client, device, watch) { 0 } else { 1 }
+    }
+}
+
+/// Writes the notifications as they come and renews the subscription when half of its time has passed.
+priv fn follow(mut client: bacnet.Client, device: bacnet.Device, watch: Watch, signals: std.sys.SignalWatcher) needs { std.sys.Stdio, std.sys.Clock, std.sys.Signals, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let started = std.sys.Clock.now()
+    let end: Option<u64> = if watch.seconds is .Some(seconds) { .Some(started.saturating_add(seconds * NANOS_PER_SECOND)) } else { .None }
+    let renew_after = watch.lifetime_s.to_u64() * NANOS_PER_SECOND / 2
+    let renew_at = started.saturating_add(renew_after)
+    loop {
+        let now = std.sys.Clock.now()
+        if end is .Some(at) && now >= at { return }
+        if std.sys.Signals.try_recv(signals)? is .Some(_) { return }
+        if now >= renew_at {
+            client.subscribe_cov(device, watch.object, COV_PROCESS, watch.lifetime_s, watch.confirmed)?
+            renew_at = now.saturating_add(renew_after)
+            continue
+        }
+        let until = std.num.min(end ?? renew_at, renew_at)
+        if client.next_cov(std.num.min(until - now, SIGNAL_CHECK_NS))? is .Some(notification) {
+            write_row(notification_row(notification))?
+        }
+    }
+}
+
+/// True when the device confirmed the end of the subscription; else a remark says what remains.
+priv fn cancel_subscription(mut client: bacnet.Client, device: bacnet.Device, watch: Watch) -> bool needs { std.sys.Stdio, bacnet.Wire } {
+    try {
+        client.cancel_cov(device, watch.object, COV_PROCESS)?
+        std.sys.Stdio.eprintln("bacnet_reader: subscription cancelled")
+        true
+    } catch {
+        std.sys.IoError { path, kind } => report_subscription_left(network_problem(kind, path), watch)
+        error => report_subscription_left(error.show(), watch)
+    }
+}
+
+priv fn report_subscription_left(problem: str, watch: Watch) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bacnet_reader: the subscription was not cancelled ($problem); the device ends it by itself within ${watch.lifetime_s} seconds")
+    false
+}

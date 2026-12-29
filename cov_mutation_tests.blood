@@ -1,0 +1,46 @@
+namespace bacnet
+
+// The parts of mutation_tests.blood that belong to COV.
+
+/// A confirmed, an unconfirmed and a routed notification.
+priv fn notification_frames() -> Vec<Vec<u8>> {
+    [
+        notification_frame(.None, .Some(1), 7, sim_device_id(), sim_object(), 20)
+        notification_frame(.None, .None, 7, sim_device_id(), sim_object(), 20)
+        notification_frame(.Some(sim_station()), .Some(2), 7, sim_device_id(), sim_object(), 20)
+    ]
+}
+
+test "notifications that are cut, repeated, flipped or set to telling octets never crash the parser" {
+    let frames = notification_frames()
+    let read: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let frame = mutated(frames[seed % frames.len()].view_of(), mut rng)
+        if (try parse(frame.view_of())) is .Ok(incoming) && incoming.answer is .CovNotification { .. } { read += 1 }
+    }
+    // some changes leave a notification, so the parser of its values was reached
+    assert read > 0 && read < SEEDS
+}
+
+priv fn operations_following(behaviour: SimCov, seed: u64) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    provide { Wire.Subscribed(behaviour), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        let _ = subscribe_word(mut client, cov_device(behaviour), 300, true)
+        for _ in 0..MAX_WAITING_NOTIFICATIONS {
+            if next_value(mut client) == "none" { break }
+        }
+        let _ = cancel_word(mut client)
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+test "a client following a subscription over changed frames does not crash and comes to an end" {
+    for seed in 0..SEEDS / 10 {
+        let operations = operations_following(if seed % 2 == 0 { .Confirms } else { .Strays }, seed)
+        assert operations > 0 && operations <= OPERATION_BUDGET
+    }
+}

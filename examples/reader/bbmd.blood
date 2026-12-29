@@ -1,0 +1,37 @@
+/// The `bbmd` command: the tables of a BBMD.
+namespace bacnet_reader
+
+/// The two tables of a BBMD, one tab-separated line for each entry. A table the BBMD does not give is
+/// said on stderr and makes the exit code 1; the other is still shown.
+priv fn show_bbmd_tables(address: str, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let bbmd = socket_address(address, port)?
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let failures: u8 = 0
+        try {
+            for entry in client.read_broadcast_table(bbmd)? {
+                write_row(["bdt", entry.address.text(), entry.mask.text()])?
+            }
+        } catch {
+            bacnet.Error.BbmdRefused { code } => failures += report_table_problem("broadcast distribution table", bacnet.Error.BbmdRefused { code })
+            bacnet.Error.NoAnswer => failures += report_table_problem("broadcast distribution table", bacnet.Error.NoAnswer)
+            _ => ?
+        }
+        try {
+            for entry in client.read_foreign_table(bbmd)? {
+                write_row(["fdt", entry.address.text(), "${entry.time_to_live}", "${entry.remaining}"])?
+            }
+        } catch {
+            bacnet.Error.BbmdRefused { code } => failures += report_table_problem("foreign device table", bacnet.Error.BbmdRefused { code })
+            bacnet.Error.NoAnswer => failures += report_table_problem("foreign device table", bacnet.Error.NoAnswer)
+            _ => ?
+        }
+        if failures > 0 { 1 } else { 0 }
+    }
+}
+
+priv fn report_table_problem(table: str, error: bacnet.Error) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bacnet_reader: the $table cannot be read: ${error.show()}")
+    1
+}

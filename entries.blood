@@ -17,7 +17,7 @@ pub const MAX_LISTED_OBJECTS: u64 = 16_384
 priv fn Client.read_optional(mut client: Client, device: Device, object: ObjectId, property: u32, mut problems: Vec<Problem>) -> Option<Vec<Value>> needs { Wire } fails { std.sys.IoError, Error } {
     match move ask_property(mut client, device, object, property, .None)? {
         .Values(values) => .Some(values)
-        .Many(_) | .Written | .Page(_) => .None
+        .Many(_) | .Done | .Page(_) => .None
         .Failed(error) => {
             if error is .NoAnswer || error is .Unreachable { fail error }
             if !error.is_unknown_property() { problems.push(Problem { object, property, index: .None, error }) }
@@ -53,7 +53,7 @@ pub fn Client.read_entry(mut client: Client, device: Device, index: u32) -> Entr
     let problems: Vec<Problem> = []
     let listed = match move ask_property(mut client, device, device.id, PROPERTY_OBJECT_LIST, .Some(index))? {
         .Values(values) => values
-        .Many(_) | .Written | .Page(_) => []
+        .Many(_) | .Done | .Page(_) => []
         .Failed(error) => {
             if error is .NoAnswer || error is .Unreachable { fail error }
             return unlisted_entry(device, index, error)
@@ -159,7 +159,7 @@ priv fn Client.read_whole_list(mut client: Client, device: Device, mut cursor: L
             cursor.problems.append_cloned(found.problems)
             cursor.phase = .Done
         }
-        .Many(_) | .Written | .Page(_) => fail unasked_answer()
+        .Many(_) | .Done | .Page(_) => fail unasked_answer()
         .Failed(error) => {
             if error is .NoAnswer && !answers_at_first_attempt(mut client, device, device.id, PROPERTY_OBJECT_LIST, .Some(0))? { fail Error.NoAnswer }
             cursor.phase = .Indexed

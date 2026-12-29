@@ -22,8 +22,8 @@ priv fn Question.is_answered_by(question: Question, object: ObjectId, property: 
 priv enum Reply {
     Values(Vec<Value>)
     Many(Vec<ObjectResult>)
-    /// The device did what a write asked.
-    Written
+    /// The device did what a write or a subscription asked.
+    Done
     /// The part of a list that a ReadRange asked for.
     Page(RangePage)
     Failed(Error)
@@ -37,6 +37,8 @@ priv enum Request {
     Write(Vec<u8>)
     /// A ReadRange, with the parameters that `read_range_parameters` made of it.
     Range { question: Question, parameters: Vec<u8> }
+    /// A SubscribeCOV, with the parameters that `subscribe_cov_parameters` made of it.
+    Subscribe(Vec<u8>)
 }
 
 /// What `reply` says about one property: its values, or why there are none.
@@ -45,7 +47,7 @@ priv fn outcome_of(move reply: Reply) -> Outcome {
         .Values(values) => .Values(values)
         .Failed(error) => .Failed(error)
         .Many(_) => .Failed(unasked_answer())
-        .Written | .Page(_) => .Failed(unasked_answer())
+        .Done | .Page(_) => .Failed(unasked_answer())
     }
 }
 
@@ -141,6 +143,7 @@ priv fn request_frame_of(client: Client, pending: Pending) -> std.bytes.Bytes {
         .Many(specs) => multiple_request_for(pending.device.station, pending.invoke, specs.view_of(), client.options.max_apdu)
         .Write(parameters) => confirmed_request(pending.device.station, pending.invoke, WRITE_PROPERTY, parameters.view_of(), client.options.max_apdu)
         .Range { parameters, .. } => confirmed_request(pending.device.station, pending.invoke, READ_RANGE, parameters.view_of(), client.options.max_apdu)
+        .Subscribe(parameters) => confirmed_request(pending.device.station, pending.invoke, SUBSCRIBE_COV, parameters.view_of(), client.options.max_apdu)
     }
 }
 
@@ -223,8 +226,10 @@ priv fn Client.await_reply(mut client: Client, mut pending: Pending) -> Attempt 
         let .Some(heard) = next_heard(pending.end)? else { break }
         // the time counts from the arrival: the wait for this datagram may have been long
         let arrived = Wire.now()
-        if !is_awaited_from(pending, heard.address, heard.incoming.station) { continue }
-        if accept_answer(mut pending, client.options, move heard.incoming.answer, arrived)? is .Some(reply) { return .Replied(reply) }
+        let station = heard.incoming.station.clone()
+        let .Some(answer) = take_notification(mut client, heard.address, station, move heard.incoming.answer)? else { continue }
+        if !is_awaited_from(pending, heard.address, station) { continue }
+        if accept_answer(mut pending, client.options, move answer, arrived)? is .Some(reply) { return .Replied(reply) }
     }
     silence_of(pending)
 }
@@ -238,7 +243,8 @@ priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> O
             if is_answer_to(specs, results) { return .Some(Reply.Many(results)) }
             .Some(Reply.Failed(unasked_answer()))
         }
-        .SimpleAck { invoke: answered, service } if answered == invoke && service == WRITE_PROPERTY && request is .Write(_) => .Some(Reply.Written)
+        .SimpleAck { invoke: answered, service } if answered == invoke && service == WRITE_PROPERTY && request is .Write(_) => .Some(Reply.Done)
+        .SimpleAck { invoke: answered, service } if answered == invoke && service == SUBSCRIBE_COV && request is .Subscribe(_) => .Some(Reply.Done)
         .Range { invoke: answered, object, property, index, page } if answered == invoke && request.asks_range(object, property, index) => .Some(Reply.Page(page))
         .Garbled { invoke: answered, why } if answered == invoke => .Some(Reply.Failed(Error.BadMessage { why }))
         .Error { invoke: answered, class, code } if answered == invoke => .Some(Reply.Failed(Error.Device { class, code }))
