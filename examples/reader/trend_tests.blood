@@ -1,0 +1,38 @@
+namespace bacnet_reader
+
+fn sample_notification() -> bacnet.EventNotification {
+    bacnet.EventNotification {
+        process: 7
+        device: bacnet.ObjectId.from_bits(8 << 22 | 1001)
+        object: bacnet.ObjectId.from_bits(5)
+        time_stamp: bacnet.TimeStamp.Sequence(4)
+        notification_class: 3
+        priority: 100
+        event_type: 5
+        message: .Some("Zone too warm")
+        notify_type: bacnet.NotifyType.Alarm
+        ack_required: .Some(true)
+        from_state: .Some(bacnet.EventState.Normal)
+        to_state: bacnet.EventState.HighLimit
+        values: bacnet.EventValues.Absent
+        confirmed: true
+    }
+}
+
+fn event_row_of(entry: bacnet.EventLogEntry) -> Vec<str> {
+    event_record_row(bacnet.EventLogRecord { time: bacnet.DateTime { year: 126, month: 11, day: 1, weekday: 7, hour: 0, minute: 15, second: 0, hundredth: 0 }, entry: entry.clone() })
+}
+
+test "a notification of an event log is shown in words: the states, the type of the event, the notify type and the message" {
+    assert event_row_of(bacnet.EventLogEntry.Notification(sample_notification())) == ["2026-11-01 (Sun) 00:15:00.00", "analog-input 5 normal to high-limit", "out-of-range", "alarm", "Zone too warm"]
+    let bare = sample_notification()
+    bare.message = .None
+    bare.from_state = .None
+    assert event_row_of(bacnet.EventLogEntry.Notification(bare))[1] == "analog-input 5 ? to high-limit"
+}
+
+test "the other records of an event log say what they are, and a record that cannot be read says why" {
+    assert event_row_of(bacnet.EventLogEntry.Status(bacnet.LogStatus { log_disabled: true, buffer_purged: false, log_interrupted: true }))[1] == "log status: disabled, interrupted"
+    assert event_row_of(bacnet.EventLogEntry.TimeChange(5.0))[1] == "clock changed by 5.0 s"
+    assert event_row_of(bacnet.EventLogEntry.Unreadable("a notification without its object"))[1] == "unreadable: a notification without its object"
+}

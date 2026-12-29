@@ -25,8 +25,9 @@ bacnet_reader bbmd ADDRESS [--bind IP] [--port N]
 # show the clock of a device; with --set (the device's own time) or --set-utc and --yes, send it that time (docs/time.md)
 bacnet_reader clock ADDRESS [--set "2026-11-02 06:30" | --set-utc "2026-11-02 05:30"] [--yes] [--bind IP] [--port N]
 
-# list the records of a Trend Log (trend-log,N) or Trend Log Multiple (trend-log-multiple,N), the oldest first:
-# the device's local time, then the values; --last N shows the newest N only
+# list the records of a Trend Log (trend-log,N), Trend Log Multiple (trend-log-multiple,N) or Event Log (event-log,N), the oldest first:
+# the device's local time, then the values; an event log shows the time, the object with the state before and after, the event type, the notify type and the message,
+# or "unreadable: why" for a record whose notification cannot be read; --last N shows the newest N only
 bacnet_reader trend ADDRESS TYPE,INSTANCE [--last N] [--bind IP] [--port N]
 
 # follow one object (SubscribeCOV): a line for each notification, "property=value" with the name of the property and its value in words; ends after --seconds or at Ctrl-C

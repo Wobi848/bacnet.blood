@@ -42,7 +42,7 @@ BACnet is the language in which the controllers of a building (air handlers, boi
 measurements and settings to anyone on the network. bacnet is a library for the [Blood](https://github.com/anomalyco/blood)
 programming language that asks them: it searches for devices, reads from them and writes to them, written entirely in Blood.
 
-- **Reads trend logs** (ReadRange): the whole log, the newest records, or a range: [trend logs](docs/trend-logs.md).
+- **Reads trend logs and event logs** (ReadRange): the whole log, the newest records, or a range; an event log's records are whole event notifications: [trend logs](docs/trend-logs.md).
 - **Follows changes** (SubscribeCOV): a device reports an object when it changes, for a limited time: [change of value](docs/cov.md).
 - **Reads alarms, receives event notifications, acknowledges** (GetEventInformation, event notifications, AcknowledgeAlarm): [alarms and events](docs/alarms.md).
 - **Reads and writes schedules and calendars**, typed with their wildcards, checked before sending, and says what value a schedule has at a moment: [schedules](docs/schedules.md).

@@ -4,6 +4,17 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Event logs ([trend logs](docs/trend-logs.md#event-logs)); nothing was renamed or removed:
+
+- New: `Client.read_event_log(device, log)` (`EventLog`: `records`, `has_gap`), `Client.read_next_event_records(device, cursor, per_request)`, `Client.read_event_log_records(device, log, range)`
+  (`EventLogPage`) and `EVENT_RECORDS_PER_REQUEST` (10), for objects of type 25. They use the same `LogCursor`, the same steps, bounds (`MAX_LOG_RECORDS`) and gaps as the trend logs: the paging
+  of `Client.read_next_log_records` was split into steps that both share, and its behaviour is unchanged. Each function of one kind refuses the object of the other with `Error.OutOfRange`, nothing sent.
+- New: `EventLogRecord` (`time`, `entry`) and `EventLogEntry`: `Notification(EventNotification)` (the parameters of a ConfirmedEventNotification-Request, read by the parser that reads notifications that arrive),
+  `Status(LogStatus)`, `TimeChange(f32)` and `Unreadable(str)`: a notification that cannot be read is the problem of its record alone. A record whose time or framing cannot be read fails the page (`Error.BadMessage`), as for a trend log.
+- `bacnet_reader trend` takes `event-log,N` and shows a notification in words (the object, the states before and after, the event type, the notify type, the message).
+  `tests/logs.sh` lists the Event Log of bacnetio's plant, whose record count bacnetio witnesses; bacnet-stack 1.8.0 has none.
+- `Fake` has no logs, and so no event logs yet.
+
 Setting the time of a device ([time](docs/time.md)); nothing was renamed or removed:
 
 - New: `send_local_time(device, local)` (TimeSynchronization) and `send_utc_time(device, utc)` (UTCTimeSynchronization), to one device, with the time the caller gives

@@ -1,4 +1,4 @@
-/// The `trend` command: the records of a Trend Log or a Trend Log Multiple, one tab-separated line each.
+/// The `trend` command: the records of a Trend Log, a Trend Log Multiple or an Event Log, one tab-separated line each.
 namespace bacnet_reader
 
 /// The time, then the logged values (or what the log says of itself), then the status flags that are set.
@@ -6,11 +6,40 @@ priv fn record_row(record: bacnet.LogRecord) -> Vec<str> {
     let row: Vec<str> = [record.time.show()]
     match record.entry {
         .Data(values) => for value in values { row.push(value.show()) }
-        .Status(status) => row.push(named_bits("log status", [("disabled", status.log_disabled), ("purged", status.buffer_purged), ("interrupted", status.log_interrupted)]))
-        .TimeChange(seconds) => row.push("clock changed by ${bacnet.Value.Real(seconds).show()} s")
+        .Status(status) => row.push(status_text(status))
+        .TimeChange(seconds) => row.push(clock_change_text(seconds))
     }
     if record.status_flags is .Some(flags) && (flags.in_alarm || flags.fault || flags.overridden || flags.out_of_service) {
         row.push(named_bits("flags", [("in-alarm", flags.in_alarm), ("fault", flags.fault), ("overridden", flags.overridden), ("out-of-service", flags.out_of_service)]))
+    }
+    row
+}
+
+/// What a log says of itself: the names of the bits that are set.
+priv fn status_text(status: bacnet.LogStatus) -> str {
+    named_bits("log status", [("disabled", status.log_disabled), ("purged", status.buffer_purged), ("interrupted", status.log_interrupted)])
+}
+
+priv fn clock_change_text(seconds: f32) -> str {
+    "clock changed by ${bacnet.Value.Real(seconds).show()} s"
+}
+
+/// The time, then for a notification what it says in words (the object, the states it went from and to, the type of the event, its
+/// notify type and its message, which a device may leave out); a log status and a clock change as in a trend log; and for a record
+/// that cannot be read the reason.
+priv fn event_record_row(record: bacnet.EventLogRecord) -> Vec<str> {
+    let row: Vec<str> = [record.time.show()]
+    match record.entry {
+        .Notification(event) => {
+            let from = if event.from_state is .Some(state) { state.show() } else { "?" }
+            row.push("${event.object.show()} $from to ${event.to_state.show()}")
+            row.push(bacnet.event_type_name(event.event_type))
+            row.push(event.notify_type.show())
+            row.push(event.message.clone() ?? "")
+        }
+        .Status(status) => row.push(status_text(status))
+        .TimeChange(seconds) => row.push(clock_change_text(seconds))
+        .Unreadable(why) => row.push("unreadable: $why")
     }
     row
 }
@@ -24,9 +53,12 @@ priv fn named_bits(what: str, bits: Vec<(str, bool)>) -> str {
     "$what: ${std.text.join(set, ", ")}"
 }
 
+/// The type number of an Event Log.
+priv const EVENT_LOG_OBJECT_TYPE: u32 = 25
+
 /// Writes the records page by page as they come, the oldest first; with `last` only the newest so many.
 priv fn show_trend(address: str, object: str, last: Option<u64>, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let .Some(log) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example trend-log,1 or 20,1") }
+    let .Some(log) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example trend-log,1 or 20,1, or event-log,1") }
     let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
     let own = std.sys.Ipv4Addr.parse(bind)?
     provide { bacnet.Wire.Udp(own, port, .Unheard) } {
@@ -35,9 +67,16 @@ priv fn show_trend(address: str, object: str, last: Option<u64>, bind: str, port
         let cursor = if last is .Some(count) { bacnet.LogCursor.newest(log, count) } else { bacnet.LogCursor.new(log) }
         let shown: u64 = 0
         while !cursor.is_finished() {
-            for record in client.read_next_log_records(device, mut cursor, bacnet.RECORDS_PER_REQUEST)? {
-                write_row(record_row(record))?
-                shown += 1
+            if log.kind() == EVENT_LOG_OBJECT_TYPE {
+                for record in client.read_next_event_records(device, mut cursor, bacnet.EVENT_RECORDS_PER_REQUEST)? {
+                    write_row(event_record_row(record))?
+                    shown += 1
+                }
+            } else {
+                for record in client.read_next_log_records(device, mut cursor, bacnet.RECORDS_PER_REQUEST)? {
+                    write_row(record_row(record))?
+                    shown += 1
+                }
             }
         }
         if cursor.has_gap { std.sys.Stdio.eprintln("bacnet_reader: the device overwrote records before they could be read; some are missing") }

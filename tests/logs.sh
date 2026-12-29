@@ -54,10 +54,10 @@ grep -q "Simulated device" "$work/plant.log" || fail "the simulated plant did no
 nsenter -t "$holder" -n ss -uln | grep -q ":47811 " || fail "the server of bacnet-stack did not start: $(cat "$work/stack.log")"
 
 # --- helpers ------------------------------------------------------------------------------------
-# bacnetio_trend ID PORT TYPE INSTANCE FILE: the trend as bacnetio's web server exports it. It has the reader's own
+# bacnetio_trend ID PORT TYPE INSTANCE FILE [PATH]: the trend as bacnetio's web server exports it (or what it says at PATH of the object). It has the reader's own
 # address and port, so it runs only while this function does.
 bacnetio_trend() {
-    local id=$1 port=$2 type=$3 instance=$4 file=$5 server found=""
+    local id=$1 port=$2 type=$3 instance=$4 file=$5 path=${6:-trend.csv} server found=""
     timeout 60 "$simulators/bacnetio" --no-browser --web-port 8081 --data-dir "$work/web-$id-$type" >"$work/web.log" 2>&1 &
     server=$!
     remember_pid "$server"
@@ -72,7 +72,7 @@ bacnetio_trend() {
         sleep 0.1
     done
     [ -n "$found" ] || fail "bacnetio did not find device $id: $(curl -s "$web/devices")"
-    curl -sf "$web/devices/$id/objects/$type/$instance/trend.csv" >"$file" || fail "bacnetio could not read the trend $type,$instance of device $id: $(curl -s "$web/devices/$id/objects/$type/$instance/trend.csv")"
+    curl -sf "$web/devices/$id/objects/$type/$instance/$path" >"$file" || fail "bacnetio could not read $path of $type,$instance of device $id: $(curl -s "$web/devices/$id/objects/$type/$instance/$path")"
     kill "$server" 2>/dev/null || true
     wait "$server" 2>/dev/null || true
 }
@@ -125,3 +125,29 @@ check_trend() {
 check_trend 1001 47808 20 1 96
 check_trend 1001 47808 27 1 96
 check_trend 3001 47811 20 0 1000
+
+# The Event Log of bacnetio's plant (event-log,1, "Alarm history"): bacnetio's web server has no export of its records (it reads the buffer with
+# ReadProperty, which a Log_Buffer refuses), so its counts are what it witnesses: Record_Count and Total_Record_Count. The records are those
+# that the plant is built to hold (its fixture: the filter at 02:10, the supply air too warm at 03:40 and normal again at 04:05, an
+# acknowledgement at 07:30), in words. The server of bacnet-stack has no Event Log: the object is refused as unknown.
+check_event_log() {
+    local properties="$work/event-log.json" mine="$work/event-log.mine"
+    bacnetio_trend 1001 47808 25 1 "$properties" properties
+    [ "$(jq -r '.[] | select(.property == "record-count") | .value' "$properties")" = 4 ] || fail "bacnetio does not say that the event log holds 4 records: $(jq -c '.[] | select(.property == "record-count")' "$properties")"
+    [ "$(jq -r '.[] | select(.property == "total-record-count") | .value' "$properties")" = 4 ] || fail "bacnetio does not say that 4 records were written to the event log"
+    timeout 60 "$reader" trend "$inner_ip" event-log,1 --bind "$outer_ip" --port 47808 >"$mine" 2>"$work/err" || fail "trend of the event log failed: $(cat "$work/err")"
+    printf '%s\n' \
+        "2026-11-01 (Sun) 02:10:00.00	binary-input 1 normal to off-normal	out-of-range	alarm	Filter dirty" \
+        "2026-11-01 (Sun) 03:40:00.00	analog-input 1 normal to high-limit	out-of-range	alarm	Supply air too warm" \
+        "2026-11-01 (Sun) 04:05:00.00	analog-input 1 high-limit to normal	out-of-range	alarm	Supply air normal" \
+        "2026-11-01 (Sun) 07:30:00.00	analog-input 1 ? to normal	out-of-range	ack-notification	" >"$work/event-log.expected"
+    cmp -s "$mine" "$work/event-log.expected" || fail "the event log is not what the plant holds: $(cat "$mine")"
+    grep -q "^4 record(s)" "$work/err" || fail "the reader does not count 4 records: $(cat "$work/err")"
+    timeout 60 "$reader" trend "$inner_ip" event-log,1 --last 2 --bind "$outer_ip" --port 47808 >"$work/event-log.last" 2>"$work/err" || fail "trend --last of the event log failed: $(cat "$work/err")"
+    tail -2 "$mine" | cmp -s - "$work/event-log.last" || fail "trend --last 2 of the event log shows: $(cat "$work/event-log.last")"
+    if timeout 60 "$reader" trend "$inner_ip" event-log,1 --bind "$outer_ip" --port 47811 >/dev/null 2>"$work/err"; then fail "bacnet-stack has no event log, and the reader lists one"; fi
+    grep -q "code unknown-object" "$work/err" || fail "the refusal of a missing event log is not in the device's words: $(cat "$work/err")"
+    echo "ok: the event log of the plant has the 4 records bacnetio counts, in words, oldest first; --last 2 gives the newest two; bacnet-stack has none"
+}
+
+check_event_log

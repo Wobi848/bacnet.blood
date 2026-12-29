@@ -22,6 +22,8 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   and times, and values with context tags as a tree (a priority array, a structure), up to 16 levels deep.
 - Read the records of a Trend Log or Trend Log Multiple with ReadRange, the whole log, the newest records or one
   range by position, sequence number or time ([trend logs](trend-logs.md)); read a range of any list property.
+- Read the records of an Event Log the same way (`Client.read_event_log`, `read_next_event_records`, the same `LogCursor`): each record is a time and a whole event notification, a log status or a clock change,
+  and a notification that cannot be read is the problem of its record alone ([event logs](trend-logs.md#event-logs)).
 - Follow the changes of an object (SubscribeCOV: subscribe, renew, cancel; confirmed and unconfirmed notifications),
   always for a limited time: [change of value](cov.md).
 - Read which alarms a device has (GetEventInformation, paged and bounded, the list saying whether it is complete; GetAlarmSummary for a device that says it does not have it, the list saying so),

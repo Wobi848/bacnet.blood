@@ -118,7 +118,9 @@ the first is done, the second comes back with the device's own error and the thi
 `tests/logs.sh` reads trend logs: the Trend Log and the Trend Log Multiple of bacnetio's plant (a day of quarter hours) and
 the Trend Log of the server of bacnet-stack, whose buffer of 1000 records is full. `bacnet_reader trend` must list the same
 times and values as the trend export of bacnetio's web server (asked with `curl` inside the namespace), record by record,
-and `--last 3` the newest three.
+and `--last 3` the newest three. The same script lists the Event Log of bacnetio's plant (`event-log,1`, four records): bacnetio's web server cannot export its
+records, so what it witnesses is the Record_Count and the Total_Record_Count (4), and the records are compared with what the plant is built to hold, in words; `--last 2` gives the newest two. **The server of bacnet-stack has no Event Log**: the
+object is refused in the device's words. Segmented answers, thousands of records, spoiled notifications, a lying count and changed frames are tested in memory only (`event_log_tests.blood`, `event_log_record_tests.blood`, `log_mutation_tests.blood`, `simulated/logs_tests.blood`).
 
 `tests/clock.sh` sets the clock of the two reference devices with `bacnet_reader clock` (only theirs, in the namespace) and reads it back with bacnetio's web server: the reader's clock agrees with bacnetio's;
 without `--yes` nothing changes; `--set` leaves the time that was sent, `--set-utc` the time that the device's own `UTC_Offset` and daylight saving status give (the server of bacnet-stack has an offset of -60, the plant 0, so a mix-up of the two services shows); a date that does not exist and both options together are refused. **Neither device ignores the

@@ -2,11 +2,22 @@ namespace bacnet
 
 // The parts of mutation_tests.blood that belong to trend logs.
 
-/// The answers to a ReadRange of a Trend Log and of a Trend Log Multiple.
+/// The answers to a ReadRange of a Trend Log, of a Trend Log Multiple and of an Event Log (one record of which has a notification that cannot be read).
 priv fn log_frames() -> Vec<Vec<u8>> {
     let multiple = sim_log(3)
     multiple.multiple = true
-    [range_answer(1, object_of(20, 1), sim_log(3), 1, 3), range_answer(2, object_of(27, 1), multiple, 1, 3)]
+    let events = sim_event_log(6)
+    events.spoils_every = 4
+    [range_answer(1, object_of(20, 1), sim_log(3), 1, 3), range_answer(2, object_of(27, 1), multiple, 1, 3), range_answer(3, object_of(25, 1), events, 1, 6)]
+}
+
+/// The text a record of an event log shows: what the reader and a program make of it.
+priv fn event_logged_length(record: EventLogRecord) -> u64 {
+    match record.entry {
+        .Notification(event) => event.object.show().len() + event.to_state.show().len() + event_type_name(event.event_type).len() + (event.message ?? "").len() + event.values.show().len()
+        .Unreadable(why) => why.len()
+        _ => 0
+    }
 }
 
 priv fn logged_length(record: LogRecord) -> u64 {
@@ -35,6 +46,32 @@ priv fn operations_reading_a_log(seed: u64) -> u64 {
 test "a client reading a trend log whose answers are changed does not crash and comes to an end" {
     for seed in 0..SEEDS / 10 {
         let operations = operations_reading_a_log(seed)
+        assert operations > 0 && operations <= OPERATION_BUDGET
+    }
+}
+
+priv fn operations_reading_an_event_log(seed: u64) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    let log = sim_event_log(90)
+    log.grows = 3
+    log.capacity = 100
+    log.spoils_every = 7
+    provide { Wire.Logger(log), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        let read: Option<EventLog> = try client.read_event_log(plant_device(), object_of(25, 1))
+        if read is .Some(whole) {
+            assert whole.records.len() <= MAX_LOG_RECORDS
+            for record in whole.records { assert event_logged_length(record) < 10_000 }
+        }
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+test "a client reading an event log whose answers are changed does not crash and comes to an end" {
+    for seed in 0..SEEDS / 10 {
+        let operations = operations_reading_an_event_log(seed)
         assert operations > 0 && operations <= OPERATION_BUDGET
     }
 }

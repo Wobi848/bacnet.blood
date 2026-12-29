@@ -26,6 +26,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `multiple.blood` | ReadPropertyMultiple: the request, its answer, how a request is split |
 | | `range_request.blood` | ReadRange: the request, its answer, `RangeBy`, `DateTime` |
 | | `log_record.blood` | the records of a Trend Log and of a Trend Log Multiple |
+| | `event_log_record.blood` | the records of an Event Log: `EventLogRecord`, `EventLogEntry`; a notification is read by the parser of `event_notification.blood` |
 | | `cov_request.blood` | SubscribeCOV, the COV notifications and their SimpleACK, `CovNotification` |
 | | `time_stamp.blood` | `TimeStamp` (BACnetTimeStamp) |
 | | `event_types.blood` | `EventState`, `NotifyType`, `Transition`, `EventSummary` and what it is made of |
@@ -63,7 +64,8 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `who_has.blood` | Who-Has and I-Have: `find_object` |
 | | `write_property.blood` | `Client.write`, `Client.release`, `WriteOutcome` |
 | | `read_range.blood` | `Client.read_range` |
-| | `trend_log.blood` | `read_log`, `read_log_records`, `LogCursor` |
+| | `trend_log.blood` | `read_log`, `read_log_records`, `LogCursor`, and the steps of the cursor that event logs share |
+| | `event_log.blood` | `read_event_log`, `read_event_log_records`, `read_next_event_records`: the same cursor and steps for an Event Log |
 | | `cov.blood` | `Client.subscribe_cov`, `cancel_cov`, `next_cov` |
 | | `alarms.blood` | `Client.read_alarms` (GetEventInformation with its paging, GetAlarmSummary) |
 | | `acknowledge.blood` | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` |
@@ -78,7 +80,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 
 `examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
-`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
+`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.

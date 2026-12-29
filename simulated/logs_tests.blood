@@ -3,7 +3,6 @@
 namespace bacnet
 
 /// The log and what its device does.
-@derive(Copy)
 pub struct SimLog {
     /// Total_Record_Count: the sequence number of the newest record.
     total: u32
@@ -23,13 +22,19 @@ pub struct SimLog {
     hides: bool
     refuses: bool
     multiple: bool
+    /// It is an Event Log: each record holds an event notification whose time stamp is the sequence number.
+    events: bool
+    /// The octets of service that one segment of an answer holds (not 0): a larger answer is sent in segments, a window of one.
+    segments: u64
+    /// Every this many records (when not 0) hold a notification that cannot be read.
+    spoils_every: u64
     /// The request (counting from 0) that is not answered.
     drops_request: Option<u64>
 }
 
 /// A log that holds `records` records and behaves.
 pub fn sim_log(records: u32) -> SimLog {
-    SimLog { total: records, count: records.to_u64(), capacity: 1_000_000, grows: 0, jumps: false, page: 1000, abort_above: 1000, hides: false, refuses: false, multiple: false, drops_request: .None }
+    SimLog { total: records, count: records.to_u64(), capacity: 1_000_000, grows: 0, jumps: false, page: 1000, abort_above: 1000, hides: false, refuses: false, multiple: false, events: false, segments: 0, spoils_every: 0, drops_request: .None }
 }
 
 priv const LARGEST_SEQUENCE: u64 = 4_294_967_295
@@ -41,6 +46,27 @@ priv fn sim_sequence_after(number: u64, steps: u64) -> u64 {
 
 priv fn oldest_of(log: SimLog) -> u64 {
     sim_sequence_after(log.total.to_u64(), LARGEST_SEQUENCE + 1 - log.count)
+}
+
+/// A log that holds `records` records of an Event Log.
+pub fn sim_event_log(records: u32) -> SimLog {
+    let log = sim_log(records)
+    log.events = true
+    log
+}
+
+/// The record with the sequence number `number` of an Event Log: the notification of process 7 of device 1001 about analog input 5, whose
+/// time stamp is the sequence number `number`, from normal to high-limit; or, `spoiled`, one without its object.
+priv fn event_logged_record(number: u64, spoiled: bool) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    octets.push_bytes(b"\x0e\xa4\x7e\x0b\x01\x07\xb4")
+    octets.push_byte((number % 24).to_u8())
+    octets.push_bytes(b"\x00\x00\x00\x0f\x1e\x1e\x09\x07\x1c\x02\x00\x03\xe9")
+    if !spoiled { octets.push_bytes(b"\x2c\x00\x00\x00\x05") }
+    octets.push_bytes(b"\x3e\x1c")
+    octets.push_u32_be(number.to_u32())
+    octets.push_bytes(b"\x3f\x49\x03\x59\x64\x69\x05\x89\x00\x99\x01\xa9\x00\xb9\x03\x1f\x1f")
+    std.bytes.Bytes.into_vec(move octets)
 }
 
 /// The record with the sequence number `number`: made at hour `number % 24`, holding the real `number`.
@@ -71,6 +97,11 @@ priv fn counts_answer(invoke: u8, object: ObjectId, log: SimLog) -> Vec<u8> {
 
 /// The answer to a ReadRange by sequence number of `count` records from `asked` on.
 priv fn range_answer(invoke: u8, object: ObjectId, log: SimLog, asked: u64, count: u64) -> Vec<u8> {
+    ack(invoke, 26, range_octets(object, log, asked, count).view_of(), .None)
+}
+
+/// The octets of that answer's service data.
+priv fn range_octets(object: ObjectId, log: SimLog, asked: u64, count: u64) -> Vec<u8> {
     let oldest = oldest_of(log)
     let behind_oldest = (asked + LARGEST_SEQUENCE - oldest) % LARGEST_SEQUENCE
     let held = behind_oldest < log.count
@@ -89,18 +120,36 @@ priv fn range_answer(invoke: u8, object: ObjectId, log: SimLog, asked: u64, coun
     octets.push_byte(0x49)
     octets.push_byte(given.to_u8())
     octets.push_byte(0x5e)
-    for i in 0..given { octets.push_bytes(logged_record(sim_sequence_after(first, i), log.multiple).view_of()) }
+    for i in 0..given {
+        let number = sim_sequence_after(first, i)
+        if log.events {
+            octets.push_bytes(event_logged_record(number, log.spoils_every != 0 && number % log.spoils_every == 0).view_of())
+        } else {
+            octets.push_bytes(logged_record(number, log.multiple).view_of())
+        }
+    }
     octets.push_byte(0x5f)
     if given > 0 {
         octets.push_byte(0x6c)
         octets.push_u32_be(first.to_u32())
     }
-    ack(invoke, 26, octets.view_of(), .None)
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+/// An answer that goes out in segments: the octets of its service data, as the segments are cut from them.
+priv struct SegmentJob {
+    invoke: u8
+    octets: Vec<u8>
 }
 
 /// What the device answers to a request, and the log as it is afterwards; a request of another service is not answered.
-priv fn log_answers(mut log: SimLog, frame: [u8]) -> Option<Vec<u8>> {
+priv fn log_answers(mut log: SimLog, mut job: Option<SegmentJob>, frame: [u8]) -> Option<Vec<u8>> {
     let start = apdu_start(frame)
+    // a SegmentACK: the sequence number of the last segment that arrived is in its third octet
+    if frame[start] >> 4 == 4 {
+        let .Some(sending) = job.clone() else { return .None }
+        return segment_frame(sending.invoke, 26, sending.octets.view_of(), log.segments, frame[start + 2].to_u64() + 1)
+    }
     let invoke = invoke_of(frame)
     let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
     if is_read_multiple(frame) { return .Some(counts_answer(invoke, object, log)) }
@@ -113,17 +162,22 @@ priv fn log_answers(mut log: SimLog, frame: [u8]) -> Option<Vec<u8>> {
     let count_at = at + 1 + number_length
     let count = number_at(frame, count_at + 1, (frame[count_at] & 7).to_u64())
     if count > log.abort_above { return .Some(abort_reply(invoke, 1)) }
-    let answer = range_answer(invoke, object, log, asked, count)
+    let octets = range_octets(object, log, asked, count)
     // an answer that gave records ends with the sequence number of the first
-    if answer[answer.len() - 5] == 0x6c {
+    if octets[octets.len() - 5] == 0x6c {
         log.total = sim_sequence_after(log.total.to_u64(), log.grows.to_u64()).to_u32()
         log.count = std.num.min(log.count + log.grows.to_u64(), log.capacity)
     }
-    .Some(answer)
+    if log.segments != 0 && octets.len() > log.segments {
+        job = .Some(SegmentJob { invoke, octets: octets.clone() })
+        return segment_frame(invoke, 26, octets.view_of(), log.segments, 0)
+    }
+    .Some(ack(invoke, 26, octets.view_of(), .None))
 }
 
 priv struct LoggerState {
     log: SimLog
+    job: Option<SegmentJob>
     requests: u64
     now: u64
     inbox: Vec<Datagram>
@@ -131,7 +185,7 @@ priv struct LoggerState {
 }
 
 priv fn new_logger(log: SimLog) -> std.sync.Shared<std.sync.Mutex<LoggerState>> {
-    std.sync.Shared.new_mutex<LoggerState>(LoggerState { log: starting_log(log), requests: 0, now: 0, inbox: [], read: 0 })
+    std.sync.Shared.new_mutex<LoggerState>(LoggerState { log: starting_log(log), job: .None, requests: 0, now: 0, inbox: [], read: 0 })
 }
 
 /// The network with the one device that has the log, at the plant's address.
@@ -142,7 +196,7 @@ pub layer Wire.Logger(log: SimLog): Wire {
             let number = memory.requests
             memory.requests += 1
             if memory.log.drops_request != .Some(number) {
-                if log_answers(mut memory.log, frame) is .Some(answer) { memory.inbox.push(Datagram { from: to, frame: answer.clone() }) }
+                if log_answers(mut memory.log, mut memory.job, frame) is .Some(answer) { memory.inbox.push(Datagram { from: to, frame: answer.clone() }) }
             }
         }
     }
