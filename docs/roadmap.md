@@ -1,6 +1,6 @@
 # bacnet.blood: concept and roadmap
 
-Status: version 0.1.0 is the first public release. The question below is open.
+Status: milestones 1 to 7 and the list after them are done, in version 0.2.0. Next is a try with real devices.
 
 ## Goal
 
@@ -54,7 +54,7 @@ README names what it can and cannot do, and a review found nothing open.
 | 6 A simulated device for your tests | `bacnet.Fake`: a public simulated network with devices that users put under their own tests (search, read, ReadPropertyMultiple, writes with a priority array, silent, late, refusing, small APDU; no COV, alarms, trend logs or schedules yet) | done |
 | Open | MS/TP (serial port, exact timing); BACnet/SC (Blood's TLS has no client certificates) | - |
 
-Milestones 1 to 4 are in version 0.1.0; milestone 5, milestone 6 and milestone 7 (trend logs, COV, alarms, reading schedules) are in the next one. The controller of bacnetio and the server of bacnet-stack answer
+Milestones 1 to 4 are in version 0.1.0, the others and the list below in 0.2.0. The controller of bacnetio and the server of bacnet-stack answer
 Who-Has as independent checks. No independent router was at hand: the installed bacnet-stack 1.8.0 has only its
 server built, so the reader's `routers` is checked against a router made of `socat` and a shell script, and the
 standard's bytes in the unit tests. Building the router program of bacnet-stack (run only, its source not read)

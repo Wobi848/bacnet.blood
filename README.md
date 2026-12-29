@@ -20,7 +20,7 @@
 >
 > Built and tested with Blood 0.0.26, which the repository pins.
 
-What you get, from a simulated small building (shortened; the columns are aligned and some lines left out):
+What you get, from a simulated small building (shortened: the columns are aligned, and some lines and the last column, the value in words, are left out):
 
 ```text
 $ bacnet_reader scan --bind 192.168.1.20
@@ -48,7 +48,7 @@ programming language that asks them: it searches for devices, reads from them an
 - **Reads and writes schedules and calendars**, typed with their wildcards, checked before sending, and says what value a schedule has at a moment: [schedules](docs/schedules.md).
 - **Sets the clock of one device on request** (TimeSynchronization, UTCTimeSynchronization): local time and UTC apart by name, the time always yours, no answer pretended: [time](docs/time.md).
 - **Shows names, not numbers**: `description` and not `28`, `°C` and not `62`, `in-alarm` and not a bit string, as pure functions: [names](docs/names.md).
-- **Writes only when told.** `Client.write` (WriteProperty, with a priority), `Client.release` and `Client.write_many` (WritePropertyMultiple: a report of what became of each write, exact about where the device stopped) change a device, only when you call them; nothing else in the library changes a value in a device.
+- **Writes only when told**: one property with a priority (`Client.write`), its release (`Client.release`), or several writes in one request with a report for each (`Client.write_many`). [What changes a device](docs/features.md#what-changes-a-device) lists every function that does; none runs by itself.
 - **Finds devices** on this network, behind routers, and through a BBMD from another subnet.
 - **Gentle on weak controllers.** One open request per device, and at most eight devices at once (you can change that).
 - **Copes with difficult devices.** Answers in segments, no ReadPropertyMultiple, a small maximum APDU.
@@ -76,7 +76,7 @@ Package {
     name: "app"
     entry: "app.main"
     caps: [.Net, .Clock, .Stdio]
-    deps: [Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.1.0" }, caps: [.Net, .Clock] }]
+    deps: [Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.2.0" }, caps: [.Net, .Clock] }]
 }
 ```
 
@@ -189,8 +189,8 @@ as raw values. The library does **not** put itself into a device's list of recip
 ## Reading first, then writing
 
 A wrong read is a wrong number; a wrong write moves real dampers and valves. So reading came first, and writing is
-careful. Nothing is written unless you call `Client.write` or `Client.release`, and then only to the one device and
-the one object you name: never a broadcast, never the wildcard device, never a request that has to be segmented.
+careful. Nothing is written unless you call a function that writes ([the list](docs/features.md#what-changes-a-device)), and then only to
+the one device and the objects you name: never a broadcast, never the wildcard device, never a request that has to be segmented.
 A priority is 1 to 16 and a release names the one it takes back; a value that cannot be written as it is (a bit string
 with impossible bits, a date that does not exist, a value this library does not interpret) is refused before anything
 is sent. A write that gets no answer is `WriteOutcome.Unconfirmed`: it is **not** known to have failed, so read the
@@ -246,8 +246,9 @@ you can `match` on them; `error.show()` gives a sentence for a person. The list 
 
 ## Limits
 
-- **Writing is to one device at a time**: several writes in one request, but no other service that changes a device, no
-  write of a structure (a value with context tags). No SubscribeCOVProperty yet; schedules and calendars are written only as far as [schedules](docs/schedules.md) says; alarms are read, received and acknowledged, never configured.
+- **Writing is to one device at a time**, and a structure (a value with context tags) is written only as part of a schedule or a
+  calendar, as far as [schedules](docs/schedules.md#writing) says. Alarms are read, received and acknowledged, never configured.
+  No SubscribeCOVProperty yet.
 - **No BACnet/SC, MS/TP or IPv6.** Only BACnet/IP over IPv4.
 - **No independent router has answered it yet.** Routers were checked as bytes, in memory, and against a router made of `socat`
   and a shell script; the bacnet-stack 1.8.0 that was tried has no router program.
