@@ -73,6 +73,38 @@ test "events of a device that is no longer accepted are dropped, also those that
     assert word == "none"
 }
 
+/// The device at the address `number` (not the plant's), taken with any instance.
+priv fn any_device_at(number: u8) -> Device {
+    Device { id: ANY_DEVICE, address: address(number), station: .None, max_apdu: .None }
+}
+
+test "dropping one of two devices accepted as any device keeps the waiting events of the other" {
+    let word = ""
+    provide { Wire.Alarming(.NotifiesTwoSenders) } {
+        let client = Client.new()
+        client.accept_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
+        client.accept_events(any_device_at(66), EVENT_PROCESS)
+        let _: Option<Vec<EventSummary>> = try client.read_alarms(alarm_device())
+        client.ignore_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
+        word = next_event_word(mut client)
+        assert next_event_word(mut client) == "none"
+    }
+    assert word == "analog-input 5 high-limit Zone too warm"
+}
+
+test "dropping a device keeps the waiting events that another entry still accepts" {
+    let word = ""
+    provide { Wire.Alarming(.NotifiesFirst) } {
+        let client = Client.new()
+        client.accept_events(alarm_device(), EVENT_PROCESS)
+        client.accept_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
+        let _: Option<Vec<EventSummary>> = try client.read_alarms(alarm_device())
+        client.ignore_events(alarm_device(), EVENT_PROCESS)
+        word = next_event_word(mut client)
+    }
+    assert word == "analog-input 5 high-limit Zone too warm"
+}
+
 test "a device accepted as any device is taken with the instance it names" {
     let word = ""
     provide { Wire.Alarming(.NotifiesFirst) } {

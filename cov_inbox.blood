@@ -20,18 +20,25 @@ priv struct EventSource {
     priv process: u32
 }
 
+/// An event notification that waits, with the sender it was taken from.
+priv struct WaitingEvent {
+    priv address: std.sys.SocketAddr
+    priv station: Option<Station>
+    priv notification: EventNotification
+}
+
 priv struct CovInbox {
     priv subscriptions: Vec<CovSubscription>
     priv waiting: Vec<CovNotification>
     priv event_sources: Vec<EventSource>
-    priv waiting_events: Vec<EventNotification>
+    priv waiting_events: Vec<WaitingEvent>
 }
 
 priv fn empty_cov_inbox() -> CovInbox {
     let subscriptions: Vec<CovSubscription> = []
     let waiting: Vec<CovNotification> = []
     let event_sources: Vec<EventSource> = []
-    let waiting_events: Vec<EventNotification> = []
+    let waiting_events: Vec<WaitingEvent> = []
     CovInbox { subscriptions, waiting, event_sources, waiting_events }
 }
 
@@ -103,17 +110,18 @@ priv fn ignore_events_from(mut inbox: CovInbox, device: Device, process: u32) {
         if !is_same_event_source(source, device, process) { sources.push(EventSource { device: source.device.clone(), process: source.process }) }
     }
     inbox.event_sources = sources
-    let waiting: Vec<EventNotification> = []
-    for notification in inbox.waiting_events {
-        if notification.process != process || (device.id != ANY_DEVICE && notification.device != device.id) { waiting.push(notification.clone()) }
+    // a notification stays when another entry still takes it
+    let waiting: Vec<WaitingEvent> = []
+    for entry in inbox.waiting_events {
+        if expects_event(inbox, entry.address, entry.station, entry.notification) { waiting.push(entry.clone()) }
     }
     inbox.waiting_events = waiting
 }
 
 /// The oldest event notification that waits.
 priv fn take_waiting_event(mut inbox: CovInbox) -> Option<EventNotification> {
-    let first = inbox.waiting_events.get_cloned(0)?
-    let rest: Vec<EventNotification> = []
+    let first = inbox.waiting_events.get_cloned(0)?.notification
+    let rest: Vec<WaitingEvent> = []
     for i in 1..inbox.waiting_events.len() { rest.push(inbox.waiting_events[i].clone()) }
     inbox.waiting_events = rest
     .Some(first)
@@ -146,7 +154,7 @@ priv fn take_notification(mut client: Client, address: std.sys.SocketAddr, stati
         .EventNotification { invoke, notification } => {
             if client.cov.waiting_events.len() < MAX_WAITING_NOTIFICATIONS && expects_event(client.cov, address, station, notification) {
                 acknowledge_notification(address, station, invoke, CONFIRMED_EVENT_NOTIFICATION)?
-                client.cov.waiting_events.push(notification.clone())
+                client.cov.waiting_events.push(WaitingEvent { address, station: station.clone(), notification: notification.clone() })
             }
             .None
         }
