@@ -1,4 +1,4 @@
-# Being a device: the plan (0.7.0)
+# Being a device: the plan (0.5.0)
 
 Part of the [README](../README.md); the order of versions is in the [roadmap](roadmap.md). **Nothing on this page exists
 yet.** It says how a program is to offer a device object and a few values that others can find, read and follow.

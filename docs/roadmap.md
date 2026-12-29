@@ -1,7 +1,6 @@
 # bacnet.blood: concept and roadmap
 
-Status: [0.4.0](#040-mstp) is the newest version; it also holds what was planned as 0.5.0 and 0.6.0. Next is
-[0.7.0](#070-being-a-device).
+Status: [0.4.0](#040-mstp-files-managing-a-device) is the newest version. Next is [0.5.0](#050-being-a-device).
 
 ## Goal
 
@@ -49,12 +48,10 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | 0.1.0 | Reading: search, all value types, many properties at once, segments, BBMD, routers, Who-Has, several devices at once | done |
 | 0.2.0 | Writing, COV, alarms, logs, schedules, setting the time, names, `bacnet.Fake` | done |
 | **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done |
-| **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | done; [open points](#040-mstp) |
-| 0.5.0 Files | reading files, then writing them | done, released with 0.4.0 |
-| 0.6.0 Managing a device | restart, silencing, backup and restore, creating and deleting objects, single list elements | done, released with 0.4.0 |
-| 0.7.0 Being a device | offering values of one's own to the network | planned |
-| 0.8.0 IPv6 | BACnet/IPv6 (annex U) | planned |
-| 1.0.0 | a stable public interface | when [its conditions](#before-100) are met |
+| **0.4.0 MS/TP, files, managing a device** | devices on an RS-485 trunk; reading and writing files; restart, silencing, backup and restore, creating and deleting objects, single list elements | done; [open points](#040-mstp-files-managing-a-device) |
+| **0.5.0 Being a device** | offering values of one's own to the network | planned |
+| 0.6.0 IPv6 | BACnet/IPv6 (annex U) | planned |
+| 1.0.0 | a stable public interface | a long way off: only when everything is finished and tested ([conditions](#before-100)) |
 
 A try with **real devices** does not wait for a version: it comes as soon as there is a test setup
 ([issue 4](https://github.com/Wobi848/bacnet.blood/issues/4)), and what it finds goes before everything planned here.
@@ -71,9 +68,9 @@ Nothing in it changes a value in a device. Done:
    `subscribe_cov` hold: only when called, never without an end.
 4. **COV in `Fake`**, so that users can test a program that follows values.
 
-### 0.4.0 MS/TP
+### 0.4.0 MS/TP, files, managing a device
 
-Many controllers are only on an RS-485 trunk, so this is needed. Everything is written in Blood: no C code, and no
+**MS/TP.** Many controllers are only on an RS-485 trunk, so this is needed. Everything is written in Blood: no C code, and no
 outside program such as `stty`. The standard library of Blood 0.0.26 has no call for the speed of a serial port, so a small
 package of its own makes it. The library `bacnet` stays without `ffi`.
 
@@ -95,22 +92,20 @@ Open:
 7. **An option of the reader** for MS/TP.
 8. **A real controller** on the trunk.
 
-### 0.5.0 Files
+**Files:**
 
 1. **Reading** (AtomicReadFile), by position and by record, piece by piece within the APDU of the device.
 2. **Writing** (AtomicWriteFile), under the rules of [writing](writing.md): sent once, and an answer that did not come is
    `Unconfirmed`, not a failure.
 
-### 0.6.0 Managing a device
-
-The calls that disturb a device most, so each says in its name what it does, goes to one named device, and is sent once.
+**Managing a device.** The calls that disturb a device most, so each says in its name what it does, goes to one named device, and is sent once.
 
 1. **Restart and silencing** (ReinitializeDevice, DeviceCommunicationControl), silencing always with a time limit.
-2. **Backup and restore** of a device's configuration, made of the restart service and the files of 0.5.0.
+2. **Backup and restore** of a device's configuration, made of the restart service and the file services.
 3. **Creating and deleting objects** (CreateObject, DeleteObject).
 4. **Single list elements** (AddListElement, RemoveListElement).
 
-### 0.7.0 Being a device
+### 0.5.0 Being a device
 
 A plan of its own comes first. The first step is small: a device object and a few values that others can find, read and follow; writing
 to it only where the program allows it. `bacnet.Fake` is not that: it answers only what a client of this library asks, in
@@ -119,13 +114,17 @@ memory, and opens nothing. What `Fake` knows about answering is reused where it 
 The plan is in [being a device](device-plan.md): first the parsers and frames move out of `Fake`, then a device that is found and
 read, then writing and SubscribeCOV.
 
-### 0.8.0 IPv6
+### 0.6.0 IPv6
 
 A second network layer beside `Wire.Udp`. It needs a plan of its own first: the addresses in the public types are the
 hard part, because nothing public may break.
 
 ### Before 1.0.0
 
+Not soon. All of this holds first; versions below 1.0.0 go on for as long as it takes.
+
+- Everything planned here is finished, BACnet/SC too, and nothing in it is marked as open or not tried.
+- Every service and every network layer was tested on real equipment, MS/TP on a trunk with real controllers.
 - Real devices of at least two makers were read, and what was found is fixed.
 - Blood itself promises compatibility, or the library says which compiler versions it holds for.
 - Every public name was looked at once more; what is deprecated by then is removed only in this step.
