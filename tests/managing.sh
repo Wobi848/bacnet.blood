@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The checks of managing a device (restart, silence, create and delete objects) against both reference devices: bacnetio's simulated plant (device 1001,
+# The checks of managing a device (restart, silence, create and delete objects, change lists) against both reference devices: bacnetio's simulated plant (device 1001,
 # port 47808) and the server of bacnet-stack 1.8.0 (device 3001, port 47811).
 #
 # Whether a device is silent shows at a subscription: it takes one (SubscribeCOV) and reports the value at once, and a
@@ -18,7 +18,10 @@
 #     value that does not fit (making no object), and deletes them again, so its objects are as before; bacnetio's plant
 #     makes an analog input, refuses its identifier a second time and a type it does not create (analog value), and
 #     deletes it again. Only objects the test made are deleted.
-# The devices are left as they were: talking, with the objects they had.
+#   - `list add` and `list remove` without --yes change nothing; bacnetio's plant adds two states to Alarm_Values of a
+#     multi-state value and removes them again, both read back by bacnetio (its web server, which reads one property), and
+#     names the element that failed, changing nothing; bacnet-stack does not have the services.
+# The devices are left as they were: talking, with the objects and the lists they had.
 #
 # Everything runs in a network namespace of its own (`unshare -Urn`), in two: see tests/devices.sh. Only the simulators
 # are restarted, silenced and changed; there is no other device on this network.
@@ -39,7 +42,7 @@ for program in $simulator_programs; do
     [ -x "$simulators/$program" ] || fail "$simulators/$program is missing; build the bacnetio simulators first (set BACNET_SIMULATORS to their folder)"
 done
 [ -x "$stack_server" ] || fail "$stack_server is missing; build bacnet-stack first (set BACNET_STACK to its folder)"
-require_tools unshare nsenter ip ss
+require_tools unshare nsenter ip ss curl
 [ -x "$reader" ] || fail "$reader is missing; run tests/simulators.sh, which builds it"
 enter_namespace "$@"
 
@@ -241,6 +244,72 @@ names() { sed -n 's/^  \([A-Z][A-Za-z -]* [0-9]*\)  .*/\1/p' "$1"; }
 [ "$(names "$work/plant-before")" = "$(names "$work/plant-after")" ] ||
     fail "device 1001: its objects are not as before: $(diff "$work/plant-before" "$work/plant-after")"
 echo "device 1001: an object created and deleted; refusals named; its objects as before"
+
+# --- single list elements -------------------------------------------------------------------------
+# alarm_values: Alarm_Values of multi-state-value 1 of the plant, as bacnetio reads it: its web server is started, finds
+# the device, reads the property and is stopped, because it holds the BACnet port of this address
+web=http://127.0.0.1:8081/api
+alarm_values() {
+    timeout 30 "$simulators/bacnetio" --no-browser --web-port 8081 --data-dir "$work/data-web" >"$work/web.log" 2>&1 &
+    local server=$!
+    remember_pid "$server"
+    for _ in $(seq 100); do
+        curl -s -o /dev/null --max-time 5 "$web/info" && break
+        sleep 0.1
+    done
+    curl -s -o /dev/null --max-time 20 -H 'content-type: application/json' \
+        -d "{\"address\":\"$inner_ip:47808\",\"interface\":\"$outer_ip\",\"instance\":1001}" "$web/devices/locate" || true
+    curl -s --max-time 20 -H 'content-type: application/json' -d '{"type":19,"instance":1,"property":"alarm-values"}' \
+        "$web/devices/1001/read-property" >"$work/values" || true
+    kill "$server"
+    wait "$server" 2>/dev/null || true
+    grep -q '"outcome":"value"' "$work/values" || fail "bacnetio cannot read the alarm values: $(cat "$work/values" "$work/web.log")"
+    sed -n 's/.*"value":"\([^"]*\)".*/\1/p' "$work/values"
+}
+
+# run_list PORT add|remove ARGS...: as run_object
+run_list() {
+    local port=$1 action=$2
+    shift 2
+    code=0
+    timeout 30 "$reader" list "$action" "$inner_ip" "$@" --bind "$outer_ip" --port "$port" >"$work/out" 2>"$work/err" || code=$?
+}
+
+# list_refused PORT WHAT ERROR add|remove ARGS...: the device refuses `list ARGS --yes` with ERROR
+list_refused() {
+    local port=$1 what=$2 error=$3
+    shift 3
+    run_list "$port" "$@" --yes
+    [ "$code" -ne 0 ] && grep -q "$error" "$work/err" || fail "$what: not refused with $error: $(cat "$work/out" "$work/err")"
+}
+
+list="multi-state-value,1 alarm-values"
+before=$(alarm_values)
+# shellcheck disable=SC2086
+run_list 47808 add $list unsigned:2 unsigned:4
+[ "$code" -eq 0 ] && grep -q "nothing was sent" "$work/err" || fail "device 1001: the dry run of list add: $(cat "$work/out" "$work/err")"
+[ "$(alarm_values)" = "$before" ] || fail "device 1001: a dry run changed the list"
+
+# shellcheck disable=SC2086
+run_list 47808 add $list unsigned:2 unsigned:4 --yes
+[ "$code" -eq 0 ] && grep -q "^accepted" "$work/out" || fail "device 1001: list add: $(cat "$work/out" "$work/err")"
+added=$(alarm_values)
+[ "$added" = "state 2, state 4" ] || fail "device 1001: bacnetio reads the list as '$added' after adding 2 and 4 to '$before'"
+# shellcheck disable=SC2086
+list_refused 47808 "device 1001: a value of the wrong type" "invalid-data-type, at the element 2" add $list unsigned:3 text:no
+# shellcheck disable=SC2086
+list_refused 47808 "device 1001: an element that is not there" "list-element-not-found, at the element 2" remove $list unsigned:2 unsigned:3
+list_refused 47808 "device 1001: a property that is no list" "property-is-not-a-list" add analog-value,1 present-value real:2
+[ "$(alarm_values)" = "$added" ] || fail "device 1001: a refused change changed the list"
+# shellcheck disable=SC2086
+run_list 47808 remove $list unsigned:2 unsigned:4 --yes
+[ "$code" -eq 0 ] && grep -q "^accepted" "$work/out" || fail "device 1001: list remove: $(cat "$work/out" "$work/err")"
+[ "$(alarm_values)" = "$before" ] || fail "device 1001: the list is not as before ('$before')"
+echo "device 1001: list elements added and removed, read by bacnetio; refusals name the element; the list as before"
+
+# shellcheck disable=SC2086
+list_refused 47811 "device 3001: list add" "unrecognized-service" add $list unsigned:2
+echo "device 3001: does not have the list services"
 
 ! grep -q -e "$password" -e not-the-password "$work/all" || fail "a password was printed"
 echo "device 3001: warmstart and coldstart taken, a wrong password refused, no password printed"

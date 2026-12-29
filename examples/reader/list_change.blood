@@ -1,0 +1,69 @@
+/// The `list add` and `list remove` commands: AddListElement and RemoveListElement to one device, sent only with `--yes`.
+/// Without it they say what they would send and send nothing that changes anything.
+namespace bacnet_reader
+
+/// What is to be done with which list.
+priv struct ListChange {
+    adding: bool
+    object: str
+    property: str
+    index: Option<u32>
+    items: Vec<str>
+}
+
+/// The elements of the command line: of the Date_List dates and ranges of dates, of any other property KIND:VALUE.
+priv fn elements_of(property: u32, items: Vec<str>) -> Option<bacnet.ListElements> {
+    if items.is_empty() { return .None }
+    if bacnet.property_name(property) == "date-list" {
+        let entries: Vec<bacnet.CalendarEntry> = []
+        for item in items {
+            let .Some(entry) = entry_of(item) else { return .None }
+            entries.push(entry)
+        }
+        return .Some(bacnet.ListElements.Dates(entries))
+    }
+    let values: Vec<bacnet.Value> = []
+    for item in items {
+        let .Some(value) = typed_value(item) else { return .None }
+        values.push(value)
+    }
+    .Some(bacnet.ListElements.Values(values))
+}
+
+/// The command; returns the exit code: 1 when the list is not known to be changed.
+priv fn change_list_command(link: Link, change: ListChange, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let .Some(id) = bacnet.ObjectId.parse(change.object) else { return complain("the object is TYPE,INSTANCE, for example multi-state-value,1 or 19,1") }
+    let .Some(property) = bacnet.property_number(change.property) else { return complain("the property is a name of the standard (alarm-values) or a number") }
+    let .Some(elements) = elements_of(property, change.items) else { return complain("an element is KIND:VALUE, KIND one of real, double, unsigned, signed, enum, bool, text, or null; of date-list a date (*-12-25) or a range (2026-12-24..2027-01-02)") }
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
+    let own = std.sys.Ipv4Addr.parse(link.bind)?
+    let index = change.index
+    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let verb = if change.adding { "will add" } else { "will remove" }
+        let place = if index is .Some(i) { "${change.property}[$i]" } else { change.property.clone() }
+        write_row([verb, link.address.clone(), id.show(), place, std.text.join(change.items, " ")])?
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to send it")
+            return 0
+        }
+        try {
+            let outcome = if change.adding { client.add_list_element(device, id, property, index, elements)? } else { client.remove_list_element(device, id, property, index, elements)? }
+            match outcome {
+                .Accepted => {
+                    write_row(["accepted"])?
+                    0
+                }
+                .Refused { error, element } => {
+                    let failed = if element is .Some(number) { ", at the element $number (${change.items[number.to_u64() - 1].clone()})" } else { "" }
+                    complain("the device changed nothing: ${error.show()}$failed")
+                }
+                .Unconfirmed => complain("the device did not answer: it may or may not have changed the list; read it before trying again")
+            }
+        } catch {
+            bacnet.Error.OutOfRange => complain("not sent: that object or address cannot be named for a change")
+            _ => ?
+        }
+    }
+}

@@ -1,9 +1,10 @@
-# Managing a device: restart, silence, create and delete objects
+# Managing a device: restart, silence, create and delete objects, list elements
 
 Part of the [README](../README.md). These calls disturb or change a device more than a write does: a restart stops its control
-programs for a while, a silenced device reports no alarm, a deleted object is gone with its settings. Nothing is sent unless you
+programs for a while, a silenced device reports no alarm, a deleted object is gone with its settings, a changed list can change
+what raises an alarm. Nothing is sent unless you
 call `Client.reinitialize_device`, `Client.disable_communication`, `Client.disable_initiation`, `Client.enable_communication`,
-`Client.create_object` or `Client.delete_object`. Ask the person responsible for the plant first.
+`Client.create_object`, `Client.delete_object`, `Client.add_list_element` or `Client.remove_list_element`. Ask the person responsible for the plant first.
 
 ```rust
 fn quiet_for_ten_minutes(mut client: bacnet.Client, device: bacnet.Device, password: str) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
@@ -67,6 +68,38 @@ chooses the instance) or `NewObject.Identified(id)`. `initial` is a list of `Ini
 `Client.delete_object(device, object)` is DeleteObject (clause 15.4) and returns a `WriteOutcome`. Which objects can be created or
 deleted is the device's matter. A rejection, an abort and, for a deletion, a refusal fail as errors.
 
+## Single list elements
+
+```rust
+fn also_alarm_on(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId, alarm_values: u32, state: u64) -> bacnet.ListOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.add_list_element(device, object, alarm_values, .None, bacnet.ListElements.Values([bacnet.Value.Unsigned(state)]))?
+}
+
+fn drop_a_holiday(mut client: bacnet.Client, device: bacnet.Device, calendar: bacnet.ObjectId, date_list: u32, day: bacnet.CalendarDate) -> bacnet.ListOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.remove_list_element(device, calendar, date_list, .None, bacnet.ListElements.Dates([bacnet.CalendarEntry.Date(day)]))?
+}
+```
+
+`Client.add_list_element(device, object, property, index, elements)` is AddListElement and
+`Client.remove_list_element` RemoveListElement (clauses 15.1 and 15.2): they change single elements of a list without writing
+the whole of it. Of the two reference devices **only bacnetio's simulated plant supports them**; expect other devices to reject
+them (`Error.Rejected`, reason 9), and then read the list and [write](writing.md) it whole.
+
+`property` is the number of the property (`bacnet.property_number("alarm-values")`), `index` the element of an array of lists,
+`.None` for a property that is one list. `elements` is `ListElements.Values` (application values, one element each, what
+[a write](writing.md#what-is-written) takes) or `ListElements.Dates` (`CalendarEntry`, for the Date_List of a Calendar).
+Elements with context tags, so also the entries of a recipient list, cannot be given: the library enters nobody into one.
+No element at all is `Error.Unwritable`, a date that does not exist `Error.InvalidSchedule` with the place of its entry.
+
+It comes to
+
+- `ListOutcome.Accepted`: a SimpleACK.
+- `ListOutcome.Refused { error, element }`: `error` is the device's `Error.Device`, `element` the place in your list, counted
+  from 1, of the first element that failed; `.None` when it blames none (or names a place that is not in the list).
+- `ListOutcome.Unconfirmed`: nothing came. The change may have been made: read the property before you try again.
+
+A rejection and an abort fail as errors.
+
 ## The password
 
 `password` is `.None` or 1 to 20 characters. It is sent as it is, **not encrypted**, so whoever sees the network sees it. The library
@@ -90,6 +123,8 @@ bacnet_reader silence ADDRESS --minutes N [--all] [--password P] [--yes]
 bacnet_reader wake ADDRESS [--password P] [--yes]
 bacnet_reader object create ADDRESS TYPE|TYPE,INSTANCE [PROPERTY=KIND:VALUE ...] [--yes]
 bacnet_reader object delete ADDRESS TYPE,INSTANCE [--yes]
+bacnet_reader list add ADDRESS TYPE,INSTANCE PROPERTY ELEMENT ... [--index N] [--yes]
+bacnet_reader list remove ADDRESS TYPE,INSTANCE PROPERTY ELEMENT ... [--index N] [--yes]
 ```
 
 Without `--yes` they print `will send`, the address and what, and change nothing. `silence` is `disable_initiation`, with `--all`
@@ -100,11 +135,14 @@ A new object holds nothing to take the type of a value from, so each initial val
 `signed`, `enum`, `bool` or `text`, as in `object-name=text:Setpoint present-value=real:21.5`, or `PROPERTY=null`. `object create`
 prints `created` and the identifier.
 
+An element of `list add` and `list remove` is `KIND:VALUE` in the same way (`unsigned:2`); of `date-list` it is a date
+(`2026-12-25`, `*-12-25`) or a range (`2026-12-24..2027-01-02`).
+
 ## Tests
 
-The tests restart, silence, create and delete only on simulators. In memory the device accepts, refuses, rejects, aborts, stays silent, answers with
+The tests restart, silence, create, delete and change lists only on simulators. In memory the device accepts, refuses, rejects, aborts, stays silent, answers with
 the wrong invoke ID, address or service, and its answers are cut and changed. `bacnet.Fake` does not simulate these services.
-The answers to CreateObject are changed and cut the same way.
+The answers to CreateObject and to the list services are changed and cut the same way.
 `tests/managing.sh` uses the two reference devices in a network namespace ([testing](testing.md)). What they did there:
 
 | | bacnetio's simulated plant | server of bacnet-stack 1.8.0 |
@@ -114,5 +152,6 @@ The answers to CreateObject are changed and cut the same way.
 | `Coldstart`, `Warmstart` | refused (service-request-denied) | accepted with its password |
 | `create_object` | analog and binary inputs and outputs and multi-state objects; other types refused (unsupported-object-type); a new object is not put in its object list | by type and by identifier, with initial values; names the value that failed; a device object refused (dynamic-creation-not-supported) |
 | `delete_object` | accepted, also for an object it started with, which its object list goes on naming | accepted; the object leaves its object list |
+| `add_list_element`, `remove_list_element` | accepted for Alarm_Values of a multi-state value; names the element that failed | rejected (unrecognized-service) |
 
-So `disable_communication` is checked in memory only, and the backup and restore states were sent to no device.
+So `disable_communication` and the Date_List of a Calendar (the plant has none) are checked in memory only, and the backup and restore states were sent to no device.

@@ -19,6 +19,22 @@ fn remove(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.Objec
     client.delete_object(device, object)?
 }
 
+fn also_alarm_on(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId, alarm_values: u32, state: u64) -> bacnet.ListOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.add_list_element(device, object, alarm_values, .None, bacnet.ListElements.Values([bacnet.Value.Unsigned(state)]))?
+}
+
+fn drop_a_holiday(mut client: bacnet.Client, device: bacnet.Device, calendar: bacnet.ObjectId, date_list: u32, day: bacnet.CalendarDate) -> bacnet.ListOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.remove_list_element(device, calendar, date_list, .None, bacnet.ListElements.Dates([bacnet.CalendarEntry.Date(day)]))?
+}
+
+test "the managing examples change list elements" {
+    provide { Wire.Managed(.Accepts) } {
+        let client = Client.new()
+        assert also_alarm_on(mut client, managed_device(), object_of(19, 1), 7, 3)? == .Accepted
+        assert drop_a_holiday(mut client, managed_device(), object_of(6, 1), 23, CalendarDate { year: 126, month: 12, day: 25, weekday: UNSPECIFIED })? == .Accepted
+    }
+}
+
 test "the managing examples create an object and delete it" {
     provide { Wire.Creating(.Makes { bits: object_of(2, 4).bits() }) } {
         let client = Client.new()
