@@ -1,6 +1,6 @@
 # bacnet.blood: concept and roadmap
 
-Status: 0.2.0 is published. Next is [0.3.0](#030-reach-and-follow).
+Status: 0.2.0 is published. The contents of [0.3.0](#030-reach-and-follow) are done and not released yet.
 
 ## Goal
 
@@ -47,7 +47,7 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 |---|---|---|
 | 0.1.0 | Reading: search, all value types, many properties at once, segments, BBMD, routers, Who-Has, several devices at once | done |
 | 0.2.0 | Writing, COV, alarms, logs, schedules, setting the time, names, `bacnet.Fake` | done |
-| **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | **next** |
+| **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done, not released |
 | **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | planned; its trial runs beside 0.3.0 |
 | 0.5.0 Files | reading files, then writing them | planned |
 | 0.6.0 Managing a device | restart, silencing, backup and restore, creating and deleting objects, single list elements | planned |
@@ -60,13 +60,12 @@ A try with **real devices** does not wait for a version: it comes as soon as the
 
 ### 0.3.0 Reach and follow
 
-Nothing in it changes a value in a device. In this order:
+Nothing in it changes a value in a device. Done:
 
-1. **An independent router in the tests**: a router program of bacnet-stack, run without reading its source, between a search
-   and a device. Until now only a router made of `socat` and a shell script has answered. A first try built the program, but
-   it answered nothing; when none can be made to work, that is written down and the version goes on without it.
-2. **Finding the router.** A device on another network is reached without the caller naming the router: the library asks
-   which router leads to the network (`search_routers` has the messages) and says so when none or several answer.
+1. **An independent router in the tests**: the router program of bacnet-stack, run without reading its source, between the
+   reader and a device (`tests/routers.sh`, optional). It has to be built without optimisation ([testing](testing.md)).
+2. **Finding the router.** `find_router` asks which router leads to a network and says so when none or several answer;
+   `search_remote_network` searches the network through the one.
 3. **COV of one property** (SubscribeCOVProperty): a chosen property, with an increment of the caller's choice. The rules of
    `subscribe_cov` hold: only when called, never without an end.
 4. **COV in `Fake`**, so that users can test a program that follows values.

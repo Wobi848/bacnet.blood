@@ -43,13 +43,13 @@ measurements and settings to anyone on the network. bacnet is a library for the 
 programming language that asks them: it searches for devices, reads from them and writes to them, written entirely in Blood.
 
 - **Reads trend logs and event logs** (ReadRange): the whole log, the newest records, or a range; an event log's records are whole event notifications: [trend logs](docs/trend-logs.md).
-- **Follows changes** (SubscribeCOV): a device reports an object when it changes, for a limited time: [change of value](docs/cov.md).
+- **Follows changes** (SubscribeCOV, SubscribeCOVProperty): a device reports an object or one property when it changes, for a limited time: [change of value](docs/cov.md).
 - **Reads alarms, receives event notifications, acknowledges** (GetEventInformation, event notifications, AcknowledgeAlarm): [alarms and events](docs/alarms.md).
 - **Reads and writes schedules and calendars**, typed with their wildcards, checked before sending, and says what value a schedule has at a moment: [schedules](docs/schedules.md).
 - **Sets the clock of one device on request** (TimeSynchronization, UTCTimeSynchronization): local time and UTC apart by name, the time always yours, no answer pretended: [time](docs/time.md).
 - **Shows names, not numbers**: `description` and not `28`, `°C` and not `62`, `in-alarm` and not a bit string, as pure functions: [names](docs/names.md).
 - **Writes only when told**: one property with a priority (`Client.write`), its release (`Client.release`), or several writes in one request with a report for each (`Client.write_many`). [What changes a device](docs/features.md#what-changes-a-device) lists every function that does; none runs by itself.
-- **Finds devices** on this network, behind routers, and through a BBMD from another subnet.
+- **Finds devices** on this network, behind routers (also asking which router leads to a network), and through a BBMD from another subnet.
 - **Gentle on weak controllers.** One open request per device, and at most eight devices at once (you can change that).
 - **Copes with difficult devices.** Answers in segments, no ReadPropertyMultiple, a small maximum APDU.
 - **Bounded.** Answers and lists have limits, and a broken frame is an error, never a crash: the tests change valid frames.
@@ -248,10 +248,10 @@ you can `match` on them; `error.show()` gives a sentence for a person. The list 
 
 - **Writing is to one device at a time**, and a structure (a value with context tags) is written only as part of a schedule or a
   calendar, as far as [schedules](docs/schedules.md#writing) says. Alarms are read, received and acknowledged, never configured.
-  No SubscribeCOVProperty yet.
 - **No BACnet/SC, MS/TP or IPv6.** Only BACnet/IP over IPv4.
-- **No independent router has answered it yet.** Routers were checked as bytes, in memory, and against a router made of `socat`
-  and a shell script; the bacnet-stack 1.8.0 that was tried has no router program.
+- **Routers are tried against one independent router only**, the program of bacnet-stack 1.8.0: finding it, a search and
+  Who-Has behind it, and reading a name. Writing and segments through a router are not tried against it, and the example's
+  `read` does not reach a device behind a router.
 - **Not a BBMD or a router**, and nothing that changes one; a BBMD's tables are only read, and writing goes to devices only.
 - **Requests are never segmented** (a write that does not fit the device's APDU is refused); answers in segments are put together. Character sets other than UTF-8, ISO 8859-1, UCS-2
   and UCS-4 are shown as `Value.Unsupported`.

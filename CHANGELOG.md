@@ -4,7 +4,37 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
-Nothing yet.
+No public name of 0.2.0 was renamed or removed, and no signature changed. A `match` that names every variant of
+`Behaviour` needs an arm for `NoCov`.
+
+### New
+
+- **COV of one property** (SubscribeCOVProperty, [COV](docs/cov.md#one-property)): `Client.subscribe_cov_property` and
+  `Client.cancel_cov_property`, with an optional array index and increment; the notifications come through
+  `Client.next_cov`. `bacnet_reader watch` has `--property P` and `--increment X`.
+- **Finding the router of a network** ([other subnets](docs/other-subnets.md)): `find_router` and `RouterToNetwork`
+  (`One`, `Nobody`, `Several`), `search_remote_network` and `RemoteSearch` (`Devices`, `NoRouter`, `SeveralRouters`), and
+  `Client.identify_behind` for a device behind a router. The library never picks one of several routers.
+- **COV in `bacnet.Fake`** ([fake](docs/fake.md#change-of-value)): the devices take, renew and cancel subscriptions of both
+  kinds and report changes, confirmed ones until they are acknowledged. A fake holds 64 subscriptions.
+  `Fake.set_property_after` changes a value later, while the program waits, and the new `Behaviour.NoCov` is a device without
+  the two services.
+
+### Changed
+
+- `Client.cancel_cov` still takes what the device sends about the object while the same process number has a property of
+  it subscribed: a notification does not say which subscription it belongs to.
+- `Fake.set_property` notifies those who follow what it changes.
+
+### Fixed
+
+- Cancelling a subscription made with `ANY_DEVICE` now also drops the notifications that wait.
+- `bacnet_reader watch` no longer says "the device has no object list" when the device does not know the object or property.
+
+### Tested
+
+- `routers`, `scan --network` and `find --network` are also tested against the router program of bacnet-stack 1.8.0
+  (`tests/routers.sh`, optional).
 
 ## 0.2.0 - writing, alarms, logs, schedules and a network for your tests
 
