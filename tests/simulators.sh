@@ -12,6 +12,8 @@
 #                      bacnetio reads from them
 #   tests/alarms.sh    alarms of both reference devices compared with bacnetio's list, acknowledging at the server of
 #                      bacnet-stack, event notifications from a made-up address
+#   tests/schedules.sh schedules and the calendar of both reference devices compared with what bacnetio reads: the week, the
+#                      exceptions, the value now, a Saturday that bacnetio writes to its plant
 #   tests/cov.sh       subscriptions (SubscribeCOV) with both reference devices: changes are reported, the
 #                      subscription is renewed and cancelled
 #
@@ -45,7 +47,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets writes logs cov alarms)
+parts=(devices subnets writes logs cov alarms schedules)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

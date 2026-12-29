@@ -187,6 +187,7 @@ priv fn time_key_of(time: TimeOfDay) -> Option<u64> {
 /// The date of a moment with its weekday worked out; `.None` for a date that does not exist or a time with wildcards.
 priv fn date_of_moment(moment: DateTime) -> Option<CalendarDate> {
     if !is_one_moment(moment) || moment.month < 1 || moment.day < 1 { return .None }
+    if moment.hour > 23 || moment.minute > 59 || moment.second > 59 || moment.hundredth > 99 { return .None }
     let year = FIRST_YEAR + moment.year.to_u64()
     if moment.day > days_in_month(year, moment.month) { return .None }
     .Some(CalendarDate { year: moment.year, month: moment.month, day: moment.day, weekday: weekday_of(year, moment.month, moment.day) })

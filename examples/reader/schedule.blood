@@ -1,5 +1,10 @@
-/// The `schedule` command: the week, the exceptions and the value now of a Schedule object, in words.
+/// The `schedule` command: the week, the exceptions and the value now of a Schedule object, in words; the dates of a
+/// Calendar object.
 namespace bacnet_reader
+
+/// The object type number of a Calendar.
+priv const CALENDAR_OBJECT_TYPE: u32 = 6
+priv const SCHEDULE_OBJECT_TYPE: u32 = 17
 
 /// The name of day `position` of the week as a schedule counts them, Monday (0) first.
 priv fn weekday_name(position: u64) -> str {
@@ -43,6 +48,15 @@ priv fn schedule_lines(schedule: bacnet.Schedule) -> Vec<str> {
         let event = schedule.exceptions[position].clone()
         lines.push("  ${position + 1}: priority ${event.priority}: ${event.period.show()}: ${changes_text(event.changes)}")
     }
+    lines
+}
+
+/// The lines of the calendar: its present value and its dates.
+priv fn calendar_lines(calendar: bacnet.Calendar) -> Vec<str> {
+    let present = if calendar.present_value is .Some(today) { "$today" } else { "not given" }
+    let lines: Vec<str> = [calendar.object.show(), "today is in it: $present", "dates:"]
+    if calendar.dates.is_empty() { lines.push("  none") }
+    for position in 0..calendar.dates.len() { lines.push("  ${position + 1}: ${calendar.dates[position].show()}") }
     lines
 }
 
@@ -116,9 +130,10 @@ priv fn read_calendars(mut client: bacnet.Client, device: bacnet.Device, schedul
 }
 
 /// Reads the Schedule `object` of the device at `address` and writes it; the value is that at `at` or, without it, at the
-/// device's own clock. Nothing is written to the device.
+/// device's own clock. For a Calendar it writes the dates. Nothing is written to the device.
 priv fn show_schedule(address: str, object: str, at: Option<str>, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let .Some(schedule_id) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example schedule,1 or 17,1") }
+    let .Some(schedule_id) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example schedule,1 or 17,1 (or calendar,1)") }
+    if schedule_id.kind() != SCHEDULE_OBJECT_TYPE && schedule_id.kind() != CALENDAR_OBJECT_TYPE { return complain("the object is a schedule (schedule,1 or 17,1) or a calendar (calendar,1 or 6,1)") }
     let chosen: Option<bacnet.DateTime> = .None
     if at is .Some(text) {
         let .Some(moment) = moment_of(text) else { return complain("--at is a date and a time of the device, for example \"2026-11-02 06:00\"") }
@@ -129,6 +144,7 @@ priv fn show_schedule(address: str, object: str, at: Option<str>, bind: str, por
     provide { bacnet.Wire.Udp(own, port, .Unheard) } {
         let client = bacnet.Client.new()
         let device = client.identify(target)?
+        if schedule_id.kind() == CALENDAR_OBJECT_TYPE { return show_calendar(mut client, device, schedule_id)? }
         let reading = client.read_schedule(device, schedule_id)?
         for line in schedule_lines(reading.schedule) { write_line(line)? }
         for problem in reading.problems { std.sys.Stdio.eprintln("bacnet_reader: ${bacnet.printable_text(problem.show())}") }
@@ -137,4 +153,11 @@ priv fn show_schedule(address: str, object: str, at: Option<str>, bind: str, por
         write_line("value at ${moment.show()}: ${now.show()}")?
         0
     }
+}
+
+priv fn show_calendar(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let reading = client.read_calendar(device, object)?
+    for line in calendar_lines(reading.calendar) { write_line(line)? }
+    for problem in reading.problems { std.sys.Stdio.eprintln("bacnet_reader: ${bacnet.printable_text(problem.show())}") }
+    0
 }

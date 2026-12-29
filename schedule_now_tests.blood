@@ -208,3 +208,11 @@ test "a change time with a wildcard is not decided" {
     schedule.weekly[0] = [TimeValue { time: TimeOfDay { hour: UNSPECIFIED, minute: 0, second: 0, hundredth: 0 }, value: Value.Real(1.0) }].to_vec()
     assert word_at(schedule, 2026, 11, 2, 12, 0, 0).starts_with("undecided")
 }
+
+test "a time that does not exist is not decided" {
+    let schedule = office_schedule([])
+    assert word_at(schedule, 2026, 11, 2, 24, 0, 0).starts_with("undecided")
+    assert word_at(schedule, 2026, 11, 2, 12, 60, 0).starts_with("undecided")
+    assert word_at(schedule, 2026, 11, 2, 12, 0, 60).starts_with("undecided")
+    assert value_word(schedule, [], DateTime { year: 126, month: 11, day: 2, weekday: UNSPECIFIED, hour: 12, minute: 0, second: 0, hundredth: 100 }).starts_with("undecided")
+}

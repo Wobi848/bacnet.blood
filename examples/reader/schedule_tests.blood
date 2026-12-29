@@ -41,3 +41,11 @@ test "a moment is a date and a time of the device, with or without seconds" {
     assert moment_of("1899-11-02 06:00") is .None
     assert moment_of("2026-11-02 6:xx") is .None
 }
+
+test "a calendar is shown with its dates by number, wildcards kept" {
+    let date = bacnet.CalendarEntry.Date(bacnet.CalendarDate { year: bacnet.UNSPECIFIED, month: 14, day: 32, weekday: bacnet.UNSPECIFIED })
+    let calendar = bacnet.Calendar { object: bacnet.ObjectId.from_bits(6 << 22 | 1), dates: [date], present_value: .Some(true), complete: true }
+    assert calendar_lines(calendar) == ["calendar 1", "today is in it: true", "dates:", "  1: *-even-last"]
+    let empty = bacnet.Calendar { object: bacnet.ObjectId.from_bits(6 << 22 | 2), dates: [], present_value: .None, complete: true }
+    assert calendar_lines(empty) == ["calendar 2", "today is in it: not given", "dates:", "  none"]
+}

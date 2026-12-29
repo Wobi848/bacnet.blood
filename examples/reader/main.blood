@@ -135,11 +135,11 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
-    /// Show a Schedule object: its week, its exceptions and its value now, in words; nothing is written
+    /// Show a Schedule object (its week, its exceptions and its value now, in words) or a Calendar (its dates); nothing is written
     Schedule {
         @cli.Command(positional: true, help: "IP address of the device")
         address: str
-        @cli.Command(positional: true, help: "The schedule: TYPE,INSTANCE with the type as a name (schedule,1) or a number (17,1)")
+        @cli.Command(positional: true, help: "The schedule: TYPE,INSTANCE with the type as a name (schedule,1) or a number (17,1); a calendar (calendar,1) shows its dates")
         object: str
         @cli.Command(help: "The date and time of the device to give the value for, such as \"2026-11-02 06:00\"; without it the device's own clock")
         at: Option<str>
