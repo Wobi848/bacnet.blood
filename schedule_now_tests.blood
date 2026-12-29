@@ -73,17 +73,17 @@ test "the week changes at the stroke of a change, and Sunday night ends at Monda
 
 test "the effective period includes its first and its last day and nothing outside" {
     let schedule = office_schedule([])
-    assert word_at(schedule, 2026, 10, 31, 12, 0, 0) == "15.0 (outside the effective period)"
+    assert word_at(schedule, 2026, 10, 31, 12, 0, 0) == "not active: outside the effective period"
     assert word_at(schedule, 2026, 11, 2, 12, 0, 0) == "21.5 (weekly, Monday)"
     assert word_at(schedule, 2026, 12, 31, 12, 0, 0) == "21.5 (weekly, Thursday)"
-    assert word_at(schedule, 2027, 1, 1, 12, 0, 0) == "15.0 (outside the effective period)"
+    assert word_at(schedule, 2027, 1, 1, 12, 0, 0) == "not active: outside the effective period"
 }
 
 test "a bound of the effective period that is all wildcards is open; a half wildcard is not decided" {
     let schedule = office_schedule([])
     schedule.effective_period = .Some(DateRange { start: any_date(), end: whole_date(2026, 12, 31) })
     assert word_at(schedule, 2020, 5, 4, 12, 0, 0) == "21.5 (weekly, Monday)"
-    assert word_at(schedule, 2027, 1, 1, 12, 0, 0) == "15.0 (outside the effective period)"
+    assert word_at(schedule, 2027, 1, 1, 12, 0, 0) == "not active: outside the effective period"
     schedule.effective_period = .Some(DateRange { start: CalendarDate { year: UNSPECIFIED, month: 11, day: 1, weekday: UNSPECIFIED }, end: any_date() })
     assert word_at(schedule, 2026, 11, 2, 12, 0, 0).starts_with("undecided")
     schedule.effective_period = .None
@@ -114,17 +114,95 @@ test "within an exception the latest change that has come counts" {
     assert word_at(schedule, 2026, 12, 25, 23, 59, 59) == "11.0 (exception 1, priority 5)"
 }
 
-test "two exceptions of the same priority on one day are not decided" {
+test "exceptions of the same priority: the lower place in the list decides, and one without a current value is passed over" {
     let first = exception_on(.Date(whole_date(2026, 12, 25)), 4, [real_change(0, 0, 1.0)])
     let second = exception_on(.WeekAndDay(WeekAndDay { month: UNSPECIFIED, week_of_month: UNSPECIFIED, weekday: 5 }), 4, [real_change(0, 0, 2.0)])
-    assert word_at(office_schedule([first, second]), 2026, 12, 25, 9, 0, 0).starts_with("undecided")
+    assert word_at(office_schedule([first.clone(), second.clone()]), 2026, 12, 25, 9, 0, 0) == "1.0 (exception 1, priority 4)"
+    assert word_at(office_schedule([second.clone(), first.clone()]), 2026, 12, 25, 9, 0, 0) == "2.0 (exception 1, priority 4)"
+    // the first has no change yet: the second of the same priority counts
+    let late = exception_on(.Date(whole_date(2026, 12, 25)), 4, [real_change(10, 0, 1.0)])
+    assert word_at(office_schedule([late, second]), 2026, 12, 25, 9, 0, 0) == "2.0 (exception 2, priority 4)"
 }
 
-test "an exception that has no change yet is not decided" {
+test "an exception that has no change yet is passed over: the next exception, then the week, then the default" {
     let late = exception_on(.Date(whole_date(2026, 12, 25)), 4, [real_change(8, 0, 1.0)])
-    let schedule = office_schedule([late])
-    assert word_at(schedule, 2026, 12, 25, 7, 0, 0).starts_with("undecided")
+    let schedule = office_schedule([late.clone()])
+    assert word_at(schedule, 2026, 12, 25, 7, 0, 0) == "21.5 (weekly, Friday)"
     assert word_at(schedule, 2026, 12, 25, 8, 0, 0) == "1.0 (exception 1, priority 4)"
+    let lower = exception_on(.Date(whole_date(2026, 12, 25)), 9, [real_change(0, 0, 9.0)])
+    assert word_at(office_schedule([late, lower]), 2026, 12, 25, 7, 0, 0) == "9.0 (exception 2, priority 9)"
+    // a Sunday without any change of its own has the default
+    let sunday = exception_on(.Date(whole_date(2026, 11, 1)), 4, [real_change(8, 0, 1.0)])
+    assert word_at(office_schedule([sunday]), 2026, 11, 1, 7, 0, 0) == "15.0 (default)"
+}
+
+test "a latest change to Null leaves no current value: the next exception, the week or the default counts" {
+    let released = exception_on(.Date(whole_date(2026, 12, 25)), 1, [real_change(0, 0, 3.0), TimeValue { time: TimeOfDay { hour: 12, minute: 0, second: 0, hundredth: 0 }, value: Value.Null }])
+    let fallback = exception_on(.Date(whole_date(2026, 12, 25)), 5, [real_change(0, 0, 5.0)])
+    let schedule = office_schedule([released.clone(), fallback])
+    assert word_at(schedule, 2026, 12, 25, 11, 0, 0) == "3.0 (exception 1, priority 1)"
+    assert word_at(schedule, 2026, 12, 25, 12, 0, 0) == "5.0 (exception 2, priority 5)"
+    assert word_at(office_schedule([released]), 2026, 12, 25, 13, 0, 0) == "21.5 (weekly, Friday)"
+    // a weekday that ends in Null has the default, not the value before
+    let week = office_schedule([])
+    week.weekly[0] = [real_change(6, 0, 21.5), TimeValue { time: TimeOfDay { hour: 18, minute: 0, second: 0, hundredth: 0 }, value: Value.Null }].to_vec()
+    assert word_at(week, 2026, 11, 2, 19, 0, 0) == "15.0 (default)"
+}
+
+test "a default value of Null is a value" {
+    let schedule = office_schedule([])
+    schedule.default_value = .Some(Value.Null)
+    assert word_at(schedule, 2026, 11, 1, 12, 0, 0) == "null (default)"
+}
+
+test "an exception that cannot be decided matters only when no exception ranking before it decides" {
+    let unknown_code = exception_on(.Date(CalendarDate { year: UNSPECIFIED, month: 99, day: UNSPECIFIED, weekday: UNSPECIFIED }), 5, [real_change(0, 0, 5.0)])
+    let sure = exception_on(.Date(whole_date(2026, 12, 25)), 2, [real_change(0, 0, 2.0)])
+    assert word_at(office_schedule([unknown_code.clone(), sure.clone()]), 2026, 12, 25, 9, 0, 0) == "2.0 (exception 2, priority 2)"
+    assert word_at(office_schedule([sure.clone(), unknown_code.clone()]), 2026, 12, 25, 9, 0, 0) == "2.0 (exception 1, priority 2)"
+    // ranking before the sure one, it could decide
+    let ahead = exception_on(.Date(CalendarDate { year: UNSPECIFIED, month: 99, day: UNSPECIFIED, weekday: UNSPECIFIED }), 1, [real_change(0, 0, 1.0)])
+    assert word_at(office_schedule([sure.clone(), ahead.clone()]), 2026, 12, 25, 9, 0, 0).starts_with("undecided")
+    // one that has no change yet passes over, so the one behind it is looked at
+    let waiting = exception_on(.Date(whole_date(2026, 12, 25)), 1, [real_change(23, 0, 1.0)])
+    assert word_at(office_schedule([waiting, unknown_code]), 2026, 12, 25, 9, 0, 0).starts_with("undecided")
+    // a calendar that is missing
+    let by_calendar = SpecialEvent { period: .Calendar(object_of(6, 9)), changes: [real_change(0, 0, 4.0)].to_vec(), priority: 3 }
+    assert word_at(office_schedule([by_calendar.clone(), sure.clone()]), 2026, 12, 25, 9, 0, 0) == "2.0 (exception 2, priority 2)"
+    assert word_at(office_schedule([sure, by_calendar]), 2026, 12, 25, 9, 0, 0) == "2.0 (exception 1, priority 2)"
+}
+
+test "the last week of a month, code 6, is its last seven days, in months of 28, 29, 30 and 31 days" {
+    let last_week = exception_on(.WeekAndDay(WeekAndDay { month: UNSPECIFIED, week_of_month: 6, weekday: UNSPECIFIED }), 2, [real_change(0, 0, 6.0)])
+    let schedule = office_schedule([last_week])
+    schedule.effective_period = .None
+    // 28 days: 22 to 28
+    assert word_at(schedule, 2027, 2, 21, 12, 0, 0) == "15.0 (default)"
+    assert word_at(schedule, 2027, 2, 22, 12, 0, 0) == "6.0 (exception 1, priority 2)"
+    assert word_at(schedule, 2027, 2, 28, 12, 0, 0) == "6.0 (exception 1, priority 2)"
+    // 29 days: 23 to 29
+    assert word_at(schedule, 2028, 2, 22, 12, 0, 0) == "21.5 (weekly, Tuesday)"
+    assert word_at(schedule, 2028, 2, 23, 12, 0, 0) == "6.0 (exception 1, priority 2)"
+    assert word_at(schedule, 2028, 2, 29, 12, 0, 0) == "6.0 (exception 1, priority 2)"
+    // 30 days: 24 to 30
+    assert word_at(schedule, 2026, 11, 23, 12, 0, 0) == "21.5 (weekly, Monday)"
+    assert word_at(schedule, 2026, 11, 24, 12, 0, 0) == "6.0 (exception 1, priority 2)"
+    assert word_at(schedule, 2026, 11, 30, 12, 0, 0) == "6.0 (exception 1, priority 2)"
+    // 31 days: 25 to 31
+    assert word_at(schedule, 2026, 12, 24, 12, 0, 0) == "21.5 (weekly, Thursday)"
+    assert word_at(schedule, 2026, 12, 25, 12, 0, 0) == "6.0 (exception 1, priority 2)"
+    assert word_at(schedule, 2026, 12, 31, 12, 0, 0) == "6.0 (exception 1, priority 2)"
+    // the codes 7 to 9 stay undecided
+    let seventh = exception_on(.WeekAndDay(WeekAndDay { month: UNSPECIFIED, week_of_month: 7, weekday: UNSPECIFIED }), 2, [real_change(0, 0, 6.0)])
+    assert word_at(office_schedule([seventh]), 2026, 11, 2, 12, 0, 0).starts_with("undecided")
+}
+
+test "two changes at the latest time of a list are not decided; an earlier tie that is overtaken does not matter" {
+    let tied = exception_on(.Date(whole_date(2026, 12, 25)), 1, [real_change(6, 0, 1.0), real_change(6, 0, 2.0)])
+    assert word_at(office_schedule([tied]), 2026, 12, 25, 7, 0, 0).starts_with("undecided")
+    let overtaken = exception_on(.Date(whole_date(2026, 12, 25)), 1, [real_change(6, 0, 1.0), real_change(6, 0, 2.0), real_change(8, 0, 3.0)])
+    assert word_at(office_schedule([overtaken.clone()]), 2026, 12, 25, 9, 0, 0) == "3.0 (exception 1, priority 1)"
+    assert word_at(office_schedule([overtaken]), 2026, 12, 25, 7, 0, 0).starts_with("undecided")
 }
 
 test "dates with wildcards: the first of any month, the last day of odd months, odd and even days, a weekday of any date" {
