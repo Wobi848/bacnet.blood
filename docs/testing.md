@@ -229,11 +229,25 @@ read and checks on the interface that segments and SegmentACKs went to and fro. 
 ending segments is covered by the unit tests (`segment_tests.blood`, and the in-memory plant of
 `simulated/multiple_tests.blood`).
 
-`tests/mstp.sh` runs the station of `bacnet_mstp` over pseudo-terminals that it makes with `socat` and sets with
-`stty`; it opens no other serial device. What it checks is listed at the top of the script and in [MS/TP](mstp.md#what-was-tried).
+`tests/mstp.sh` runs the station of `bacnet_mstp` over pseudo-terminals that the simulator makes and `socat` makes; it
+opens no other serial device. The station opens and sets its port itself; `stty` sets only the side that a hub joins. What it checks is listed at the top of the script and in [MS/TP](mstp.md#what-was-tried).
 A pty pair has two ends, so where more stations are on the trunk (`mstpcap`, `router-mstp`) or the line echoes,
 `mstp_check hub` joins the ports. The layer itself, with its faults (echo, a second station, a port that is gone or
 takes nothing), is tested in memory (`mstp/wire_tests.blood`).
+
+## The package serial
+
+Until [serial.blood](https://github.com/Wobi848/serial.blood) is published, the workspace needs a copy of it at commit
+`9760fce` in `.scratch/` (ignored by git), without its `readme_tests.blood`, which Blood refuses in a member that is
+not the root ([mstp/package.blood](../mstp/package.blood)):
+
+```sh
+git clone --no-hardlinks ../serial.blood .scratch/serial.blood
+git -C .scratch/serial.blood checkout 9760fce
+rm .scratch/serial.blood/readme_tests.blood
+```
+
+Without it no check of the repository runs. `blood test` also runs the tests of the copy.
 
 ## The tables of names
 

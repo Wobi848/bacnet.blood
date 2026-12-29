@@ -10,18 +10,29 @@ of the library a `bacnet.Wire` over it, so that search, read and write are calle
 
 ## Using it
 
-The package depends on `bacnet` by path, so it cannot be added from the git repository: clone the repository into your
-workspace, list both folders as members, and depend on `.Path { path: "DIR/mstp" }` with the caps
-`[.Fs, .Net, .Clock, .Scheduler]` ([mstp/package.blood](../mstp/package.blood) says why).
+> **This state cannot be built from a fresh clone.** The port comes from the package `serial`
+> ([serial.blood](https://github.com/Wobi848/serial.blood)), which is not published yet; a local copy stands in for it
+> ([testing](testing.md#the-package-serial)).
 
-The serial device must be **set before** to its speed and to raw mode with `clocal`: Blood 0.0.26 has no call for that
-and this repository has no `ffi`. The planned package `serial` will do it. Until then it is for you to set.
+The package depends on `bacnet` by path, so it cannot be added from the git repository: clone the repository into your
+workspace and list both folders, and the copy of `serial`, as members
+([mstp/package.blood](../mstp/package.blood) says why). A package that uses it needs:
+
+- `Dep { name: "bacnet_mstp", source: .Path { path: "DIR/mstp" }, caps: [.Fs, .Net, .Clock, .Scheduler], allow_ffi: true }`
+- `Dep { name: "serial", .. , caps: [.Fs], allow_ffi: true }`, to name `serial.System`
+- `provide { serial.System }` around the code that runs the station, once
+- `ffi: Ffi {}` in its own `package.blood`, unless it provides the layer in the body of `main` or of a test
+
+This is so also with `Port.descriptor`. The library cannot provide `serial.System` for you: Blood refuses that.
+
+The function below is called inside `provide { serial.System }`. `Port.serial` names a port by its path and speed;
+the station's thread opens it and sets it to that speed and 8N1, raw.
 
 ```rust
 /// The names of the devices on the trunk, read as station `station` through the serial device `path`.
-fn names_on_the_trunk(path: str, station: u8) -> Vec<str> needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error, bacnet_mstp.BadSettings } {
+fn names_on_the_trunk(path: str, station: u8) -> Vec<str> needs { serial.System, std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error, bacnet_mstp.BadSettings } {
     let settings = bacnet_mstp.Settings { address: station, baud: 38400 }
-    let port = bacnet_mstp.Port.descriptor(std.sys.Fs.open(path, .ReadWrite)?)
+    let port = bacnet_mstp.Port.serial(path, settings.baud)
     let monitor = bacnet_mstp.Monitor.new()
     defer monitor.release()
     let names: Vec<str> = []
@@ -64,50 +75,88 @@ drops the newest on the way out and the **oldest** on the way in. `Monitor.dropp
 
 | What happens | How it is told |
 |---|---|
-| settings out of range, a port that cannot be used | the layer fails at the start |
+| settings out of range, a `Port.serial` of another speed than the settings | the layer fails at the start with `BadSettings` |
+| a port that cannot be opened or used | the layer fails at the start with `std.sys.IoError`, the kind tells why (below) |
 | the port fails, is unplugged or takes nothing | `send` and `receive` fail with `std.sys.IoError` |
 | another station has the address | the station stops; `send` and `receive` fail with the kind `.Other { code: std.os.EADDRINUSE }`, `Monitor.trunk` is `.AddressInUse` |
 | no other station has been heard for 2 s since the start | `Monitor.trunk` is `.NoOtherStation`: wrong speed or wiring, or an empty trunk |
 | nobody answers | the client's `NoAnswer`, a search that finds nothing |
 
-The end of the layer sends what waits and passes the token on, within a second, then closes the port and ends the
-thread. It does not hang on a line that takes nothing: the port is made non-blocking, and a write that finds no room is
-an error of the port.
+## The end of the layer
+
+The end of the layer sends what waits and passes the token on, within a second. Then the station's thread closes the
+port and ends. A write never waits long for a line that takes nothing: 10 ms without progress on a `Port.serial`, and
+not at all on a descriptor; then it is an error of the port.
+
+A `Port.serial` is closed once the last frame has had its time (its length at the speed, and 100 ms for what an adapter
+holds back); what the driver still has is then thrown away. It is **not** `drain` that waits, which returns early with
+real adapters and has no limit. So a program ends within about 1.2 s of the end of the layer, **except** when the
+adapter takes nothing more and its driver cannot throw the rest away: `close` then waits for the kernel's own limit,
+`closing_wait`, which is usually 30 s (a default that was not measured). `serial` measured that `cdc_acm` throws the
+rest away and `ch341` does not. A descriptor is closed as it is and can wait for that limit too. This cannot be bounded
+from here for every driver.
 
 ## The port
 
-`Port.descriptor` takes a serial device that is already open and set; `mstp/port.blood` is the only file that knows
-what a port is. Over an adapter, three things matter that a pseudo-terminal does not have:
+`mstp/port.blood` is the only file that knows what a port is. There are two kinds:
+
+- `Port.serial(path, baud)`: opened and set by the station through `serial`, which locks it against other programs
+  and never makes it the controlling terminal. `baud` is the speed of the `Settings`.
+- `Port.descriptor(fd)`: a serial device that you have opened and set yourself to its speed, raw mode and `clocal`.
+  The station makes it non-blocking and closes it.
+
+A `Port.serial` that cannot be opened fails the start with a `std.sys.IoError` that has the path and one of these kinds:
+
+| Kind | Why |
+|---|---|
+| `.NotFound` | no such port |
+| `.Denied` | not allowed: the group `dialout` or `uucp` |
+| `.Other { code: std.os.EBUSY }` | another program has the port |
+| `.Other { code: std.os.ENOTTY }` | not a serial port |
+| `.Invalid` | the driver does not take the speed |
+| `.UnexpectedEof` | the port is gone (also later, when it is unplugged) |
+
+The same kinds tell the faults of a port that is open; `.WouldBlock` is a line that takes nothing.
+
+Octets that a port passes on when it is plugged in, or characters read with the wrong parity, are no frame: the CRC
+drops them.
+
+Over an adapter, two things matter that a pseudo-terminal does not have:
 
 - **The latency timer of USB adapters.** An adapter may hold received octets back before it passes them on. FTDI
   chips wait 16 ms by default, which alone is more than the 15 ms a master has to use the token (T_usage_delay).
   Linux offers the timer as a file in `/sys` that root can set. Set it to 1 ms. Other chips differ; none was measured.
-- **The direction switch of RS-485.** The adapter has to switch between sending and receiving by itself (`std` has no
-  call for the kernel's RS-485 mode). Some echo what they send: use `echo`.
-- **The controlling terminal.** `std` cannot open with `O_NOCTTY`, so a program that leads its session and has no
-  terminal (a service) takes the port as its controlling terminal, and SIGHUP ends it when the line hangs up.
+- **The direction switch of RS-485.** The adapter has to switch between sending and receiving by itself (there is no
+  use of the kernel's RS-485 mode). Some echo what they send: use `echo`.
 
-The speed and raw mode need the system call `ioctl` (`TCSETS2` with `BOTHER`, which takes any speed). The trial made
-it from Blood on Linux x86-64 with 8 data bits, no parity and 1 stop bit: 1200, 9600, 19200, 38400, **76800**, 115200
-and 250000 baud were set on a pseudo-terminal and read back. It needs `ffi`, so it belongs in `serial`.
+With `Port.descriptor` there is a third: `std` cannot open with `O_NOCTTY`, so a program that leads its session and has
+no terminal (a service) takes the port as its controlling terminal, and SIGHUP ends it when the line hangs up.
 
 ## What was tried
 
-`tests/mstp.sh` ([testing](testing.md)) runs `examples/mstp_check`, all over pseudo-terminals at 38400 baud:
+`tests/mstp.sh` ([testing](testing.md)) runs `examples/mstp_check`, which opens its port with `Port.serial`, all over
+pseudo-terminals. **A pseudo-terminal has no real speed**: the octets arrive at once, and the speed only changes the
+times the station counts.
 
-- against `simulated_mstp` of [bacnetio](https://github.com/Wobi848/bacnetio): search and read, compared with what
-  `bacnetio` reads over the same trunk; a write, read back by `bacnetio`, and its release; 4 s in which the program
+- against `simulated_mstp` of [bacnetio](https://github.com/Wobi848/bacnetio) at 38400: search and read, compared with
+  what `bacnetio` reads over the same trunk; a write, read back by `bacnetio`, and its release; 4 s in which the program
   did nothing, with the station still in the ring;
 - an echoing line, and a port that goes away;
-- when they are built, with the MS/TP programs of bacnet-stack 1.8.0: `router-mstp` as a second master with a device
-  behind it, and `mstpcap` recording the trunk of three stations: it counts **no invalid frame**, and at most 1 ms
-  from a Poll For Master to this station's reply.
+- search and read with the station at 76800 and 115200 against the same simulator, which stays at 38400. At 9600 the
+  station did not get into the ring with it (also with a port set by `stty` and without `serial`); why is not known;
+- when they are built, with the MS/TP programs of bacnet-stack 1.8.0 at 9600, 38400, 76800 and 115200: `router-mstp`
+  as a second master with a device behind it, and `mstpcap` recording the trunk of three stations: it counts **no
+  invalid frame**. At 38400 it saw at most 1 ms from a Poll For Master to this station's reply (measured with a
+  descriptor, before `serial`).
 
 Neither of the other programs was seen to do something that the master node does not expect. Both take their time
 after a station leaves: the simulator polls address after address for about 5 s before the token moves again, as the
 standard has it.
 
-**Not tried:** a real trunk, a USB adapter, any speed but 38400, COV and event notifications over MS/TP against another
+The adapters were tried by `serial.blood`, in its own repository (a CH343 and a CH340, up to 115200): that says nothing
+about this station on them.
+
+**Not tried:** a real trunk, this station on a USB adapter, COV and event notifications over MS/TP against another
 implementation (the reply to them is tested in memory only), segmented answers over MS/TP. The speed of a line, the
 collisions of two stations and T_turnaround (40 bit times after the last octet heard, which the station keeps) do not
 show on a pseudo-terminal.
