@@ -1,37 +1,22 @@
 # Drafts for first issues
 
-Ideas for people who want to start. Each is something that is open in the code today (checked against the
-sources when this was written, so look again before you start). None of them writes to a device. Open the
-issue (or say in an existing one that you take it) before you begin, and read
+Ideas for people who want to start. Each is something that is open in the code of 0.2.0 (look again before you start). None of
+them writes to a real device. Open the issue (or say in an existing one that you take it) before you begin, and read
 [CONTRIBUTING.md](../CONTRIBUTING.md) for the rules.
 
-Issues 1 to 3 need Blood and no BACnet. Issues 4 to 6 need some BACnet and little or no Blood. Issue 7 is
-larger and needs both.
+Issues 1 to 3 need Blood and little or no BACnet. Issue 4 needs a device and no Blood. Issue 5 is larger and needs both.
 
-## 1. Name the reasons of Reject and Abort
+## 1. A simulated device without WritePropertyMultiple
 
-- **Why:** `Error.show` says "the device rejected the request, reason 9". A person has to look the number up.
-  The error codes already have names for a few values; the reasons have none.
-- **What to do:** in `Error.show`, show the name of a reject reason and an abort reason from the standard
-  (ASHRAE 135, clauses 18.8 and 18.9), as in "rejected the request (unrecognized-service)", and keep the
-  number for a reason that has no name. `Error` itself stays as it is: the number stays in the value.
-- **Where:** `error.blood`, `Error.show`; the names for error classes and codes in `error_text` are the model.
-- **How to check:** a test in `error_tests.blood` (new file) for a few known reasons and for an unknown one.
-  Look at what the README and `tests/` print and update the lines that change.
-- **Difficulty:** easy. A lookup table and a test.
+- **Why:** `Behaviour.NoReadMultiple` lets a test try a device that lacks ReadPropertyMultiple. There is nothing like it for
+  WritePropertyMultiple, so the refusal that `Client.write_many` reports for such a device cannot be tried with `bacnet.Fake`.
+- **What to do:** add a behaviour that rejects the service as unrecognized. A new variant of `Behaviour` breaks a `match` that
+  names them all, so it goes into the changelog.
+- **Where:** `fake_device.blood` (`Behaviour`), `fake_service.blood` (how `NoReadMultiple` is done), `docs/fake.md`.
+- **How to check:** a test in `fake_write_many_tests.blood`: every write is `Refused` and nothing is written.
+- **Difficulty:** easy. A few lines and a test.
 
-## 2. Name more error codes
-
-- **Why:** `error_text` names five error codes (for example `unknown-property`) and shows every other as a
-  number. A device that refuses a request with "code 9" says little.
-- **What to do:** add the names of the codes a reader meets often (for example for a missing object,
-  a value out of range, a device that is busy or does not support a service) from the standard's list of
-  error codes (clause 18, `BACnetErrorCode`). Do not add all at once; a first set of ten is fine.
-- **Where:** `error.blood`, `error_text`.
-- **How to check:** a test for each new name, and one for a number that has no name.
-- **Difficulty:** easy. The list is long; work from the standard and do not copy it from a GPL stack.
-
-## 3. Output of the example as CSV
+## 2. Output of the example as CSV
 
 - **Why:** `bacnet_reader scan` and `read` print tab-separated lines. A spreadsheet wants CSV, with quotes
   where a name holds a comma or a quote. Whether the example should have it is a question for the issue.
@@ -43,30 +28,18 @@ larger and needs both.
   is a plain function that can be tested without a network.
 - **Difficulty:** easy to medium. Blood only; it touches no library code.
 
-## 4. Names for more properties
+## 3. Show the state texts of a device in the example
 
-- **Why:** the library names seven property numbers for its callers (`PROPERTY_OBJECT_NAME`, `PROPERTY_PRESENT_VALUE`
-  and so on). Everything else is asked for with a plain number, which is hard to read in code.
-- **What to do:** add constants for the properties that most objects have: description, object type, status
-  flags, out of service, units, and the like. The numbers are in the standard (clause 12 and annex C). Each
-  constant gets a doc comment.
-- **Where:** `message.blood`, next to `PROPERTY_PRESENT_VALUE`.
-- **How to check:** a test in `message_tests.blood` that encodes a ReadProperty for each constant and
-  compares the bytes with ones written out from the standard; this catches a wrong number.
-- **Difficulty:** easy. The Blood is a line per constant; the numbers need care.
+- **Why:** `bacnet_reader read` shows a multi-state object as a number and a binary one as `active` or `inactive`. The device
+  often has better words: `PROPERTY_STATE_TEXT`, `PROPERTY_ACTIVE_TEXT` and `PROPERTY_INACTIVE_TEXT`. The library names these
+  properties and does not read them by itself ([names](names.md#what-is-deliberately-not-named)).
+- **What to do:** read them for the objects that have them and show the device's word in the fourth field. The first three
+  fields stay as they are, and a device that has no texts shows what it shows today. Mind the number of requests.
+- **Where:** `examples/reader/objects.blood`; `Client.read_many` in the library.
+- **How to check:** a test with `bacnet.Fake`, which can hold these properties ([fake](fake.md)), also for a state without a text.
+- **Difficulty:** medium. Mostly Blood, little BACnet.
 
-## 5. Check the object type names against the standard
-
-- **Why:** `ObjectId.show` names the types 0 to 64 of ASHRAE 135-2020 and shows the others as `type-N`. A
-  wrong name would show up in every list the reader prints, and nobody has checked the table against a
-  second source.
-- **What to do:** compare the table with your edition of the standard and with what your tools show.
-  Report differences, or fix them with a test.
-- **Where:** `object_id.blood`, `ObjectId.show`.
-- **How to check:** a test that lists the number and the name for each type of the standard.
-- **Difficulty:** easy if you know the standard; no Blood needed to find a mistake.
-
-## 6. Try it on a test device
+## 4. Try it on a test device
 
 - **Why:** the library has not been tried on real equipment, and simulators are more polite than real
   controllers. A report of what a device answers is the most useful thing a stranger can give.
@@ -77,7 +50,7 @@ larger and needs both.
 - **How to check:** the report says what was asked, what came back and what you expected.
 - **Difficulty:** no code. Needs a device and some BACnet.
 
-## 7. Read a device behind a router with the example
+## 5. Read a device behind a router with the example
 
 - **Why:** `read` takes the device's IP address, so it does not reach a device behind a router ([the example page](reader.md)
   lists this). The library can do it: a `Device` from a search carries its network and
