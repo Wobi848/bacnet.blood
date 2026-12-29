@@ -1,0 +1,178 @@
+/// The restore of a device (clause 19.1): `Client.restore_device`. Nothing is written unless the caller calls it.
+namespace bacnet
+
+/// Which device a restore may go to.
+@derive(Copy, Eq)
+pub enum RestoreTarget {
+    /// Only the device the backup was made from: the same device identifier, vendor identifier and model name.
+    SameDevice
+    /// Any device: the caller's plain yes to writing a backup into another one.
+    AnyDevice
+}
+
+/// Writes `backup` into `device`: ReinitializeDevice with `StartRestore`, a wait while the device prepares, every file
+/// of the backup (a File object the device does not have is created; a file is emptied where the device lets it, and
+/// written whole), and `EndRestore`. **This replaces the configuration of the device**, which may restart to take it.
+///
+/// First the device is read and compared with the backup (`BackupCause.OtherDevice`, with `RestoreTarget.SameDevice`):
+/// nothing is changed then, nor when a file of the device is accessed in another way than the backup's
+/// (`BackupCause.OtherAccess`). Nothing is sent at all for a backup with files that are no File objects or are named twice,
+/// or with a record that does not fit a request to the device (`BackupStep.Check`).
+///
+/// Every failure after the start sends `AbortRestore`; `BackupError.mode` says whether that is certain (see
+/// `Client.backup_device`). What an aborted restore leaves in the device is the device's matter: read it, or restore
+/// again. The value returned is the mode after `EndRestore`: `DeviceMode.Left` when the device accepted it,
+/// `DeviceMode.Unknown` when nothing answered it, which is **not known to have failed**. A device that accepts may
+/// still be taking the configuration over.
+pub fn Client.restore_device(mut client: Client, device: Device, backup: Backup, password: Option<str>, target: RestoreTarget, limits: BackupLimits) -> DeviceMode needs { Wire } fails { BackupError } {
+    check_backup_call(device, password)?
+    check_restorable(device, backup)?
+    if target == .SameDevice { check_same_device(mut client, device, backup)? }
+    check_access(mut client, device, backup)?
+    enter_mode(mut client, device, .Restoring, password, limits)?
+    let file: Option<ObjectId> = .None
+    let failed: Option<BackupCause> = .None
+    try {
+        for entry in backup.files {
+            file = .Some(entry.file)
+            write_back(mut client, device, entry)?
+        }
+    } catch {
+        std.sys.IoError { path, kind } => failed = .Some(.Network(std.sys.IoError { path, kind }))
+        BackupMismatch { cause } => failed = .Some(cause.clone())
+        error => failed = .Some(.Failed(move error))
+    }
+    if failed is .Some(cause) {
+        fail BackupError { step: .Files, file, cause: cause.clone(), mode: leave_mode(mut client, device, .Restoring, password, false) }
+    }
+    end_restore(mut client, device, password)?
+}
+
+priv fn end_restore(mut client: Client, device: Device, password: Option<str>) -> DeviceMode needs { Wire } fails { BackupError } {
+    let failed: Option<BackupCause> = .None
+    try {
+        return if client.reinitialize_device(device, .EndRestore, password)? == .Accepted { .Left } else { .Unknown }
+    } catch {
+        std.sys.IoError { path, kind } => failed = .Some(.Network(std.sys.IoError { path, kind }))
+        error => failed = .Some(.Failed(move error))
+    }
+    let mode = leave_mode(mut client, device, .Restoring, password, false)
+    fail backup_failure(.End, failed ?? .Failed(Error.NoAnswer), mode)
+}
+
+priv fn check_restorable(device: Device, backup: Backup) fails { BackupError } {
+    let failed: Option<Error> = if backup.files.len() > MAX_BACKUP_FILES { .Some(Error.TooLarge) } else { .None }
+    let room = request_limit(device) - CONFIRMED_HEADER_OCTETS - FILE_WRITE_OVERHEAD
+    let seen: Vec<ObjectId> = []
+    for entry in backup.files {
+        if !is_file_of_a_backup(entry.file) || names_file(seen, entry.file) { failed = .Some(Error.OutOfRange) }
+        seen.push(entry.file)
+        if entry.content is .Records(records) {
+            for record in records {
+                if record.len() + RECORD_OVERHEAD > room { failed = .Some(Error.TooLarge) }
+            }
+        }
+    }
+    if failed is .Some(error) { fail backup_failure(.Check, .Failed(error.clone()), .NotStarted) }
+}
+
+priv fn check_same_device(mut client: Client, device: Device, backup: Backup) needs { Wire } fails { BackupError } {
+    let (vendor, model) = identity_of(mut client, device)?
+    if device.id != backup.device || vendor != backup.vendor || model != backup.model {
+        fail backup_failure(.Identity, .OtherDevice { device: device.id, vendor, model }, .NotStarted)
+    }
+}
+
+/// Compares the access of every file before the restore starts, so that a file that cannot be written is not found behind
+/// others that already were. A file the device does not show now (it may be missing, or be there only in restore mode)
+/// is looked at again when it is written.
+priv fn check_access(mut client: Client, device: Device, backup: Backup) needs { Wire } fails { BackupError } {
+    for entry in backup.files {
+        let failed: Option<BackupCause> = .None
+        let fits = try {
+            is_read_by_record(mut client, device, entry.file)? == (entry.content is .Records(_))
+        } catch {
+            std.sys.IoError { path, kind } => {
+                failed = .Some(.Network(std.sys.IoError { path, kind }))
+                true
+            }
+            Error.Device { .. } => true
+            error => {
+                failed = .Some(.Failed(move error))
+                true
+            }
+        }
+        if !fits { failed = .Some(.OtherAccess) }
+        if failed is .Some(cause) { fail BackupError { step: .Files, file: .Some(entry.file), cause: cause.clone(), mode: .NotStarted } }
+    }
+}
+
+/// A file of the device that does not fit the backup.
+priv struct BackupMismatch {
+    priv cause: BackupCause
+}
+
+/// One file: it is there (or made), of the right kind, emptied if it can be, written, and of the right size.
+priv fn write_back(mut client: Client, device: Device, entry: BackupFile) needs { Wire } fails { std.sys.IoError, Error, BackupMismatch } {
+    let by_record = entry.content is .Records(_)
+    let exists = true
+    try {
+        if is_read_by_record(mut client, device, entry.file)? != by_record { fail BackupMismatch { cause: .OtherAccess } }
+    } catch {
+        Error.Device { class, code } if class == ERROR_CLASS_OBJECT && code == ERROR_CODE_UNKNOWN_OBJECT => exists = false
+        _ => ?
+    }
+    if !exists {
+        make_file(mut client, device, entry.file)?
+        if is_read_by_record(mut client, device, entry.file)? != by_record { fail BackupMismatch { cause: .OtherAccess } }
+    }
+    let size_property: u32 = if by_record { PROPERTY_RECORD_COUNT } else { PROPERTY_FILE_SIZE }
+    let length = match entry.content {
+        .Octets(octets) => octets.len()
+        .Records(records) => records.len()
+    }
+    let left = empty_file(mut client, device, entry.file, size_property)?
+    // what is written would only cover its beginning
+    if left > length { fail BackupMismatch { cause: .OtherSize { expected: length, found: left } } }
+    if length > 0 {
+        let report = match entry.content {
+            .Octets(octets) => client.write_file(device, entry.file, .At(0), octets.view_of())?
+            .Records(records) => client.write_record_file(device, entry.file, .At(0), records)?
+        }
+        match report.state {
+            .Accepted => {}
+            .Refused(error) => fail error.clone()
+            .Unconfirmed | .NotSent => fail Error.NoAnswer
+        }
+    }
+    let found = file_size(mut client, device, entry.file, size_property)?
+    if found != length { fail BackupMismatch { cause: .OtherSize { expected: length, found } } }
+}
+
+priv fn make_file(mut client: Client, device: Device, file: ObjectId) needs { Wire } fails { std.sys.IoError, Error } {
+    match client.create_object(device, .Identified(file), [])? {
+        .Created(_) => {}
+        .Refused { error, .. } => fail error.clone()
+        .Unconfirmed => fail Error.NoAnswer
+    }
+}
+
+/// Writes 0 to the size of a file that holds something, and returns the size it has then. A device that does not let it
+/// be written keeps its content; the size shows whether that matters.
+priv fn empty_file(mut client: Client, device: Device, file: ObjectId, size_property: u32) -> u64 needs { Wire } fails { std.sys.IoError, Error } {
+    if file_size(mut client, device, file, size_property)? == 0 { return 0 }
+    let _ = try {
+        client.write(device, file, size_property, .None, [Value.Unsigned(0)], .None)?
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } => WriteOutcome.Unconfirmed
+        _ => ?
+    }
+    file_size(mut client, device, file, size_property)?
+}
+
+priv fn file_size(mut client: Client, device: Device, file: ObjectId, size_property: u32) -> u64 needs { Wire } fails { std.sys.IoError, Error } {
+    let values = client.read(device, file, size_property, .None)?
+    if values.len() == 1 && values[0] is .Unsigned(number) { return number }
+    fail Error.BadMessage { why: "a file size that is no number" }
+}

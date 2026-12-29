@@ -1,0 +1,125 @@
+/// The backup of a device as a value (`Backup`), and that value as octets for the caller to store. It knows no network;
+/// `Client.backup_device` makes one and `Client.restore_device` takes one.
+namespace bacnet
+
+/// The first octets of an encoded backup; the last one is the version of the form.
+priv const BACKUP_MAGIC: str = "BACBKUP1"
+/// The most files a backup may hold.
+pub const MAX_BACKUP_FILES: u64 = 1024
+
+/// What one file of a backup holds: the octets of a file with stream access, or the records of one with record access.
+@derive(Eq)
+pub enum BackupContent {
+    Octets(Vec<u8>)
+    Records(Vec<Vec<u8>>)
+}
+
+/// One file of Configuration_Files and what it held.
+pub struct BackupFile {
+    pub file: ObjectId
+    pub content: BackupContent
+}
+
+/// The configuration of a device: who it is and what its configuration files held. What the files mean is the device's
+/// own matter.
+pub struct Backup {
+    /// The device object.
+    pub device: ObjectId
+    /// Vendor_Identifier.
+    pub vendor: u32
+    /// Model_Name.
+    pub model: str
+    /// In the order of Configuration_Files, which is the order a restore writes them in.
+    pub files: Vec<BackupFile>
+}
+
+/// The backup as octets, to be stored and read again with `Backup.decode`. They may hold passwords and other secrets of
+/// the device: keep them as such.
+pub fn Backup.encode(backup: Backup) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str(BACKUP_MAGIC)
+    out.push_u32_be(backup.device.bits())
+    out.push_u32_be(backup.vendor)
+    push_block(mut out, std.bytes.of_str(backup.model).view_of())
+    out.push_u32_be(backup.files.len().to_u32())
+    for entry in backup.files {
+        out.push_u32_be(entry.file.bits())
+        match entry.content {
+            .Octets(octets) => {
+                out.push_byte(0)
+                push_block(mut out, octets.view_of())
+            }
+            .Records(records) => {
+                out.push_byte(1)
+                out.push_u32_be(records.len().to_u32())
+                for record in records { push_block(mut out, record.view_of()) }
+            }
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A length in four octets and the octets.
+priv fn push_block(mut out: std.bytes.Bytes, octets: [u8]) {
+    out.push_u32_be(octets.len().to_u32())
+    out.push_bytes(octets)
+}
+
+/// The backup that `Backup.encode` made into `octets`. Octets that are not such a backup fail with
+/// `Error.BadMessage`, more files than `MAX_BACKUP_FILES` with `Error.TooLarge`. A count or a length in the octets that
+/// they do not bear out takes no memory.
+pub fn Backup.decode(octets: [u8]) -> Backup fails { Error } {
+    let at: u64 = 0
+    let magic = std.bytes.of_str(BACKUP_MAGIC)
+    if octets.len() < magic.len() || octets[0..magic.len()].to_vec() != magic { fail damaged_backup() }
+    at = magic.len()
+    let device = ObjectId.from_bits(take_stored_number(octets, mut at)?)
+    let vendor = take_stored_number(octets, mut at)?
+    let model_octets = take_block(octets, mut at)?
+    let text = std.bytes.Bytes.new()
+    text.push_bytes(model_octets.view_of())
+    let model = try { std.bytes.Bytes.into_str(move text)? } catch { std.Malformed { .. } => fail damaged_backup() }
+    let count = take_stored_number(octets, mut at)?.to_u64()
+    if count > MAX_BACKUP_FILES { fail Error.TooLarge }
+    let files: Vec<BackupFile> = []
+    for _ in 0..count {
+        let file = ObjectId.from_bits(take_stored_number(octets, mut at)?)
+        if at >= octets.len() { fail damaged_backup() }
+        let kind = octets[at]
+        at += 1
+        let content: BackupContent = if kind == 0 {
+            .Octets(take_block(octets, mut at)?)
+        } else if kind == 1 {
+            let records_count = take_stored_number(octets, mut at)?.to_u64()
+            let records: Vec<Vec<u8>> = []
+            // each record takes four octets at least, so a false count ends at the end of the octets
+            for _ in 0..records_count { records.push(take_block(octets, mut at)?) }
+            .Records(records)
+        } else {
+            fail damaged_backup()
+        }
+        files.push(BackupFile { file, content })
+    }
+    if at != octets.len() { fail damaged_backup() }
+    Backup { device, vendor, model, files }
+}
+
+priv fn damaged_backup() -> Error {
+    Error.BadMessage { why: "these octets are not a backup, or a damaged one" }
+}
+
+priv fn take_stored_number(octets: [u8], mut at: u64) -> u32 fails { Error } {
+    if octets.len() - at < 4 { fail damaged_backup() }
+    let number: u32 = 0
+    for i in at..at + 4 { number = number << 8 | octets[i].to_u32() }
+    at += 4
+    number
+}
+
+priv fn take_block(octets: [u8], mut at: u64) -> Vec<u8> fails { Error } {
+    let length = take_stored_number(octets, mut at)?.to_u64()
+    if length > octets.len() - at { fail damaged_backup() }
+    let block = octets[at..at + length].to_vec()
+    at += length
+    block
+}

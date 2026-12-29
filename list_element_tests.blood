@@ -83,7 +83,7 @@ test "nothing goes to the wildcard device, a broadcast, a whole network, or too 
     let wildcard = Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }
     let everyone = Device { id: object_of(8, 1), address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
     let network = Device { id: object_of(8, 1), address: plant_address(), station: .Some(Station { network: 5, address: [] }), max_apdu: .None }
-    for device in [everyone, network, wildcard] {
+    for device in [everyone, network, wildcard.clone()] {
         let (word, frames) = list_change_on(.Accepts, device, true, two_elements(), 1)
         assert word == Error.OutOfRange.show() && frames.len() == 0
     }

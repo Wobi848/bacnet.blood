@@ -21,8 +21,7 @@ fn wake_and_restart(mut client: bacnet.Client, device: bacnet.Device, password: 
 
 `Client.reinitialize_device(device, state, password)` is ReinitializeDevice (ASHRAE 135, clause 16.4). `ReinitializedState.Coldstart`
 and `Warmstart` restart the device. `StartBackup`, `EndBackup`, `StartRestore`, `EndRestore` and `AbortRestore` are the states of the
-backup and restore procedure (clause 19.1); this library has no backup or restore of its own, so who uses them follows that
-procedure themselves. `Accepted` says the device will do it, not that it has finished: how long it is away is the device's matter.
+backup and restore procedure (clause 19.1), which [backup and restore](backup.md) runs for you. `Accepted` says the device will do it, not that it has finished: how long it is away is the device's matter.
 
 ## Silencing
 
@@ -154,4 +153,4 @@ The answers to CreateObject and to the list services are changed and cut the sam
 | `delete_object` | accepted, also for an object it started with, which its object list goes on naming | accepted; the object leaves its object list |
 | `add_list_element`, `remove_list_element` | accepted for Alarm_Values of a multi-state value; names the element that failed | rejected (unrecognized-service) |
 
-So `disable_communication` and the Date_List of a Calendar (the plant has none) are checked in memory only, and the backup and restore states were sent to no device.
+So `disable_communication` and the Date_List of a Calendar (the plant has none) are checked in memory only. The backup and restore states are tried by `tests/backup.sh` ([backup and restore](backup.md#tests)).

@@ -1,0 +1,24 @@
+namespace bacnet_reader
+
+test "a failure says the step, the file, the cause and what became of the device" {
+    let failure = bacnet.BackupError { step: bacnet.BackupStep.Files, file: bacnet.ObjectId.parse("file,1"), cause: bacnet.BackupCause.Failed(bacnet.Error.NoAnswer), mode: bacnet.DeviceMode.Unknown }
+    let words = backup_problem(failure, "restore")
+    assert std.text.contains(words, "the restore failed at the files (file 1): no answer; THE DEVICE MAY STILL BE IN restore MODE")
+}
+
+test "another device is told what it is and how to restore into it" {
+    let failure = bacnet.BackupError { step: bacnet.BackupStep.Identity, file: .None, cause: bacnet.BackupCause.OtherDevice { device: bacnet.ANY_DEVICE, vendor: 5, model: "Box" }, mode: bacnet.DeviceMode.NotStarted }
+    let words = backup_problem(failure, "restore")
+    assert std.text.contains(words, "vendor 5, Box") && std.text.contains(words, "--other-device") && std.text.contains(words, "not put into restore mode")
+}
+
+test "what a file of a backup holds is counted" {
+    assert content_text(.Octets([1, 2])) == "2 octets"
+    assert content_text(.Records([])) == "0 records"
+}
+
+test "a device that did not get ready is told by its state" {
+    let failed = bacnet.BackupError { step: bacnet.BackupStep.Prepare, file: .None, cause: bacnet.BackupCause.NotReady(.Some(6)), mode: bacnet.DeviceMode.Left }
+    assert std.text.contains(backup_problem(failed, "restore"), "it says that the restore failed")
+    assert std.text.contains(not_ready_text(.None), "longer to prepare")
+}

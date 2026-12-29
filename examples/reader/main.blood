@@ -2,10 +2,8 @@
 namespace bacnet_reader
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000
-/// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
-const MAX_WAIT_SECONDS: u64 = 3600
 
-/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates`, `write-file`, `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove` are told to, and only with `--yes`.
+/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates`, `write-file`, `backup save`, `backup restore`, `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove` are told to, and only with `--yes`.
 @derive(cli.Command)
 pub enum Command {
     /// List the devices that answer a bacnet.search
@@ -333,6 +331,8 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
+    /// Back up the configuration of a device into a file, or write it back (clause 19.1); only with --yes
+    Backup(BackupCommand)
     /// Restart one device (ReinitializeDevice); sends only with --yes
     Restart {
         @cli.Command(positional: true, help: "IP address of the device")

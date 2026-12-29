@@ -20,6 +20,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `error_table.blood` | the names of error classes, error codes, reject and abort reasons (generated) |
 | | `encode.blood` | application values as the standard writes them, and `Unwritable` |
 | messages (no `Wire`, no `Client`) | `message.blood` | frames, network header, Who-Is, I-Am, ReadProperty, SegmentACK and the answers (`parse`) |
+| | `backup_value.blood` | `Backup`, `BackupFile`, `BackupContent`, `Backup.encode` and `Backup.decode` |
 | | `write_request.blood` | WriteProperty: its parameters, and what makes a write refused before it is sent |
 | | `write_multiple.blood` | WritePropertyMultiple: `PropertyWrite`, `WriteState`, the octets of a write, how a list is split into requests, the Error PDU that names the first failed write |
 | | `network_message.blood` | the messages of the network layer: the question for routers and the answers |
@@ -86,6 +87,9 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `events.blood` | `Client.accept_events`, `ignore_events`, `next_event` |
 | | `time_sync.blood` | `send_local_time`, `send_utc_time`, `TimeSent`: one device, no answer |
 | | `reinitialize.blood` | `Client.reinitialize_device` |
+| | `backup_mode.blood` | `BackupError`, `BackupLimits`, `DeviceMode`; entering, waiting for and leaving the backup or restore mode |
+| | `backup.blood` | `Client.backup_device` |
+| | `restore.blood` | `Client.restore_device`, `RestoreTarget` |
 | | `communication.blood` | `Client.disable_communication`, `disable_initiation`, `enable_communication` |
 | | `create_object.blood` | `Client.create_object`, `CreateOutcome` |
 | | `delete_object.blood` | `Client.delete_object` |
@@ -99,7 +103,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 
 `examples/reader` is the command line, `examples/get_started` the program of the README, `examples/mstp_check` the program that `tests/mstp.sh` runs as a station of an [MS/TP](mstp.md) trunk. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood`, `fake_cov_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
-`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`, `readme_cov_tests.blood`, `readme_files_tests.blood`, `readme_managing_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `cov_property_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood`, `managing_mutation_tests.blood`, `create_object_mutation_tests.blood`, `list_element_mutation_tests.blood` and `schedule_mutation_tests.blood` and `file_mutation_tests.blood` the changed frames,
+`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`, `readme_cov_tests.blood`, `readme_files_tests.blood`, `readme_managing_tests.blood`, `readme_backup_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `cov_property_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood`, `managing_mutation_tests.blood`, `backup_mutation_tests.blood`, `create_object_mutation_tests.blood`, `list_element_mutation_tests.blood` and `schedule_mutation_tests.blood` and `file_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.

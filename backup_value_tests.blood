@@ -1,0 +1,64 @@
+namespace bacnet
+
+// `Backup.encode` and `Backup.decode`.
+
+priv fn small_backup() -> Backup {
+    let records: Vec<Vec<u8>> = []
+    records.push(b"ab".to_vec())
+    records.push([])
+    let files: Vec<BackupFile> = [
+        BackupFile { file: object_of(10, 1), content: .Octets(b"xyz".to_vec()) }
+        BackupFile { file: object_of(10, 2), content: .Records(records) }
+    ]
+    Backup { device: object_of(8, 3), vendor: 260, model: "Box", files }
+}
+
+/// The error of a decode in words, or "read".
+priv fn decoded_word(octets: [u8]) -> str {
+    try {
+        let _ = Backup.decode(octets)?
+        "read"
+    } catch {
+        error => error.show()
+    }
+}
+
+test "a backup is read back as it was" {
+    let backup = small_backup()
+    let octets = backup.encode()
+    let same = false
+    try {
+        let read = Backup.decode(octets.view_of())?
+        same = read.device == backup.device && read.vendor == 260 && read.model == "Box" && read.files.len() == 2 && read.files[0].content == backup.files[0].content && read.files[1].content == backup.files[1].content && read.files[1].file == object_of(10, 2)
+    } catch {
+        _ => assert false
+    }
+    assert same
+}
+
+test "cut, longer and foreign octets are no backup" {
+    let octets = small_backup().encode()
+    for length in 0..octets.len() { assert decoded_word(octets[0..length]) != "read" }
+    let longer = octets.clone()
+    longer.push(0)
+    assert decoded_word(longer.view_of()) != "read"
+    assert decoded_word(b"BACBKUP2\x00\x00\x00\x00") != "read"
+}
+
+test "false counts and lengths are refused, without the memory they name" {
+    // magic, device, vendor, a model of 4 GiB
+    assert decoded_word(b"BACBKUP1\x02\x00\x00\x03\x00\x00\x00\x07\xff\xff\xff\xff") != "read"
+    // 2^32 - 1 files
+    assert decoded_word(b"BACBKUP1\x02\x00\x00\x03\x00\x00\x00\x07\x00\x00\x00\x00\xff\xff\xff\xff") == Error.TooLarge.show()
+    // one file of 2^32 - 1 records
+    assert decoded_word(b"BACBKUP1\x02\x00\x00\x03\x00\x00\x00\x07\x00\x00\x00\x00\x00\x00\x00\x01\x02\x80\x00\x01\x01\xff\xff\xff\xff") != "read"
+}
+
+test "changed octets of a backup never crash" {
+    let octets = small_backup().encode()
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let changed = mutated(octets.view_of(), mut rng)
+        assert decoded_word(changed.view_of()).len() > 0
+    }
+}
