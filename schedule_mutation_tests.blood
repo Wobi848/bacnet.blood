@@ -1,0 +1,90 @@
+namespace bacnet
+
+// The parts of mutation_tests.blood that belong to schedules and calendars.
+
+/// Answers about the week, the exceptions, the references and the dates, whole, by index and by position.
+priv fn schedule_frames() -> Vec<Vec<u8>> {
+    [
+        sim_read_answer(.Whole, 1, schedule_object(), 123, .None)
+        sim_read_answer(.Whole, 2, schedule_object(), 38, .None)
+        sim_read_answer(.Whole, 3, schedule_object(), 54, .None)
+        sim_read_answer(.Whole, 4, calendar_object(), 23, .None)
+        sim_read_answer(.Whole, 5, schedule_object(), 32, .None)
+        sim_read_answer(.Small, 6, schedule_object(), 38, .Some(1))
+        sim_read_answer(.Small, 7, schedule_object(), 123, .Some(0))
+        sim_range_answer(.Small, 8, calendar_object(), 23, 1, 3)
+        sim_range_answer(.CountHuge, 9, calendar_object(), 23, 1, 3)
+        sim_range_answer(.CountMore, 10, schedule_object(), 54, 1, 2)
+    ]
+}
+
+test "schedule answers that are cut, repeated, flipped or set to telling octets never crash the parser" {
+    let frames = schedule_frames()
+    let read: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let frame = mutated(frames[seed % frames.len()].view_of(), mut rng)
+        if (try parse(frame.view_of())) is .Ok(incoming) {
+            match incoming.answer {
+                .Property { .. } | .Range { .. } => read += 1
+                _ => {}
+            }
+        }
+    }
+    // some changes leave a message that is still read, so the parsers of the values were reached
+    assert read > 0 && read < SEEDS
+}
+
+/// The decoders of the values meet what the parser lets through: every value tree that a changed frame gives is read
+/// as a week, as exceptions, as dates and as references without a crash, and what is not readable is a problem.
+test "the typed schedule values never crash on what changed frames give" {
+    let frames = schedule_frames()
+    let decoded: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let frame = mutated(frames[seed % frames.len()].view_of(), mut rng)
+        let .Ok(incoming) = try parse(frame.view_of()) else { continue }
+        let values: Vec<Value> = match incoming.answer {
+            .Property { values, .. } => values.clone()
+            .Range { page, .. } => page.items.clone()
+            _ => continue
+        }
+        let problems: Vec<Problem> = []
+        let week = weekly_of(object_of(17, 1), values, 1, mut problems)
+        let events = exceptions_of(object_of(17, 1), values, 1, mut problems)
+        let dates = dates_of(object_of(6, 1), values, 1, mut problems)
+        let references = references_of(object_of(17, 1), values, 1, mut problems)
+        assert week.len() == values.len() && events.len() <= values.len() / 3 && dates.len() <= values.len() && references.len() <= values.len()
+        decoded += 1
+    }
+    assert decoded > 0
+}
+
+priv fn schedule_operations(behaviour: SimSchedule, seed: u64) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    provide { Wire.Scheduled(behaviour), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        let read: Option<ScheduleReading> = try client.read_schedule(schedule_device(), schedule_object())
+        let calendars: Vec<Calendar> = []
+        let calendar: Option<CalendarReading> = try client.read_calendar(schedule_device(), calendar_object())
+        if calendar is .Some(reading) { calendars.push(reading.calendar.clone()) }
+        if read is .Some(reading) {
+            assert reading.schedule.exceptions.len() <= MAX_SCHEDULE_ELEMENTS && reading.schedule.controls.len() <= MAX_SCHEDULE_ELEMENTS
+            assert (calendar is .Some(read) && read.calendar.dates.len() <= MAX_SCHEDULE_ELEMENTS) || calendar is .None
+            // whatever was read, the value at a moment is decided or said to be undecided, never a crash
+            let moment = DateTime { year: 126, month: 12, day: 25, weekday: UNSPECIFIED, hour: 12, minute: 0, second: 0, hundredth: 0 }
+            let _ = reading.schedule.value_at(calendars, moment).show()
+        }
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+test "a client that reads a schedule and a calendar over changed frames does not crash and comes to an end" {
+    let behaviours = [SimSchedule.Whole, SimSchedule.Small, SimSchedule.Endless, SimSchedule.Unending, SimSchedule.Flawed, SimSchedule.GapInArray, SimSchedule.CountHuge, SimSchedule.CountZero, SimSchedule.CountMore, SimSchedule.ShortWeek, SimSchedule.LongWeek, SimSchedule.EmptyDay]
+    for seed in 0..SEEDS / 10 {
+        let operations = schedule_operations(behaviours[seed % behaviours.len()], seed)
+        assert operations > 0 && operations <= OPERATION_BUDGET
+    }
+}

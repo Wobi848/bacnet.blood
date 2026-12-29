@@ -50,11 +50,11 @@ README names what it can and cannot do, and a review found nothing open.
 | 3 Reading well | all value types, constructed values, ReadPropertyMultiple, segmented answers, second reference device | done |
 | 4 Whole networks | BBMD and foreign device, Who-Is ranges, Who-Has, routers, several requests at once | done |
 | 5 Writing | WriteProperty with priority, and release (Null); only what the caller asks for, never by itself | done |
-| 7 Living data | ReadRange for trend logs, COV subscriptions, alarms and events (read, receive, acknowledge) (done); schedules (open) | next |
+| 7 Living data | ReadRange for trend logs, COV subscriptions, alarms and events (read, receive, acknowledge), reading schedules and calendars (done) | done |
 | 6 A simulated device for your tests | `bacnet.Fake`: a public simulated device (and network) that users put under their own tests | after 7 |
 | Open | MS/TP (serial port, exact timing); BACnet/SC (Blood's TLS has no client certificates) | - |
 
-Milestones 1 to 4 are in version 0.1.0; milestone 5, the trend logs, COV and alarms of milestone 7 are in the next one. The controller of bacnetio and the server of bacnet-stack answer
+Milestones 1 to 4 are in version 0.1.0; milestone 5 and milestone 7 (trend logs, COV, alarms, reading schedules) are in the next one. The controller of bacnetio and the server of bacnet-stack answer
 Who-Has as independent checks. No independent router was at hand: the installed bacnet-stack 1.8.0 has only its
 server built, so the reader's `routers` is checked against a router made of `socat` and a shell script, and the
 standard's bytes in the unit tests. Building the router program of bacnet-stack (run only, its source not read)
@@ -66,7 +66,7 @@ In this order, after the milestones of the table above:
 
 1. **Names instead of numbers**: the properties most objects have (description, units, status flags and so on),
    engineering units and the states of the standard, so that a program shows `°C` and not `62`.
-2. **Writing schedules** and calendars.
+2. **Writing schedules** and calendars (reading them is done: [schedules](schedules.md)). Whoever builds it must also settle the cases that `Schedule.value_at` leaves undecided.
 3. **WritePropertyMultiple**: several values in one request.
 4. **Setting the time** of devices (TimeSynchronization, UTCTimeSynchronization).
 5. **Event logs**, read like trend logs.

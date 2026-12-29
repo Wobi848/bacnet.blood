@@ -45,6 +45,10 @@ bacnet_reader events ADDRESS --process N [--seconds N] [--bind IP] [--port N]
 # alarm that is back to normal, which the device does not say
 bacnet_reader acknowledge ADDRESS TYPE,INSTANCE --name WHO [--transition T] [--state S] [--yes] [--bind IP] [--port N]
 
+# show a schedule in words (the effective period, the default, what it controls, the week, the exceptions, the value at --at
+# or at the device's own clock) or the dates of a calendar (calendar,N); reads only (docs/schedules.md)
+bacnet_reader schedule ADDRESS TYPE,INSTANCE [--at "2026-11-02 06:00"] [--bind IP] [--port N]
+
 # list the objects of one device: type and instance, name, present value
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
 

@@ -270,6 +270,33 @@ test "the alarm examples list, acknowledge and listen in memory" {
     }
 }
 
+fn read_a_schedule(mut client: bacnet.Client, device: bacnet.Device, schedule: bacnet.ObjectId) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let reading = client.read_schedule(device, schedule)?
+    let lines: Vec<str> = []
+    for day in 0..reading.schedule.weekly.len() {
+        lines.push(std.text.join([change.show() for change in reading.schedule.weekly[day].clone()], ", "))
+    }
+    for problem in reading.problems { lines.push(problem.show()) }
+    lines
+}
+
+fn value_now(mut client: bacnet.Client, device: bacnet.Device, schedule: bacnet.ObjectId, calendar: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let found = client.read_schedule(device, schedule)?.schedule
+    let holidays = client.read_calendar(device, calendar)?.calendar
+    let now = client.read_local_time(device)?
+    found.value_at([holidays], now).show()
+}
+
+test "the schedule examples read a week and decide a value in memory" {
+    provide { Wire.Scheduled(.Whole) } {
+        let client = Client.new()
+        let week = read_a_schedule(mut client, schedule_device(), schedule_object())?
+        assert week.len() == 7 && week[0] == "06:00:00.00 21.5, 18:00:00.00 17.0" && week[5] == ""
+        // the device's clock is Monday 2026-11-02 06:00, the first Monday of a month, a date of the calendar
+        assert value_now(mut client, schedule_device(), schedule_object(), calendar_object())? == "17.0 (exception 2, priority 2)"
+    }
+}
+
 /// The pages that may hold a Blood block: the README and every page of docs/ (`tests/structure.sh` sees to it that none is missing).
 priv fn documents() -> Vec<str> {
     [
@@ -290,6 +317,7 @@ priv fn documents() -> Vec<str> {
         "docs/reader.md"
         "docs/reading.md"
         "docs/roadmap.md"
+        "docs/schedules.md"
         "docs/several-devices.md"
         "docs/testing.md"
         "docs/trend-logs.md"
@@ -317,8 +345,8 @@ test "every Blood block of the README and of the pages of docs is in this file" 
                 blocks += 1
             }
         }
-        // the README has 8 blocks, the pages 15 more
-        assert blocks >= 23
+        // the README has 8 blocks, the pages 17 more
+        assert blocks >= 25
     }
 }
 

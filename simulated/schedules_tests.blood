@@ -1,0 +1,267 @@
+/// A device in memory that has a Schedule (17, 1) and a Calendar (6, 1) and answers ReadProperty and ReadRange for them.
+/// Built octet by octet, apart from the code under test.
+namespace bacnet
+
+/// What the device does.
+@derive(Copy, Eq)
+pub enum SimSchedule {
+    /// Every property is sent whole.
+    Whole
+    /// The week, the exceptions, the date list and the references are too large for one answer (an Abort), but can be read by
+    /// index, and a ReadRange of more than four elements is aborted too.
+    Small
+    /// A day of the week has a time without its value, and an exception has the priority 17; the present value is refused.
+    Flawed
+    /// No exceptions, no default value, no effective period: the device does not have these properties.
+    Bare
+    /// The device has no such object.
+    NoObject
+    /// No answer.
+    Silent
+    /// As `Small`, with an Exception_Schedule that says it has 100000 exceptions and gives each one.
+    Endless
+    /// As `Small`, with a date list that gives its dates for ever and never says it is at the end.
+    Unending
+    /// As `Small`, and the answer for the third exception is an Error PDU.
+    GapInArray
+    /// As `Small`, and every ReadRange answer says its count is the greatest number there is.
+    CountHuge
+    /// As `Small`, and every ReadRange answer says it has no items though it gives some.
+    CountZero
+    /// As `Small`, and every ReadRange answer says it has twelve more items than it gives.
+    CountMore
+    /// The week has six days, sent whole.
+    ShortWeek
+    /// The week has eight days, sent whole.
+    LongWeek
+    /// As `Small`, and the third day of the week is answered with no values.
+    EmptyDay
+    /// The date of the clock is the first of November in its first answer and the second in all that follow, as at midnight.
+    Midnight
+    /// The date of the clock is a day later with every answer.
+    Turning
+}
+
+const SCHEDULE_OBJECT: u32 = 17
+const CALENDAR_OBJECT: u32 = 6
+const DEVICE_OBJECT: u32 = 8
+/// The properties that the device cannot send whole in a `Small` device.
+const BIG_PROPERTIES: [u8] = [123, 38, 54, 23]
+const MOST_ELEMENTS_PER_RANGE: u64 = 4
+
+/// What the device holds for a property: its elements, which are the elements of the array or list or the one value.
+priv enum Held {
+    Elements { elements: Vec<Vec<u8>>, is_array: bool }
+    Missing
+    Refused
+}
+
+/// A working day: 06:00 21.5 and 18:00 17.
+priv fn sim_working_day() -> Vec<u8> {
+    b"\x0e\xb4\x06\x00\x00\x00\x44\x41\xac\x00\x00\xb4\x12\x00\x00\x00\x44\x41\x88\x00\x00\x0f".to_vec()
+}
+
+priv fn sim_week(behaviour: SimSchedule) -> Vec<Vec<u8>> {
+    let days = [sim_working_day(), sim_working_day(), sim_working_day(), sim_working_day(), sim_working_day(), b"\x0e\x0f".to_vec(), b"\x0e\x0f".to_vec()]
+    // a time without its value
+    if behaviour == .Flawed { days[1] = b"\x0e\xb4\x06\x00\x00\x00\x0f".to_vec() }
+    if behaviour == .ShortWeek { return days[0..6].to_vec() }
+    if behaviour == .LongWeek { return [days[0].clone(), days[1].clone(), days[2].clone(), days[3].clone(), days[4].clone(), days[5].clone(), days[6].clone(), days[0].clone()] }
+    days.to_vec()
+}
+
+/// An exception on 2026-12-25 with the priority 3 and one change, 00:00 17.
+priv fn sim_event(priority: u8) -> Vec<u8> {
+    let octets = b"\x0e\x0c\x7e\x0c\x19\x05\x0f\x2e\xb4\x00\x00\x00\x00\x44\x41\x88\x00\x00\x2f\x39".to_vec()
+    octets.push(priority)
+    octets
+}
+
+priv fn sim_exceptions(behaviour: SimSchedule) -> Vec<Vec<u8>> {
+    // the second one names the Calendar (6, 1) and has the change 00:00 17; the third is any Saturday
+    let by_calendar = b"\x1c\x01\x80\x00\x01\x2e\xb4\x00\x00\x00\x00\x44\x41\x88\x00\x00\x2f\x39\x02".to_vec()
+    let saturdays = b"\x0e\x0c\xff\xff\xff\x06\x0f\x2e\xb4\x08\x00\x00\x00\x21\x05\x2f\x39\x10".to_vec()
+    [sim_event(if behaviour == .Flawed { 17 } else { 3 }), by_calendar, saturdays]
+}
+
+priv fn sim_dates() -> Vec<Vec<u8>> {
+    [b"\x0c\x7e\x0c\x19\xff".to_vec(), b"\x1e\xa4\x7e\x0c\x18\xff\xa4\x7f\x01\x02\xff\x1f".to_vec(), b"\x2b\xff\x01\x01".to_vec()]
+}
+
+priv fn sim_references() -> Vec<Vec<u8>> {
+    [b"\x0c\x00\x40\x00\x01\x19\x55".to_vec(), b"\x0c\x00\x40\x00\x02\x19\x55\x29\x03\x3c\x02\x00\x03\xe9".to_vec()]
+}
+
+/// What the device holds for `property` of `object`.
+priv fn sim_held(behaviour: SimSchedule, object: ObjectId, property: u8) -> Held {
+    if object.kind() == CALENDAR_OBJECT {
+        if property == 23 { return .Elements { elements: sim_dates(), is_array: false } }
+        if property == 85 { return .Elements { elements: [b"\x11".to_vec()], is_array: false } }
+        return .Missing
+    }
+    if object.kind() == DEVICE_OBJECT {
+        // the clock of the device: Monday 2026-11-02, 06:00:00.00
+        if property == 56 { return .Elements { elements: [b"\xa4\x7e\x0b\x02\x01".to_vec()], is_array: false } }
+        if property == 57 { return .Elements { elements: [b"\xb4\x06\x00\x00\x00".to_vec()], is_array: false } }
+        return .Missing
+    }
+    let bare = behaviour == .Bare
+    match property {
+        32 => if bare { .Missing } else { .Elements { elements: [b"\xa4\x7e\x01\x01\xff\xa4\x7e\x0c\x1f\xff".to_vec()], is_array: false } }
+        123 => .Elements { elements: sim_week(behaviour), is_array: true }
+        38 => if bare { .Missing } else { .Elements { elements: sim_exceptions(behaviour), is_array: true } }
+        174 => if bare { .Missing } else { .Elements { elements: [b"\x44\x41\x70\x00\x00".to_vec()], is_array: false } }
+        54 => .Elements { elements: sim_references(), is_array: false }
+        88 => .Elements { elements: [b"\x21\x10".to_vec()], is_array: false }
+        85 => if behaviour == .Flawed { .Refused } else { .Elements { elements: [b"\x44\x41\xac\x00\x00".to_vec()], is_array: false } }
+        103 => .Elements { elements: [b"\x91\x00".to_vec()], is_array: false }
+        81 => .Elements { elements: [b"\x10".to_vec()], is_array: false }
+        _ => .Missing
+    }
+}
+
+priv fn sim_is_big(property: u8) -> bool {
+    for big in BIG_PROPERTIES { if big == property { return true } }
+    false
+}
+
+priv fn sim_is_small(behaviour: SimSchedule) -> bool {
+    behaviour == .Small || behaviour == .Endless || behaviour == .Unending || behaviour == .GapInArray || behaviour == .CountHuge || behaviour == .CountZero || behaviour == .CountMore || behaviour == .EmptyDay
+}
+
+/// The length that the device says an array has: 100000 for the exceptions of an `Endless` device.
+priv fn sim_length(behaviour: SimSchedule, property: u8, held: u64) -> u64 {
+    if behaviour == .Endless && property == 38 { 100_000 } else { held }
+}
+
+/// The element at `index` (from 1): an `Endless` device has a plain exception at every index.
+priv fn sim_element(behaviour: SimSchedule, property: u8, elements: Vec<Vec<u8>>, index: u64) -> Vec<u8> {
+    if behaviour == .Endless && property == 38 { return sim_event(3) }
+    if behaviour == .Unending && property == 23 { return elements[(index - 1) % elements.len()].clone() }
+    // a request for an element that is not there gets nothing, whatever the client has made of an answer it was given
+    if index == 0 || index > elements.len() { return [] }
+    elements[index - 1].clone()
+}
+
+/// An unsigned number in four octets when it does not fit one.
+priv fn sim_unsigned(number: u64) -> Vec<u8> {
+    if number < 256 { return [0x21u8, number.to_u8()].to_vec() }
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0x24)
+    octets.push_u32_be(number.to_u32())
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+priv fn sim_read_answer(behaviour: SimSchedule, invoke: u8, object: ObjectId, property: u8, index: Option<u64>) -> Vec<u8> {
+    let .Elements { elements, is_array } = sim_held(behaviour, object, property) else {
+        return error_ack(invoke, 2, if sim_held(behaviour, object, property) is .Refused { 27 } else { 32 })
+    }
+    if index is .None {
+        if sim_is_small(behaviour) && sim_is_big(property) { return abort_reply(invoke, NOT_SEGMENTED) }
+        let whole: Vec<u8> = []
+        for element in elements { whole.append_cloned(element) }
+        return complex_ack(invoke, object, property, .None, whole.view_of(), .None)
+    }
+    let .Some(at) = index else { return error_ack(invoke, 2, 42) }
+    let length = sim_length(behaviour, property, elements.len())
+    if !is_array { return error_ack(invoke, 2, 44) }
+    if at == 0 { return complex_ack(invoke, object, property, .Some(0), sim_unsigned(length).view_of(), .None) }
+    if at > length { return error_ack(invoke, 2, 42) }
+    if behaviour == .GapInArray && property == 38 && at == 3 { return error_ack(invoke, 2, 27) }
+    if behaviour == .EmptyDay && property == 123 && at == 3 { return complex_ack(invoke, object, property, .Some(at), [], .None) }
+    complex_ack(invoke, object, property, .Some(at), sim_element(behaviour, property, elements, at).view_of(), .None)
+}
+
+/// The answer to a ReadRange by position of `count` elements from `first`.
+priv fn sim_range_answer(behaviour: SimSchedule, invoke: u8, object: ObjectId, property: u8, first: u64, count: u64) -> Vec<u8> {
+    let .Elements { elements, .. } = sim_held(behaviour, object, property) else { return error_ack(invoke, 2, 32) }
+    if count > MOST_ELEMENTS_PER_RANGE { return abort_reply(invoke, 1) }
+    let never_ends = behaviour == .Unending && property == 23
+    let total = if never_ends { 1_000_000 } else { elements.len() }
+    let given = if first > total { 0 } else { std.num.min(count, total - first + 1) }
+    let items: Vec<u8> = []
+    for at in first..first + given { items.append_cloned(sim_element(behaviour, property, elements, at)) }
+    let last = !never_ends && first + given > total
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0x0c)
+    octets.push_u32_be(object.bits())
+    octets.push_bytes([0x19, property, 0x3a, 0x05])
+    let flags: u8 = 0
+    if given > 0 && first == 1 { flags |= 0x80 }
+    if last { flags |= 0x40 }
+    if !last { flags |= 0x20 }
+    octets.push_byte(flags)
+    match behaviour {
+        .CountHuge => {
+            octets.push_bytes([0x4d, 8])
+            octets.push_bytes([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])
+        }
+        .CountZero => octets.push_bytes([0x49, 0])
+        .CountMore => octets.push_bytes([0x49, (given + 12).to_u8()])
+        _ => octets.push_bytes([0x49, given.to_u8()])
+    }
+    octets.push_byte(0x5e)
+    octets.push_bytes(items.view_of())
+    octets.push_byte(0x5f)
+    ack(invoke, 26, octets.view_of(), .None)
+}
+
+/// The date of the clock at its `reads`-th answer (from 0), 2026-11-01 being a Sunday.
+priv fn sim_clock_date(behaviour: SimSchedule, reads: u64) -> Vec<u8> {
+    let day = if behaviour == .Turning { 1 + reads } else if reads == 0 { 1 } else { 2 }
+    [0xa4u8, 0x7e, 0x0b, day.to_u8(), ((day + 5) % 7 + 1).to_u8()].to_vec()
+}
+
+/// What the device answers to a request, or `.None`.
+priv fn sim_schedule_answers(behaviour: SimSchedule, frame: [u8], mut date_reads: u64) -> Option<Vec<u8>> {
+    if behaviour == .Silent { return .None }
+    let start = apdu_start(frame)
+    let invoke = invoke_of(frame)
+    let object = ObjectId.from_bits(number_at(frame, start + 5, 4).to_u32())
+    let property = frame[start + 10]
+    if behaviour == .NoObject || (object.kind() != SCHEDULE_OBJECT && object.kind() != CALENDAR_OBJECT && object.kind() != DEVICE_OBJECT) { return .Some(error_ack(invoke, 1, 31)) }
+    if is_read_property(frame) && object.kind() == DEVICE_OBJECT && property == 56 && (behaviour == .Midnight || behaviour == .Turning) {
+        date_reads += 1
+        return .Some(complex_ack(invoke, object, property, .None, sim_clock_date(behaviour, date_reads - 1).view_of(), .None))
+    }
+    if is_read_property(frame) {
+        let index_length = if frame.len() > start + 11 && frame[start + 11] & 0xf8 == 0x28 { (frame[start + 11] & 7).to_u64() } else { 0 }
+        let index: Option<u64> = if index_length > 0 && frame.len() >= start + 12 + index_length { .Some(number_at(frame, start + 12, index_length)) } else { .None }
+        return .Some(sim_read_answer(behaviour, invoke, object, property, index))
+    }
+    if !is_request_for(frame, 26) { return .None }
+    let at = start + 12
+    let number_length = (frame[at] & 7).to_u64()
+    let first = number_at(frame, at + 1, number_length)
+    let count_at = at + 1 + number_length
+    let count = number_at(frame, count_at + 1, (frame[count_at] & 7).to_u64())
+    .Some(sim_range_answer(behaviour, invoke, object, property, first, count))
+}
+
+priv struct SchedulerState {
+    now: u64
+    inbox: Vec<Datagram>
+    read: u64
+    /// How many times the date of the clock was asked.
+    date_reads: u64
+}
+
+/// The network with the one device that has the schedule and the calendar, at the plant's address.
+pub layer Wire.Scheduled(behaviour: SimSchedule): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<SchedulerState>> = std.sync.Shared.new_mutex<SchedulerState>(SchedulerState { now: 0, inbox: [], read: 0, date_reads: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<SchedulerState, ()>(state) { mut memory =>
+            if sim_schedule_answers(behaviour, frame, mut memory.date_reads) is .Some(answer) { memory.inbox.push(Datagram { from: to, frame: answer.clone() }) }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<SchedulerState, Option<Datagram>>(state) { mut memory =>
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .Some(_) { memory.read += 1 } else { memory.now += timeout_ns }
+            next
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<SchedulerState, u64>(state) { mut memory => memory.now }
+    }
+}

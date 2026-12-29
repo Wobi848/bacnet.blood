@@ -1,0 +1,166 @@
+/// The `schedule` command: the week, the exceptions and the value now of a Schedule object, in words; the dates of a
+/// Calendar object.
+namespace bacnet_reader
+
+/// The object type number of a Calendar.
+priv const CALENDAR_OBJECT_TYPE: u32 = 6
+priv const SCHEDULE_OBJECT_TYPE: u32 = 17
+
+/// The name of day `position` of the week as a schedule counts them, Monday (0) first.
+priv fn weekday_name(position: u64) -> str {
+    match position {
+        0 => "Monday"
+        1 => "Tuesday"
+        2 => "Wednesday"
+        3 => "Thursday"
+        4 => "Friday"
+        5 => "Saturday"
+        _ => "Sunday"
+    }
+}
+
+/// A line to stdout.
+priv fn write_line(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${bacnet.printable_text(line)}\n")?
+}
+
+/// The most Calendar objects the command reads to decide the value; there is no more than one for each exception.
+priv const MOST_CALENDARS: u64 = bacnet.MAX_SCHEDULE_ELEMENTS
+
+/// The changes of a day, or "-" for a day without any.
+priv fn changes_text(changes: Vec<bacnet.TimeValue>) -> str {
+    if changes.is_empty() { return "-" }
+    std.text.join([change.show() for change in changes], ", ")
+}
+
+/// The lines of the schedule: its properties, the week, the exceptions.
+priv fn schedule_lines(schedule: bacnet.Schedule) -> Vec<str> {
+    let lines: Vec<str> = ["${schedule.object.show()}"]
+    lines.push("effective period: ${if schedule.effective_period is .Some(period) { "${period.start.show()} to ${period.end.show()}" } else { "not given" }}")
+    lines.push("default value: ${if schedule.default_value is .Some(value) { value.show() } else { "not given" }}")
+    lines.push("controls: ${if schedule.controls.is_empty() { "nothing listed" } else { std.text.join([reference.show() for reference in schedule.controls], ", ") }}")
+    lines.push("present value: ${optional_text(schedule.present_value)}; reliability: ${optional_number(schedule.reliability)}; out of service: ${optional_flag(schedule.out_of_service)}")
+    lines.push("week:")
+    for day in 0..schedule.weekly.len() { lines.push("  ${weekday_name(day)}: ${changes_text(schedule.weekly[day].clone())}") }
+    lines.push("exceptions:")
+    if schedule.exceptions.is_empty() { lines.push("  none") }
+    for position in 0..schedule.exceptions.len() {
+        let event = schedule.exceptions[position].clone()
+        lines.push("  ${position + 1}: priority ${event.priority}: ${event.period.show()}: ${changes_text(event.changes)}")
+    }
+    lines
+}
+
+/// The lines of the calendar: its present value and its dates.
+priv fn calendar_lines(calendar: bacnet.Calendar) -> Vec<str> {
+    let present = if calendar.present_value is .Some(today) { "$today" } else { "not given" }
+    let lines: Vec<str> = [calendar.object.show(), "today is in it: $present", "dates:"]
+    if calendar.dates.is_empty() { lines.push("  none") }
+    for position in 0..calendar.dates.len() { lines.push("  ${position + 1}: ${calendar.dates[position].show()}") }
+    lines
+}
+
+priv fn optional_text(value: Option<bacnet.Value>) -> str {
+    if value is .Some(found) { found.show() } else { "not given" }
+}
+
+priv fn optional_number(number: Option<u64>) -> str {
+    if number is .Some(found) { "$found" } else { "not given" }
+}
+
+priv fn optional_flag(flag: Option<bool>) -> str {
+    if flag is .Some(found) { "$found" } else { "not given" }
+}
+
+/// The Calendar objects that the exceptions name, each once.
+priv fn calendars_named(schedule: bacnet.Schedule) -> Vec<bacnet.ObjectId> {
+    let named: Vec<bacnet.ObjectId> = []
+    for event in schedule.exceptions {
+        if event.period is .Calendar(calendar) && !named.contains(calendar) { named.push(calendar) }
+    }
+    named
+}
+
+/// One number of a date or a time, 0 to 255; `.None` for anything else.
+priv fn number_of(text: str) -> Option<u8> {
+    let number: Option<u64> = try std.text.parse_u64(text)
+    let .Some(found) = number else { return .None }
+    if found > 255 { return .None }
+    .Some(found.to_u8())
+}
+
+/// A moment written "2026-11-02 06:00" or "2026-11-02 06:00:30", as the device's local date and time; `.None` for any
+/// other text. The date is not checked here: the schedule says when it is not one.
+priv fn moment_of(text: str) -> Option<bacnet.DateTime> {
+    let parts = std.text.split(text, " ")
+    if parts.len() != 2 { return .None }
+    let date = std.text.split(parts[0], "-")
+    let clock = std.text.split(parts[1], ":")
+    if date.len() != 3 || (clock.len() != 2 && clock.len() != 3) { return .None }
+    let year: Option<u64> = try std.text.parse_u64(date[0])
+    let .Some(full_year) = year else { return .None }
+    if full_year < 1900 || full_year > 2154 { return .None }
+    let .Some(month) = number_of(date[1]) else { return .None }
+    let .Some(day) = number_of(date[2]) else { return .None }
+    let .Some(hour) = number_of(clock[0]) else { return .None }
+    let .Some(minute) = number_of(clock[1]) else { return .None }
+    let second: u8 = 0
+    if clock.len() == 3 {
+        let .Some(found) = number_of(clock[2]) else { return .None }
+        second = found
+    }
+    .Some(bacnet.DateTime { year: (full_year - 1900).to_u8(), month, day, weekday: bacnet.UNSPECIFIED, hour, minute, second, hundredth: 0 })
+}
+
+/// The Calendars that the exceptions name, as far as they can be read: one that cannot is said on stderr and left out, and
+/// the value then says it is not decided where that matters.
+priv fn read_calendars(mut client: bacnet.Client, device: bacnet.Device, schedule: bacnet.Schedule) -> Vec<bacnet.Calendar> needs { std.sys.Stdio, bacnet.Wire } {
+    let calendars: Vec<bacnet.Calendar> = []
+    for named in calendars_named(schedule) {
+        if calendars.len() >= MOST_CALENDARS { break }
+        let failure = try {
+            let read = client.read_calendar(device, named)?
+            for problem in read.problems { std.sys.Stdio.eprintln("bacnet_reader: ${bacnet.printable_text(problem.show())}") }
+            calendars.push(read.calendar.clone())
+            ""
+        } catch {
+            std.sys.IoError { .. } => "the network failed"
+            error => error.show()
+        }
+        if !failure.is_empty() { std.sys.Stdio.eprintln("bacnet_reader: the calendar ${named.show()} cannot be read: ${bacnet.printable_text(failure)}") }
+    }
+    calendars
+}
+
+/// Reads the Schedule `object` of the device at `address` and writes it; the value is that at `at` or, without it, at the
+/// device's own clock. For a Calendar it writes the dates. Nothing is written to the device.
+priv fn show_schedule(address: str, object: str, at: Option<str>, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let .Some(schedule_id) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example schedule,1 or 17,1 (or calendar,1)") }
+    if schedule_id.kind() != SCHEDULE_OBJECT_TYPE && schedule_id.kind() != CALENDAR_OBJECT_TYPE { return complain("the object is a schedule (schedule,1 or 17,1) or a calendar (calendar,1 or 6,1)") }
+    let chosen: Option<bacnet.DateTime> = .None
+    if at is .Some(text) {
+        let .Some(moment) = moment_of(text) else { return complain("--at is a date and a time of the device, for example \"2026-11-02 06:00\"") }
+        chosen = .Some(moment)
+    }
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        if schedule_id.kind() == CALENDAR_OBJECT_TYPE { return show_calendar(mut client, device, schedule_id)? }
+        let reading = client.read_schedule(device, schedule_id)?
+        for line in schedule_lines(reading.schedule) { write_line(line)? }
+        for problem in reading.problems { std.sys.Stdio.eprintln("bacnet_reader: ${bacnet.printable_text(problem.show())}") }
+        let moment = if chosen is .Some(given) { given } else { client.read_local_time(device)? }
+        let now = reading.schedule.value_at(read_calendars(mut client, device, reading.schedule), moment)
+        write_line("value at ${moment.show()}: ${now.show()}")?
+        0
+    }
+}
+
+priv fn show_calendar(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let reading = client.read_calendar(device, object)?
+    for line in calendar_lines(reading.calendar) { write_line(line)? }
+    for problem in reading.problems { std.sys.Stdio.eprintln("bacnet_reader: ${bacnet.printable_text(problem.show())}") }
+    0
+}

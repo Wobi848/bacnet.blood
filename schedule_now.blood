@@ -1,0 +1,335 @@
+/// What value a Schedule has at a moment, by the rules of ASHRAE 135, clause 12.24: a pure function of the schedule as it
+/// was read, the Calendars the caller gives and the date and time. It knows no network and no clock.
+///
+/// The rules, in my own words, after clause 12.24 of ASHRAE 135 as it is explained in the interpretations IC 135-2008-2,
+/// IC 135-2010-1 and IC 135-2010-8 and in addendum 135-2020bv: a list of changes (a day of the week or an exception) has as
+/// its current value its latest change at or before the moment; with no such change, or when that change is a Null, it has
+/// none. Outside the effective period the schedule is not active and has no value of its own to give. Inside it the
+/// exceptions that apply to the day are tried by priority (1 first), those of one priority by their place in the list; the
+/// first with a current value decides, and one without is passed over to the next, then to the day of the week, then to the
+/// default value. A day does not take over the value of the day before.
+/// What it does not decide, it says as `ScheduleNow.Unclear` and never guesses (see docs/schedules.md).
+namespace bacnet
+
+/// Where the value of a schedule came from.
+@derive(Copy, Eq)
+pub enum ScheduleSource {
+    /// Nothing is scheduled at this time of this day, so the schedule has its default value.
+    Default
+    /// A change of the week, on this day (1 Monday to 7 Sunday).
+    Weekly { weekday: u8 }
+    /// A change of an exception: its place in `Schedule.exceptions`, counting from 1, and its priority.
+    Exception { index: u64, priority: u8 }
+}
+
+/// What a schedule has at a moment.
+pub enum ScheduleNow {
+    Value { value: Value, source: ScheduleSource }
+    /// The date is outside the effective period: the schedule is not active and does not work out a value, so what it had
+    /// before stays.
+    NotActive
+    /// The rules of the standard do not decide this case, or the schedule or the moment lacks what they need; the text says
+    /// what.
+    Unclear(str)
+}
+
+/// Whether an entry applies to a date; `Unclear` carries the reason.
+priv enum Applies {
+    Yes
+    No
+    Unclear(str)
+}
+
+/// What the latest change of a list that has come is.
+priv enum Latest {
+    /// The place in the list.
+    Found(u64)
+    /// None has come yet, or the latest is a Null: the list has no current value.
+    NoneYet
+    Unclear(str)
+}
+
+/// One end of a range of dates.
+@derive(Copy)
+priv enum Bound {
+    /// All of its fields are wildcards: the range goes on without end on this side.
+    Open
+    /// The date as a number that sorts like the date.
+    At(u64)
+    /// Partly wildcards, or not a date.
+    Unusable
+}
+
+priv const FIRST_YEAR: u64 = 1900
+/// The code of a week of the month that means the last seven days of the month; 7 to 9 are not decided.
+priv const LAST_WEEK_OF_MONTH_CODE: u8 = 6
+priv const DAYS_IN_A_WEEK: u8 = 7
+
+/// The value as text, "21.5 (weekly, Monday)", or "undecided: ..." with the reason.
+pub fn ScheduleNow.show(now: ScheduleNow) -> str {
+    match now {
+        .Value { value, source } => "${value.show()} (${source.show()})"
+        .NotActive => "not active: outside the effective period"
+        .Unclear(why) => "undecided: $why"
+    }
+}
+
+/// The source as words.
+pub fn ScheduleSource.show(source: ScheduleSource) -> str {
+    match source {
+        .Default => "default"
+        .Weekly { weekday } => "weekly, ${weekday_name(weekday)}"
+        .Exception { index, priority } => "exception $index, priority $priority"
+    }
+}
+
+priv fn weekday_name(weekday: u8) -> str {
+    match weekday {
+        1 => "Monday"
+        2 => "Tuesday"
+        3 => "Wednesday"
+        4 => "Thursday"
+        5 => "Friday"
+        6 => "Saturday"
+        _ => "Sunday"
+    }
+}
+
+/// The value of `schedule` at `moment` (a date and a time with every field but the weekday given; the weekday is worked out
+/// from the date). `calendars` are the Calendar objects that exceptions may name; one that is not among them, or that
+/// was not read whole, makes the case undecided where it matters. A schedule that was not read whole (`Schedule.complete`)
+/// decides nothing. It reads nothing and sends nothing.
+pub fn Schedule.value_at(schedule: Schedule, calendars: Vec<Calendar>, moment: DateTime) -> ScheduleNow {
+    if !schedule.complete { return .Unclear("the schedule could not be read whole") }
+    let .Some(today) = date_of_moment(moment) else { return .Unclear("the moment is not one date and time") }
+    if schedule.effective_period is .Some(period) {
+        match range_applies(period, today) {
+            .Yes => {}
+            .No => return .NotActive
+            .Unclear(why) => return .Unclear(why)
+        }
+    }
+    let now = time_key_of(TimeOfDay { hour: moment.hour, minute: moment.minute, second: moment.second, hundredth: moment.hundredth })?? 0
+    schedule.value_by_exceptions(calendars, today, now)
+}
+
+/// The exceptions that apply to `today` by priority, then the week, then the default.
+priv fn Schedule.value_by_exceptions(schedule: Schedule, calendars: Vec<Calendar>, today: CalendarDate, now: u64) -> ScheduleNow {
+    for position in schedule.exceptions_by_rank() {
+        let event = schedule.exceptions[position].clone()
+        match period_applies(event.period, calendars, today) {
+            .No => continue
+            .Unclear(why) => return .Unclear(why)
+            .Yes => {}
+        }
+        match latest_change(event.changes, now) {
+            .Found(found) => return .Value { value: event.changes[found].value.clone(), source: .Exception { index: position + 1, priority: event.priority } }
+            .NoneYet => {}
+            .Unclear(why) => return .Unclear(why)
+        }
+    }
+    schedule.week_now(today.weekday, now)
+}
+
+/// The places of the exceptions, the highest priority (the lowest number) first and, of one priority, the lowest place first.
+priv fn Schedule.exceptions_by_rank(schedule: Schedule) -> Vec<u64> {
+    let ranked: Vec<u64> = []
+    for priority in 1..=LOWEST_PRIORITY.to_u64() {
+        for position in 0..schedule.exceptions.len() {
+            if schedule.exceptions[position].priority.to_u64() == priority { ranked.push(position) }
+        }
+    }
+    ranked
+}
+
+/// The schedule's default value, or the reason there is none.
+priv fn Schedule.default_now(schedule: Schedule, source: ScheduleSource) -> ScheduleNow {
+    let .Some(value) = schedule.default_value else { return .Unclear("the schedule has no default value, and nothing else applies") }
+    .Value { value: value.clone(), source }
+}
+
+priv fn Schedule.week_now(schedule: Schedule, weekday: u8, now: u64) -> ScheduleNow {
+    let day = (weekday - 1).to_u64()
+    let changes: Vec<TimeValue> = if day < schedule.weekly.len() { schedule.weekly[day].clone() } else { [] }
+    match latest_change(changes, now) {
+        .Found(position) => .Value { value: changes[position].value.clone(), source: .Weekly { weekday } }
+        .NoneYet => schedule.default_now(.Default)
+        .Unclear(why) => .Unclear(why)
+    }
+}
+
+/// The latest change of the list at or before `now` (hundredths since midnight). `Unclear` when a time has a wildcard or two
+/// changes share that latest time; a Null is no current value.
+priv fn latest_change(changes: Vec<TimeValue>, now: u64) -> Latest {
+    let found: Option<u64> = .None
+    let found_key: u64 = 0
+    let at_found: u64 = 0
+    for position in 0..changes.len() {
+        let .Some(key) = time_key_of(changes[position].time) else { return .Unclear("a change at a time that has wildcards") }
+        if key > now { continue }
+        if found is .None || key > found_key {
+            found = .Some(position)
+            found_key = key
+            at_found = 1
+        } else if key == found_key {
+            at_found += 1
+        }
+    }
+    let .Some(position) = found else { return .NoneYet }
+    if at_found > 1 { return .Unclear("two changes at the same time") }
+    if changes[position].value is .Null { .NoneYet } else { .Found(position) }
+}
+
+/// A time of day as hundredths of a second since midnight; `.None` when a field is a wildcard.
+priv fn time_key_of(time: TimeOfDay) -> Option<u64> {
+    if time.hour == UNSPECIFIED || time.minute == UNSPECIFIED || time.second == UNSPECIFIED || time.hundredth == UNSPECIFIED { return .None }
+    .Some(((time.hour.to_u64() * 60 + time.minute.to_u64()) * 60 + time.second.to_u64()) * 100 + time.hundredth.to_u64())
+}
+
+/// The date of a moment with its weekday worked out; `.None` for a date that does not exist or a time with wildcards.
+priv fn date_of_moment(moment: DateTime) -> Option<CalendarDate> {
+    if !is_one_moment(moment) || moment.month < 1 || moment.day < 1 { return .None }
+    if moment.hour > 23 || moment.minute > 59 || moment.second > 59 || moment.hundredth > 99 { return .None }
+    let year = FIRST_YEAR + moment.year.to_u64()
+    if moment.day > days_in_month(year, moment.month) { return .None }
+    .Some(CalendarDate { year: moment.year, month: moment.month, day: moment.day, weekday: weekday_of(year, moment.month, moment.day) })
+}
+
+priv fn is_leap_year(year: u64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+priv fn days_in_month(year: u64, month: u8) -> u8 {
+    match month {
+        2 => if is_leap_year(year) { 29 } else { 28 }
+        4 => 30
+        6 => 30
+        9 => 30
+        11 => 30
+        _ => 31
+    }
+}
+
+/// 1 Monday to 7 Sunday (the method of Sakamoto).
+priv fn weekday_of(year: u64, month: u8, day: u8) -> u8 {
+    let offsets: [u64] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    let counted = if month < 3 { year - 1 } else { year }
+    let from_sunday = (counted + counted / 4 - counted / 100 + counted / 400 + offsets[(month - 1).to_u64()] + day.to_u64()) % 7
+    ((from_sunday + 6) % 7 + 1).to_u8()
+}
+
+priv fn period_applies(period: ExceptionPeriod, calendars: Vec<Calendar>, today: CalendarDate) -> Applies {
+    match period {
+        .Dates(entry) => entry_applies(entry, today)
+        .Calendar(object) => calendar_applies(object, calendars, today)
+    }
+}
+
+/// Whether any date of the Calendar `object` applies; a Calendar that was not given or not read whole is no answer.
+priv fn calendar_applies(object: ObjectId, calendars: Vec<Calendar>, today: CalendarDate) -> Applies {
+    for calendar in calendars {
+        if calendar.object != object { continue }
+        if !calendar.complete { return .Unclear("the calendar ${object.show()} could not be read whole") }
+        let reason: Option<str> = .None
+        for entry in calendar.dates {
+            match entry_applies(entry, today) {
+                .Yes => return .Yes
+                .No => {}
+                .Unclear(why) => reason = .Some(why)
+            }
+        }
+        if reason is .Some(why) { return .Unclear(why) }
+        return .No
+    }
+    .Unclear("the calendar ${object.show()} was not given")
+}
+
+priv fn entry_applies(entry: CalendarEntry, today: CalendarDate) -> Applies {
+    match entry {
+        .Date(pattern) => date_applies(pattern, today)
+        .Range(range) => range_applies(range, today)
+        .WeekAndDay(pattern) => week_and_day_applies(pattern, today)
+    }
+}
+
+priv fn date_applies(pattern: CalendarDate, today: CalendarDate) -> Applies {
+    let last_day = days_in_month(FIRST_YEAR + today.year.to_u64(), today.month)
+    all_fit([
+        .Some(pattern.year == UNSPECIFIED || pattern.year == today.year)
+        month_fits(pattern.month, today.month)
+        day_fits(pattern.day, today.day, last_day)
+        weekday_fits(pattern.weekday, today.weekday)
+    ])
+}
+
+/// The first week of the month is the days 1 to 7, the second 8 to 14 and so on; the code 6 is the last seven days of the month.
+/// The codes 7 to 9 of the standard are not decided here.
+priv fn week_and_day_applies(pattern: WeekAndDay, today: CalendarDate) -> Applies {
+    let last_day = days_in_month(FIRST_YEAR + today.year.to_u64(), today.month)
+    all_fit([month_fits(pattern.month, today.month), week_fits(pattern.week_of_month, today.day, last_day), weekday_fits(pattern.weekday, today.weekday)])
+}
+
+priv fn week_fits(code: u8, day: u8, last_day: u8) -> Option<bool> {
+    if code == UNSPECIFIED { return .Some(true) }
+    if code == LAST_WEEK_OF_MONTH_CODE { return .Some(day + DAYS_IN_A_WEEK > last_day) }
+    if code >= 1 && code < LAST_WEEK_OF_MONTH_CODE { return .Some((day - 1) / DAYS_IN_A_WEEK + 1 == code) }
+    .None
+}
+
+/// A definite "no" counts even when another field has a code that is not decided.
+priv fn all_fit(checks: Vec<Option<bool>>) -> Applies {
+    let undecided = false
+    for check in checks {
+        match check {
+            .Some(false) => return .No
+            .None => undecided = true
+            .Some(true) => {}
+        }
+    }
+    if undecided { .Unclear("a date entry has a value that is not decided here") } else { .Yes }
+}
+
+priv fn month_fits(code: u8, month: u8) -> Option<bool> {
+    if code == UNSPECIFIED { return .Some(true) }
+    if code >= 1 && code <= 12 { return .Some(code == month) }
+    if code == 13 { return .Some(month % 2 == 1) }
+    if code == 14 { return .Some(month % 2 == 0) }
+    .None
+}
+
+priv fn day_fits(code: u8, day: u8, last_day: u8) -> Option<bool> {
+    if code == UNSPECIFIED { return .Some(true) }
+    if code >= 1 && code <= 31 { return .Some(code == day) }
+    if code == 32 { return .Some(day == last_day) }
+    if code == 33 { return .Some(day % 2 == 1) }
+    if code == 34 { return .Some(day % 2 == 0) }
+    .None
+}
+
+priv fn weekday_fits(code: u8, weekday: u8) -> Option<bool> {
+    if code == UNSPECIFIED { return .Some(true) }
+    if code >= 1 && code <= 7 { return .Some(code == weekday) }
+    .None
+}
+
+priv fn range_applies(range: DateRange, today: CalendarDate) -> Applies {
+    let .At(here) = bound_of(today) else { return .Unclear("the date is not a whole date") }
+    let before_end = match bound_of(range.end) {
+        .Open => true
+        .At(last) => here <= last
+        .Unusable => return .Unclear("a date range has an end that is partly wildcards")
+    }
+    let after_start = match bound_of(range.start) {
+        .Open => true
+        .At(first) => here >= first
+        .Unusable => return .Unclear("a date range has a start that is partly wildcards")
+    }
+    if before_end && after_start { .Yes } else { .No }
+}
+
+/// A bound of a range; the weekday is not looked at.
+priv fn bound_of(date: CalendarDate) -> Bound {
+    if date.year == UNSPECIFIED && date.month == UNSPECIFIED && date.day == UNSPECIFIED { return .Open }
+    if date.year == UNSPECIFIED || date.month < 1 || date.month > 12 || date.day < 1 || date.day > 31 { return .Unusable }
+    .At(date.year.to_u64() * 10_000 + date.month.to_u64() * 100 + date.day.to_u64())
+}

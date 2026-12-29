@@ -119,8 +119,13 @@ priv fn complex_ack(invoke: u8, object: ObjectId, property: u8, index: Option<u6
     apdu.push_bytes(b"\x19")
     apdu.push_byte(property)
     if index is .Some(i) {
-        apdu.push_bytes(b"\x29")
-        apdu.push_byte(i.to_u8())
+        if i > 255 {
+            apdu.push_bytes(b"\x2a")
+            apdu.push_u16_be(i.to_u16())
+        } else {
+            apdu.push_bytes(b"\x29")
+            apdu.push_byte(i.to_u8())
+        }
     }
     apdu.push_bytes(b"\x3e")
     apdu.push_bytes(values)

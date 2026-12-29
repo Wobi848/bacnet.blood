@@ -1,0 +1,41 @@
+namespace bacnet
+
+/// The values of one entry, as the codec gives them.
+fn calendar_entry_values(octets: [u8]) -> Value fails { BadMessage } {
+    let at: u64 = 0
+    take_value(octets, mut at)?
+}
+
+fn calendar_entry_text(octets: [u8]) -> str {
+    match try { calendar_entry_of(calendar_entry_values(octets)?)? } {
+        .Ok(entry) => entry.show()
+        .Err(error) => "refused: ${error.why}"
+    }
+}
+
+test "the three kinds of calendar entry are read, wildcards kept" {
+    // a date with a weekday wildcard, a range, a day of a week of a month
+    assert calendar_entry_text(b"\x0c\x7e\x0c\x19\xff") == "2026-12-25"
+    assert calendar_entry_text(b"\x1e\xa4\x7e\x0c\x18\xff\xa4\x7f\x01\x02\xff\x1f") == "2026-12-24 to 2027-01-02"
+    assert calendar_entry_text(b"\x2b\xff\x01\x01") == "month any, week 1, weekday 1"
+    assert calendar_entry_of(calendar_entry_values(b"\x0c\xff\x0d\x20\xff"))? == CalendarEntry.Date(CalendarDate { year: UNSPECIFIED, month: 13, day: 32, weekday: UNSPECIFIED })
+    assert calendar_entry_of(calendar_entry_values(b"\x2b\x0e\x02\xff"))? == CalendarEntry.WeekAndDay(WeekAndDay { month: 14, week_of_month: 2, weekday: UNSPECIFIED })
+}
+
+test "a calendar entry that does not follow the encoding is refused" {
+    // a date of three octets, a range of one date, a range of a date and a time, a day of a week of two octets, an
+    // entry of an unknown kind, an application value
+    assert calendar_entry_text(b"\x0b\x7e\x0c\x19").starts_with("refused")
+    assert calendar_entry_text(b"\x1e\xa4\x7e\x0c\x18\xff\x1f").starts_with("refused")
+    assert calendar_entry_text(b"\x1e\xa4\x7e\x0c\x18\xff\xb4\x01\x02\x03\x04\x1f").starts_with("refused")
+    assert calendar_entry_text(b"\x2a\x01\x01").starts_with("refused")
+    assert calendar_entry_text(b"\x3c\x01\x02\x03\x04").starts_with("refused")
+    assert calendar_entry_text(b"\x21\x05").starts_with("refused")
+}
+
+test "dates and times are shown with their wildcards" {
+    assert CalendarDate { year: 126, month: 11, day: 1, weekday: 7 }.show() == "2026-11-01 (Sun)"
+    assert CalendarDate { year: UNSPECIFIED, month: 14, day: 32, weekday: UNSPECIFIED }.show() == "*-even-last"
+    assert TimeOfDay { hour: 6, minute: 0, second: 0, hundredth: 0 }.show() == "06:00:00.00"
+    assert TimeOfDay { hour: UNSPECIFIED, minute: 30, second: 0, hundredth: 0 }.show() == "*:30:00.00"
+}

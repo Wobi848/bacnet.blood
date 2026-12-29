@@ -1,0 +1,312 @@
+/// Reading Schedule and Calendar objects: `Client.read_schedule` and `Client.read_calendar`. They only read; nothing of a
+/// schedule is written (see docs/schedules.md).
+namespace bacnet
+
+/// The most elements of a schedule's exceptions, of a Calendar's date list or of a schedule's references that are read
+/// piece by piece; a device that has more gives a reading that is not complete.
+pub const MAX_SCHEDULE_ELEMENTS: u64 = 256
+
+/// How many list elements one ReadRange asks for; halved when the device cannot send that many.
+priv const ELEMENTS_PER_RANGE: u64 = 16
+/// The error class "object": the device has no such object, so there is nothing to read.
+priv const ERROR_CLASS_OBJECT: u64 = 1
+/// The properties of a Device object that hold its clock.
+priv const PROPERTY_LOCAL_DATE: u32 = 56
+priv const PROPERTY_LOCAL_TIME: u32 = 57
+/// How often the clock of a device is read again when its date changed between the date and the time.
+priv const CLOCK_ATTEMPTS: u64 = 3
+
+/// What `Client.read_schedule` read.
+pub struct ScheduleReading {
+    pub schedule: Schedule
+    /// What could not be read, with the index of the element where it is one; the rest of the schedule is there.
+    pub problems: Vec<Problem>
+}
+
+/// What `Client.read_calendar` read.
+pub struct CalendarReading {
+    pub calendar: Calendar
+    pub problems: Vec<Problem>
+}
+
+/// How a property is read when the device cannot send it whole.
+@derive(Copy, Eq)
+priv enum Shape {
+    /// One value, or a few that cannot be told apart: not read in pieces.
+    Single
+    /// An array: by index, the length first.
+    Array
+    /// A list: by position, with ReadRange.
+    List
+}
+
+/// A part of a property: the values from the element `index` (counting from 1) on.
+priv struct Piece {
+    priv index: u32
+    priv values: Vec<Value>
+}
+
+/// A property as far as it was read: what is not there is left out and said in the problems.
+priv struct Part {
+    priv pieces: Vec<Piece>
+    /// False when the device does not have the property, or refuses it (which is a problem).
+    priv found: bool
+}
+
+priv fn empty_part() -> Part {
+    Part { pieces: [], found: false }
+}
+
+/// A Schedule object (type 17): its effective period, week, exceptions, default value, the properties it controls, its
+/// present value, reliability and out-of-service flag. A property that the device does not have is left out; one that is
+/// refused or cannot be read is a problem and the rest is read on, so that `ScheduleReading.schedule.complete` says whether
+/// what decides the value is whole. A property that is too large for one answer is read piece by piece (the
+/// exceptions by index, the references by position), up to `MAX_SCHEDULE_ELEMENTS` elements. An object that is no
+/// Schedule fails with `Error.OutOfRange` and nothing is sent; a device that does not answer, cannot be reached or says it
+/// has no such object fails as for `Client.read`.
+pub fn Client.read_schedule(mut client: Client, device: Device, object: ObjectId) -> ScheduleReading needs { Wire } fails { std.sys.IoError, Error } {
+    if object.kind() != SCHEDULE_TYPE { fail Error.OutOfRange }
+    let problems: Vec<Problem> = []
+    let schedule = Schedule { object, effective_period: .None, weekly: [[], [], [], [], [], [], []], exceptions: [], default_value: .None, controls: [], priority_for_writing: .None, present_value: .None, reliability: .None, out_of_service: .None, complete: true }
+    // what decides the value is whole when nothing about it went wrong
+    if client.read_single(device, object, PROPERTY_EFFECTIVE_PERIOD, mut problems)? is .Some(values) {
+        match try effective_period_of(values) {
+            .Ok(period) => schedule.effective_period = .Some(period)
+            .Err(error) => problems.push(property_problem(object, PROPERTY_EFFECTIVE_PERIOD, error))
+        }
+    }
+    let week = client.read_part(device, object, PROPERTY_WEEKLY_SCHEDULE, .Array, mut problems)?
+    let days: u64 = 0
+    for piece in week.pieces {
+        let read = weekly_of(object, piece.values, piece.index, mut problems)
+        for position in 0..read.len() {
+            let slot = piece.index.to_u64() - 1 + position
+            if slot < DAYS_OF_WEEK { schedule.weekly[slot] = read[position].clone() }
+        }
+        days += read.len()
+    }
+    // a day that was refused or came with no values is a problem of its own; a week that is merely too short or too long is not
+    if week.found && days != DAYS_OF_WEEK && !has_problem_with(problems, PROPERTY_WEEKLY_SCHEDULE) {
+        problems.push(property_problem(object, PROPERTY_WEEKLY_SCHEDULE, BadMessage { why: "a week of $days days" }))
+    }
+    for piece in client.read_part(device, object, PROPERTY_EXCEPTION_SCHEDULE, .Array, mut problems)?.pieces {
+        schedule.exceptions.append_cloned(exceptions_of(object, piece.values, piece.index, mut problems))
+    }
+    schedule.complete = problems.is_empty()
+    schedule.default_value = first_value(client.read_single(device, object, PROPERTY_SCHEDULE_DEFAULT, mut problems)?)
+    for piece in client.read_part(device, object, PROPERTY_LIST_OF_OBJECT_PROPERTY_REFERENCES, .List, mut problems)?.pieces {
+        schedule.controls.append_cloned(references_of(object, piece.values, piece.index, mut problems))
+    }
+    schedule.priority_for_writing = priority_property(object, client.read_single(device, object, PROPERTY_PRIORITY_FOR_WRITING, mut problems)?, mut problems)
+    schedule.present_value = first_value(client.read_single(device, object, PROPERTY_PRESENT_VALUE, mut problems)?)
+    schedule.reliability = number_property(object, PROPERTY_RELIABILITY, client.read_single(device, object, PROPERTY_RELIABILITY, mut problems)?, mut problems)
+    schedule.out_of_service = flag_property(object, PROPERTY_OUT_OF_SERVICE, client.read_single(device, object, PROPERTY_OUT_OF_SERVICE, mut problems)?, mut problems)
+    ScheduleReading { schedule, problems }
+}
+
+/// A Calendar object (type 6): its date list and its present value. Reading is as for `Client.read_schedule`: what cannot
+/// be read is a problem, `CalendarReading.calendar.complete` says whether the date list is whole, and a date list that
+/// is too large for one answer is read by position, up to `MAX_SCHEDULE_ELEMENTS` dates.
+pub fn Client.read_calendar(mut client: Client, device: Device, object: ObjectId) -> CalendarReading needs { Wire } fails { std.sys.IoError, Error } {
+    if object.kind() != CALENDAR_TYPE { fail Error.OutOfRange }
+    let problems: Vec<Problem> = []
+    let calendar = Calendar { object, dates: [], present_value: .None, complete: true }
+    for piece in client.read_part(device, object, PROPERTY_DATE_LIST, .List, mut problems)?.pieces {
+        calendar.dates.append_cloned(dates_of(object, piece.values, piece.index, mut problems))
+    }
+    calendar.complete = problems.is_empty()
+    calendar.present_value = flag_property(object, PROPERTY_PRESENT_VALUE, client.read_single(device, object, PROPERTY_PRESENT_VALUE, mut problems)?, mut problems)
+    CalendarReading { calendar, problems }
+}
+
+/// The date and the time of the clock of `device` (its Local_Date and Local_Time), which is the time its schedules go by.
+/// They are two requests, so the date is read once more after the time and all is read again, up to `CLOCK_ATTEMPTS` times,
+/// when it changed in between (at midnight). A clock that is not a date and a time, or whose date keeps changing, fails with
+/// `Error.BadMessage`; the rest fails as for `Client.read`.
+pub fn Client.read_local_time(mut client: Client, device: Device) -> DateTime needs { Wire } fails { std.sys.IoError, Error } {
+    for _ in 0..CLOCK_ATTEMPTS {
+        let date = client.read(device, device.id, PROPERTY_LOCAL_DATE, .None)?
+        let time = client.read(device, device.id, PROPERTY_LOCAL_TIME, .None)?
+        let again = client.read(device, device.id, PROPERTY_LOCAL_DATE, .None)?
+        if !(date.len() == 1 && date[0] is .Date { .. } && time.len() == 1 && time[0] is .Time { .. }) { fail Error.BadMessage { why: "the clock of the device is not a date and a time" } }
+        if again.len() != 1 || date[0].show() != again[0].show() { continue }
+        if date[0] is .Date { year, month, day, weekday } && time[0] is .Time { hour, minute, second, hundredth } {
+            return DateTime { year, month, day, weekday, hour, minute, second, hundredth }
+        }
+    }
+    fail Error.BadMessage { why: "the date of the clock of the device changes while it is read" }
+}
+
+priv fn first_value(values: Option<Vec<Value>>) -> Option<Value> {
+    let .Some(found) = values else { return .None }
+    found.get_cloned(0)
+}
+
+priv fn property_problem(object: ObjectId, property: u32, error: BadMessage) -> Problem {
+    Problem { object, property, index: .None, error: Error.BadMessage { why: error.why.clone() } }
+}
+
+priv fn number_property(object: ObjectId, property: u32, values: Option<Vec<Value>>, mut problems: Vec<Problem>) -> Option<u64> {
+    let .Some(found) = values else { return .None }
+    match try number_of_values(found) {
+        .Ok(number) => .Some(number)
+        .Err(error) => {
+            problems.push(property_problem(object, property, error))
+            .None
+        }
+    }
+}
+
+priv fn flag_property(object: ObjectId, property: u32, values: Option<Vec<Value>>, mut problems: Vec<Problem>) -> Option<bool> {
+    let .Some(found) = values else { return .None }
+    match try flag_of_values(found) {
+        .Ok(flag) => .Some(flag)
+        .Err(error) => {
+            problems.push(property_problem(object, property, error))
+            .None
+        }
+    }
+}
+
+/// A priority for writing is 1 to 16, as an unsigned number.
+priv fn priority_property(object: ObjectId, values: Option<Vec<Value>>, mut problems: Vec<Problem>) -> Option<u8> {
+    let number = number_property(object, PROPERTY_PRIORITY_FOR_WRITING, values, mut problems)
+    let .Some(found) = number else { return .None }
+    if found >= HIGHEST_PRIORITY.to_u64() && found <= LOWEST_PRIORITY.to_u64() { return .Some(found.to_u8()) }
+    problems.push(property_problem(object, PROPERTY_PRIORITY_FOR_WRITING, BadMessage { why: "a priority of $found" }))
+    .None
+}
+
+/// What a refusal says about the whole read: the device does not answer, cannot be reached, or has no such object.
+priv fn is_fatal(error: Error) -> bool {
+    if error is .NoAnswer || error is .Unreachable { return true }
+    error is .Device { class, .. } && class == ERROR_CLASS_OBJECT
+}
+
+/// The values of a property that is read whole, or `.None` when the device does not have it or refuses it (a problem).
+priv fn Client.read_single(mut client: Client, device: Device, object: ObjectId, property: u32, mut problems: Vec<Problem>) -> Option<Vec<Value>> needs { Wire } fails { std.sys.IoError, Error } {
+    let part = client.read_part(device, object, property, .Single, mut problems)?
+    let .Some(piece) = part.pieces.get_cloned(0) else { return .None }
+    .Some(piece.values)
+}
+
+/// A property in as many pieces as it takes: whole when the device sends it so, else by `shape`. The property that the
+/// device does not have, or refuses, has no pieces (and a refusal is a problem).
+priv fn Client.read_part(mut client: Client, device: Device, object: ObjectId, property: u32, shape: Shape, mut problems: Vec<Problem>) -> Part needs { Wire } fails { std.sys.IoError, Error } {
+    match move ask_property(mut client, device, object, property, .None)? {
+        .Values(values) => Part { pieces: [Piece { index: 1, values }], found: true }
+        .Failed(error) => {
+            if is_fatal(error) { fail error }
+            if error.is_unknown_property() { return empty_part() }
+            if error.is_too_large() && shape == .Array { return client.read_array_pieces(device, object, property, mut problems)? }
+            if error.is_too_large() && shape == .List { return client.read_list_pieces(device, object, property, mut problems)? }
+            problems.push(Problem { object, property, index: .None, error })
+            empty_part()
+        }
+        _ => empty_part()
+    }
+}
+
+/// An array that the device cannot send whole, by index: the length (index 0) and then each element. An element that is
+/// refused is a problem; a length of more than `MAX_SCHEDULE_ELEMENTS` is read as far as that and is a problem too.
+priv fn Client.read_array_pieces(mut client: Client, device: Device, object: ObjectId, property: u32, mut problems: Vec<Problem>) -> Part needs { Wire } fails { std.sys.IoError, Error } {
+    let length: u64 = 0
+    match move ask_property(mut client, device, object, property, .Some(0))? {
+        .Values(values) => {
+            if values.len() != 1 || !(values[0] is .Unsigned(_)) {
+                problems.push(Problem { object, property, index: .Some(0), error: Error.BadMessage { why: "an array without its length" } })
+                return empty_part()
+            }
+            if values[0] is .Unsigned(found) { length = found }
+        }
+        .Failed(error) => {
+            if is_fatal(error) { fail error }
+            problems.push(Problem { object, property, index: .Some(0), error })
+            return empty_part()
+        }
+        _ => return empty_part()
+    }
+    if length > MAX_SCHEDULE_ELEMENTS { problems.push(Problem { object, property, index: .None, error: Error.TooLarge }) }
+    let pieces: Vec<Piece> = []
+    for index in 1..=std.num.min(length, MAX_SCHEDULE_ELEMENTS) {
+        match move ask_property(mut client, device, object, property, .Some(index.to_u32()))? {
+            .Values(values) => {
+                if values.is_empty() {
+                    problems.push(Problem { object, property, index: .Some(index.to_u32()), error: Error.BadMessage { why: "an element without values" } })
+                } else {
+                    pieces.push(Piece { index: index.to_u32(), values })
+                }
+            }
+            .Failed(error) => {
+                if is_fatal(error) { fail error }
+                problems.push(Problem { object, property, index: .Some(index.to_u32()), error })
+            }
+            _ => {}
+        }
+    }
+    Part { pieces, found: true }
+}
+
+/// A list that the device cannot send whole, by position with ReadRange, `ELEMENTS_PER_RANGE` at a time and fewer when
+/// an answer is still too large, up to `MAX_SCHEDULE_ELEMENTS` elements.
+priv fn Client.read_list_pieces(mut client: Client, device: Device, object: ObjectId, property: u32, mut problems: Vec<Problem>) -> Part needs { Wire } fails { std.sys.IoError, Error } {
+    let pieces: Vec<Piece> = []
+    let start: u64 = 1
+    let per_request = ELEMENTS_PER_RANGE
+    loop {
+        if start > MAX_SCHEDULE_ELEMENTS {
+            problems.push(Problem { object, property, index: .None, error: Error.TooLarge })
+            break
+        }
+        let count = std.num.min(per_request, MAX_SCHEDULE_ELEMENTS + 1 - start)
+        match move ask_range(mut client, device, object, property, .None, .Some(RangeBy.Position { index: start.to_u32(), count: count.to_i16() }))? {
+            .Page(page) => {
+                let found = elements_in(property, page.items)
+                if (try check_item_count(page, found, "elements")) is .Err(error) {
+                    problems.push(Problem { object, property, index: .Some(start.to_u32()), error })
+                    break
+                }
+                if found > count {
+                    problems.push(Problem { object, property, index: .Some(start.to_u32()), error: Error.BadMessage { why: "more elements than were asked for" } })
+                    break
+                }
+                if found == 0 {
+                    if !page.last_item { problems.push(Problem { object, property, index: .Some(start.to_u32()), error: Error.BadMessage { why: "the device gives no more elements and does not say it is at the end" } }) }
+                    break
+                }
+                pieces.push(Piece { index: start.to_u32(), values: page.items.clone() })
+                start += found
+                if page.last_item { break }
+            }
+            .Failed(error) => {
+                if is_fatal(error) { fail error }
+                if error.is_too_large() && per_request > 1 {
+                    per_request = per_request / 2
+                    continue
+                }
+                problems.push(Problem { object, property, index: .Some(start.to_u32()), error })
+                break
+            }
+            _ => break
+        }
+    }
+    Part { pieces, found: true }
+}
+
+/// How many elements of the list `property` the `values` of a ReadRange answer hold: a reference is several values that
+/// begin with the tag 0, any other element of the lists read here is one value.
+priv fn elements_in(property: u32, values: Vec<Value>) -> u64 {
+    if property != PROPERTY_LIST_OF_OBJECT_PROPERTY_REFERENCES { return values.len() }
+    let found: u64 = 0
+    for value in values {
+        if value is .Tagged { number: 0, .. } { found += 1 }
+    }
+    found
+}
+
+priv fn has_problem_with(problems: Vec<Problem>, property: u32) -> bool {
+    for problem in problems {
+        if problem.property == property { return true }
+    }
+    false
+}
