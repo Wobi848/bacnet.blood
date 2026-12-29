@@ -18,13 +18,21 @@ priv const LAST_MULTICAST_OCTET: u8 = 239
 priv fn write_property_parameters(object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>, priority: Option<u8>) -> Vec<u8> fails { Error } {
     if priority is .Some(number) && (number < HIGHEST_PRIORITY || number > LOWEST_PRIORITY) { fail Error.OutOfRange }
     if values.is_empty() { fail Error.Unwritable { what: Unwritable.NoValue } }
+    let body = std.bytes.Bytes.new()
+    for value in values { push_value(mut body, value)? }
+    write_property_frame(object, property, index, std.bytes.Bytes.into_vec(move body).view_of(), priority)
+}
+
+/// The parameters of a WriteProperty around `body`, the octets that stand between the tags 3: what `write_property_parameters`
+/// makes of values, and what the schedules make of their own structures.
+priv fn write_property_frame(object: ObjectId, property: u32, index: Option<u32>, body: [u8], priority: Option<u8>) -> Vec<u8> {
     let parameters = std.bytes.Bytes.new()
     parameters.push_byte(0x0c)
     parameters.push_u32_be(object.bits())
     push_context_number(mut parameters, 1, property)
     if index is .Some(i) { push_context_number(mut parameters, 2, i) }
     parameters.push_byte(0x3e)
-    for value in values { push_value(mut parameters, value)? }
+    parameters.push_bytes(body)
     parameters.push_byte(0x3f)
     if priority is .Some(number) { push_context_number(mut parameters, 4, number.to_u32()) }
     std.bytes.Bytes.into_vec(move parameters)

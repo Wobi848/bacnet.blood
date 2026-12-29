@@ -5,7 +5,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000
 /// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
 const MAX_WAIT_SECONDS: u64 = 3600
 
-/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `release` and `acknowledge` are told to, and only with `--yes`.
+/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `release`, `acknowledge`, `schedule-day`, `schedule-exception` and `calendar-dates` are told to, and only with `--yes`.
 @derive(cli.Command)
 pub enum Command {
     /// List the devices that answer a bacnet.search
@@ -148,6 +148,61 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
+    /// Set one day of a schedule's week (the changes of the day, read and shown first); writes only with --yes
+    ScheduleDay {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The schedule: TYPE,INSTANCE with the type as a name (schedule,1) or a number (17,1)")
+        object: str
+        @cli.Command(positional: true, help: "The day: monday to sunday, or 1 (Monday) to 7 (Sunday)")
+        day: str
+        @cli.Command(positional: true, help: "The changes of the day: TIME=VALUE separated by commas, for example 06:00=21.5,18:00=17 (the values have the type of the schedule's; null lets go); - for none")
+        changes: str
+        @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Add an exception to a schedule, or replace one that is there (--position); writes only with --yes
+    ScheduleException {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The schedule: TYPE,INSTANCE with the type as a name (schedule,1) or a number (17,1)")
+        object: str
+        @cli.Command(positional: true, help: "The changes of the exception: TIME=VALUE separated by commas, for example 00:00=17; - for none")
+        changes: str
+        @cli.Command(help: "When it applies: a date (2026-12-25, *-12-25) or a range of dates (2026-12-24..2027-01-02)")
+        date: Option<str>
+        @cli.Command(help: "When it applies: the dates of a Calendar object, TYPE,INSTANCE (calendar,1)")
+        calendar: Option<str>
+        @cli.Command(help: "Priority of the exception, 1 (highest) to 16")
+        priority: u8
+        @cli.Command(help: "The number (from 1) of the exception to replace; without it the exception is added at the end")
+        position: Option<u32>
+        @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Set the dates of a Calendar (all of them: the list is replaced, shown before and after); writes only with --yes
+    CalendarDates {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The calendar: TYPE,INSTANCE with the type as a name (calendar,1) or a number (6,1)")
+        object: str
+        @cli.Command(positional: true, help: "The dates, separated by commas: 2026-12-25 (or *-12-25), a range 2026-12-24..2027-01-02; - for none")
+        dates: str
+        @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
     /// Follow the changes of one object (SubscribeCOV) until --seconds pass or Ctrl-C, then cancel the subscription
     Watch {
         @cli.Command(positional: true, help: "IP address of the device")
@@ -244,6 +299,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             .Release { address, object, priority, yes, bind, port } => return release_property(address, object, priority, yes, bind, port)?
             .Trend { address, object, last, bind, port } => return show_trend(address, object, last, bind, port)?
             .Schedule { address, object, at, bind, port } => return show_schedule(address, object, at, bind, port)?
+            .ScheduleDay { address, object, day, changes, yes, bind, port } => return schedule_day(Link { address, bind, port }, object, day, changes, yes)?
+            .ScheduleException { address, object, changes, date, calendar, priority, position, yes, bind, port } => return schedule_exception(Link { address, bind, port }, object, changes, date, calendar, priority, position, yes)?
+            .CalendarDates { address, object, dates, yes, bind, port } => return calendar_dates(Link { address, bind, port }, object, dates, yes)?
             .Watch { address, object, seconds, lifetime, unconfirmed, bind, port } => return watch_object(address, object, seconds, lifetime, unconfirmed, bind, port)?
             .Alarms { address, bind, port } => return show_alarms(address, bind, port)?
             .Events { address, process, seconds, bind, port } => {
@@ -268,6 +326,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         bacnet.Error.Expired => complain(bacnet.Error.Expired.show())
         bacnet.Error.Unreachable => complain(bacnet.Error.Unreachable.show())
         bacnet.Error.Unwritable { what } => complain(bacnet.Error.Unwritable { what }.show())
+        bacnet.Error.InvalidSchedule { fault, property, element, change } => complain(bacnet.Error.InvalidSchedule { fault, property, element, change }.show())
         bacnet.Error.BadMessage { why } => complain("the device's answer cannot be used: ${why.clone()}")
         usage => cli.report(usage)
     }
@@ -292,92 +351,6 @@ priv fn network_problem(kind: std.sys.IoKind, path: str) -> str {
 priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("bacnet_reader: $problem")
     1
-}
-
-/// What a search asks: a range when `from` or `to` is given (the one left out is the end of all instances), and
-/// one network when `network` is.
-priv fn query_of(from: Option<u32>, to: Option<u32>, network: Option<u16>, hops: u8) -> bacnet.Query fails { bacnet.Error } {
-    let query = bacnet.Query.everyone()
-    if from is .Some(_) || to is .Some(_) {
-        query = query.in_range(bacnet.InstanceRange.new(from ?? 0, to ?? bacnet.MAX_OBJECT_INSTANCE)?)
-    }
-    if network is .Some(number) { query = query.in_network(bacnet.RemoteNetwork.new(number, hops)?) }
-    query
-}
-
-/// Where a search or a question goes and how: what `scan`, `routers` and `find` share.
-@derive(Copy)
-priv struct Search {
-    own: std.sys.Ipv4Addr
-    port: u16
-    target: std.sys.SocketAddr
-    delivery: bacnet.Delivery
-    broadcasts: bacnet.Broadcasts
-}
-
-/// The own address, the address asked and what is heard, from the options the three commands share.
-priv fn search_setup(target: Option<str>, unicast: bool, bind: str, subnet_broadcast: Option<str>, port: u16) -> Search needs { std.sys.Stdio } fails { std.Malformed } {
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    let subnet: Option<std.sys.Ipv4Addr> = if subnet_broadcast is .Some(text) { .Some(std.sys.Ipv4Addr.parse(text)?) } else { .None }
-    let target_ip = if target is .Some(text) { std.sys.Ipv4Addr.parse(text)? } else { subnet ?? bacnet.LIMITED_BROADCAST }
-    let delivery: bacnet.Delivery = if unicast { .Direct } else { .Broadcast }
-    // what is heard never depends on where the search goes: a directed broadcast to another subnet
-    // is not an address of this host
-    let broadcasts: bacnet.Broadcasts = if subnet is .Some(address) { .Subnet(address) } else { .Limited }
-    if own != std.sys.Ipv4Addr.UNSPECIFIED && subnet is .None {
-        std.sys.Stdio.eprintln("bacnet_reader: with --bind, devices that answer to the subnet's broadcast address are not heard; give that address with --broadcast ADDRESS")
-    }
-    Search { own, port, target: std.sys.SocketAddr.v4(target_ip, port), delivery, broadcasts }
-}
-
-priv fn scan(search: Search, wait: u64, query: bacnet.Query) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    provide { bacnet.Wire.Udp(search.own, search.port, search.broadcasts) } {
-        let client = bacnet.Client.new()
-        let devices = bacnet.search_for(search.target, search.delivery, query, wait * NANOS_PER_SECOND)?
-        report_devices(mut client, devices)?
-    }
-}
-
-/// One tab-separated line for each router (its address and its networks, separated by commas); a rejection is a
-/// line on stderr in plain words.
-priv fn list_routers(search: Search, wait: u64, network: Option<u16>) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error } {
-    provide { bacnet.Wire.Udp(search.own, search.port, search.broadcasts) } {
-        let found = bacnet.search_routers(search.target, search.delivery, network, wait * NANOS_PER_SECOND)?
-        for router in found.routers {
-            write_row([router.address.ip().text(), std.text.join(["$number" for number in router.networks], ",")])?
-        }
-        for rejection in found.rejections { std.sys.Stdio.eprintln("bacnet_reader: ${rejection.show()}") }
-        std.sys.Stdio.eprintln("${found.routers.len()} router(s)")
-    }
-}
-
-/// What the user typed: an object when it is TYPE,INSTANCE (with a comma, so that a name like "loop 1" stays a
-/// name), else the name of one; `as_name` makes a name of it in any case.
-priv fn sought_of(text: str, as_name: bool) -> bacnet.Sought {
-    if !as_name && std.text.contains(text, ",") && bacnet.ObjectId.parse(text) is .Some(object) { return bacnet.Sought.Object(object) }
-    bacnet.Sought.Named(text.clone())
-}
-
-/// One tab-separated line for each device that has the object: its instance, address, network (empty for
-/// the own), the object and what the device calls it.
-priv fn find_object(search: Search, wait: u64, query: bacnet.Query, sought: bacnet.Sought) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error } {
-    provide { bacnet.Wire.Udp(search.own, search.port, search.broadcasts) } {
-        let holders = bacnet.find_object(search.target, search.delivery, query, sought, wait * NANOS_PER_SECOND)?
-        for holder in holders {
-            let network = if holder.device.station is .Some(station) { "${station.network}" } else { "" }
-            write_row(["${holder.device.id.instance()}", holder.device.address.ip().text(), network, holder.object.show(), (holder.name ?? "").clone()])?
-        }
-        std.sys.Stdio.eprintln("${holders.len()} device(s)")
-    }
-}
-
-priv fn report_devices(mut client: bacnet.Client, devices: Vec<bacnet.Device>) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError } {
-    for listed in client.name_devices(devices)? {
-        report_problems(listed.problems)
-        let network = if listed.device.station is .Some(station) { "${station.network}" } else { "" }
-        write_row(["${listed.device.id.instance()}", (listed.name ?? "").clone(), listed.device.address.ip().text(), network])?
-    }
-    std.sys.Stdio.eprintln("${devices.len()} device(s)")
 }
 
 priv fn report_problems(problems: Vec<bacnet.Problem>) needs { std.sys.Stdio } {

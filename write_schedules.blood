@@ -1,0 +1,141 @@
+/// Writing a Schedule or a Calendar: `Client.write_schedule` and `Client.write_calendar`. They write only when called, and
+/// only what the caller gives; nothing is sent that is known to be wrong, and nothing is repeated (see docs/schedules.md).
+namespace bacnet
+
+/// What became of one request of a write in pieces.
+@derive(Eq)
+pub enum PieceState {
+    /// The device answered with a SimpleACK: it did what was asked.
+    Accepted
+    /// Nothing came, the socket failed, or the answer could not be read. The piece is NOT known to have failed: it may have
+    /// been done.
+    Unconfirmed
+    /// The device answered with an Error, a Reject or an Abort (`Error.Device`, `Error.Rejected`, `Error.Aborted`): it says
+    /// it did not do it. That is the device's word: an Abort ends the transaction, and the standard does not promise for every
+    /// reason that nothing was done first. An answer that cannot be read, or any other failure after the request was sent, is
+    /// `Unconfirmed`, never `Refused`.
+    Refused(Error)
+    /// Never sent, because a piece before it was not accepted.
+    NotSent
+}
+
+/// One request of a write: the element of the array it was for (`.None` for the property whole, 0 for the length of an
+/// array) and what became of it.
+pub struct PieceReport {
+    pub index: Option<u32>
+    pub state: PieceState
+}
+
+/// What `Client.write_schedule` came to: every request it was going to send, in order, and what became of each. A write
+/// in pieces stops at the first piece that is not accepted, so the pieces before it are `Accepted`, the one it stopped at is
+/// `Unconfirmed` or `Refused`, and the rest are `NotSent`: that is exactly what has been written.
+pub struct WriteReport {
+    /// The property the write is for (Weekly_Schedule, Exception_Schedule, Effective_Period or Schedule_Default).
+    pub property: u32
+    pub pieces: Vec<PieceReport>
+}
+
+/// True when every request was accepted.
+pub fn WriteReport.is_done(report: WriteReport) -> bool {
+    for piece in report.pieces {
+        if piece.state != PieceState.Accepted { return false }
+    }
+    true
+}
+
+/// Writes `part` of `schedule` to the Schedule `schedule.object` in `device`, with the data of `schedule`: read it with
+/// `Client.read_schedule`, change it, write the part back. Nothing else is written, and no priority is sent (the
+/// properties of a Schedule are not commandable). List_Of_Object_Property_References and Priority_For_Writing are not
+/// written.
+///
+/// The week and the exceptions are arrays. Each is written whole in one request when that fits the largest APDU of the
+/// device (`Device.max_apdu`, 480 octets if not known), and else element by element, never in segments. The week has
+/// seven days always and is written day by day. The exceptions are written in pieces in an order that never leaves the device
+/// without an exception that is to stay: the length of the array that the device has is read first (WriteProperty cannot
+/// ask; ReadProperty of the element 0), and if that fails nothing is sent and the call fails. An array that gets longer is
+/// given its length first (the element 0, only when it changes) and then its elements from the last to the first; one that
+/// gets shorter has its elements written from the first and its length last. A device that refuses the length at the end
+/// is left with the last exceptions twice; the report says so with the piece 0 `Refused`. `SchedulePart.Day` and
+/// `SchedulePart.Exception` write one element that exists and change no length.
+///
+/// Nothing is sent, and the call fails, when `schedule.object` is no Schedule (`Error.OutOfRange`), when `schedule.complete`
+/// is false (a schedule that was not read whole would delete what could not be read), when something in it is known to be
+/// wrong (`Error.InvalidSchedule` says which element: a time with a wildcard or that does not exist, two changes at one
+/// time, changes out of order, a priority outside 1 to 16, a date that cannot exist, a range that ends before it starts,
+/// values of more than one type, a text that holds U+FFFD; the changes are never sorted for you) and when an element does not
+/// fit one request (`Error.TooLarge`). `Schedule.check_write` makes these checks alone. Values of the whole schedule are looked
+/// at for their type, except for `SchedulePart.EffectivePeriod`; the part written is looked at for the rest.
+///
+/// A device that refuses, rejects or does not answer does not fail the call: the report says it for the piece, and for the
+/// pieces after it, which were not sent. A request is sent `Options.write_attempts` times, once unless the caller
+/// says more, so a piece with no answer is `Unconfirmed` and is never sent again by the library. Read the property back
+/// before writing again.
+pub fn Client.write_schedule(mut client: Client, device: Device, schedule: Schedule, part: SchedulePart) -> WriteReport needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, schedule.object)?
+    let plan = schedule_plan(schedule, part, request_limit(device))?
+    let present = if plan.length is .Some(_) { array_length(mut client, device, schedule.object, PROPERTY_EXCEPTION_SCHEDULE)? } else { 0 }
+    let pieces: Vec<PieceReport> = []
+    let stopped = false
+    for step in ordered_steps(plan, present) {
+        let state = if stopped { PieceState.NotSent } else { send_piece(mut client, device, step.parameters.clone()) }
+        if state != PieceState.Accepted { stopped = true }
+        pieces.push(PieceReport { index: step.index, state })
+    }
+    WriteReport { property: property_of_part(part), pieces }
+}
+
+/// Nothing is sent when `schedule` could not be written to `device` with `part`: the checks of `Client.write_schedule`, as
+/// the same function makes them, and nothing else (no network).
+pub fn Schedule.check_write(schedule: Schedule, part: SchedulePart, device: Device) fails { Error } {
+    check_write_target(device, schedule.object)?
+    let _ = schedule_plan(schedule, part, request_limit(device))?
+}
+
+/// The same for `Client.write_calendar`.
+pub fn Calendar.check_write(calendar: Calendar, device: Device) fails { Error } {
+    check_write_target(device, calendar.object)?
+    let _ = calendar_parameters(calendar, request_limit(device))?
+}
+
+/// How many elements the array has now: ReadProperty of its element 0.
+priv fn array_length(mut client: Client, device: Device, object: ObjectId, property: u32) -> u64 needs { Wire } fails { std.sys.IoError, Error } {
+    let values = client.read(device, object, property, .Some(0))?
+    if values.len() == 1 && values[0] is .Unsigned(length) { return length }
+    fail Error.BadMessage { why: "the length of an array is not one unsigned number" }
+}
+
+/// Writes the date list of `calendar` to the Calendar `calendar.object` in `device`, with the dates of `calendar`: read it with
+/// `Client.read_calendar`, change it, write it back. A list cannot be written in pieces with WriteProperty (there is no
+/// element to write to), so the whole list goes in one request, and one that does not fit the largest APDU of the device
+/// fails with `Error.TooLarge` and is never cut; AddListElement and RemoveListElement are not used. It fails before anything is sent,
+/// too, when `calendar.object` is no Calendar (`Error.OutOfRange`), when `calendar.complete` is false (the list would lose the dates
+/// that could not be read), and with `Error.InvalidSchedule` when a date cannot exist, a range ends before it starts, or there are
+/// more than `MAX_SCHEDULE_ELEMENTS` dates. The rest is as for `Client.write`: the answer is a `WriteOutcome`, a refusal is an
+/// `Error` (`Error.Device`, `Error.Rejected`, `Error.Aborted`; any other `Error` after the request was sent, an answer that
+/// cannot be read, says nothing of whether it was written), and a write with no answer is `Unconfirmed`, never repeated by the
+/// library.
+pub fn Client.write_calendar(mut client: Client, device: Device, calendar: Calendar) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, calendar.object)?
+    let parameters = calendar_parameters(calendar, request_limit(device))?
+    send_write(mut client, device, move parameters)?
+}
+
+/// One request of a write in pieces, as a state: only the device's own refusal is a piece that was not done; a socket that
+/// fails or an answer that cannot be read is a piece that may have been done.
+priv fn send_piece(mut client: Client, device: Device, move parameters: Vec<u8>) -> PieceState needs { Wire } {
+    try {
+        match send_write(mut client, device, move parameters)? {
+            .Accepted => PieceState.Accepted
+            .Unconfirmed => PieceState.Unconfirmed
+        }
+    } catch {
+        std.sys.IoError { .. } => PieceState.Unconfirmed
+        error => if is_refusal(error) { PieceState.Refused(error) } else { PieceState.Unconfirmed }
+    }
+}
+
+/// The device said no: an Error, Reject or Abort PDU came. Anything else went wrong after the request was sent and says
+/// nothing about whether it was done.
+priv fn is_refusal(error: Error) -> bool {
+    error is .Device { .. } || error is .Rejected { .. } || error is .Aborted { .. }
+}

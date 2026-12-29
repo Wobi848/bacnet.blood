@@ -98,7 +98,7 @@ priv fn run_list(scenario: Scenario) -> ListRun {
             let list = client.list_objects(plant_device_of_tests())?
             ([object.show() for object in list.objects], list.problems.len())
         } catch {
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => (["failed"], 0)
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } | Error.InvalidSchedule { .. } => (["failed"], 0)
             std.sys.IoError { .. } => (["the network failed"].to_vec(), 0)
         }
         (outcome.0, outcome.1, Wire.now())
@@ -210,7 +210,7 @@ test "a device whose station address is over 255 octets is refused as too large,
         let client = Client.new()
         let read_failed = try { client.read(behind_router, object_of(8, PLANT_INSTANCE), PROPERTY_OBJECT_NAME, .None)?.len() == 0 } catch {
             Error.TooLarge => true
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => false
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } | Error.InvalidSchedule { .. } => false
             std.sys.IoError { .. } => false
         }
         assert read_failed
@@ -262,7 +262,7 @@ priv fn many_properties_text(first: Option<PropertyRef>, count: u64, scenario: S
             for result in results[0].results { if result.outcome is .Failed(_) { failed += 1 } }
             "${results.len()} object, ${results[0].results.len()} properties, $failed failed"
         } catch {
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => "failed"
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } | Error.InvalidSchedule { .. } => "failed"
             std.sys.IoError { .. } => "the network failed"
         }
     }
@@ -300,7 +300,7 @@ priv fn batches_of(per_request: u64) -> str needs { Wire } {
                 ending = "no answer"
                 false
             }
-            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => {
+            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } | Error.InvalidSchedule { .. } => {
                 ending = "refused"
                 false
             }

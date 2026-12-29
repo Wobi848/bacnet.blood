@@ -49,6 +49,13 @@ bacnet_reader acknowledge ADDRESS TYPE,INSTANCE --name WHO [--transition T] [--s
 # or at the device's own clock) or the dates of a calendar (calendar,N); reads only (docs/schedules.md)
 bacnet_reader schedule ADDRESS TYPE,INSTANCE [--at "2026-11-02 06:00"] [--bind IP] [--port N]
 
+# set one day of a schedule's week, add or replace one exception, replace the dates of a calendar: each reads, shows what it
+# would write, and writes only with --yes, then shows what the device holds (docs/schedules.md); the dry run makes the same
+# checks as the write; schedule-exception without --position writes the array again and lists the exceptions written unchanged
+bacnet_reader schedule-day ADDRESS schedule,1 monday "06:00=21.5,18:00=17" [--yes] [--bind IP] [--port N]
+bacnet_reader schedule-exception ADDRESS schedule,1 "00:00=17" --date 2026-12-25 --priority 3 [--position N] [--yes] [--bind IP] [--port N]
+bacnet_reader calendar-dates ADDRESS calendar,1 "2026-12-25,2026-12-24..2027-01-02" [--yes] [--bind IP] [--port N]
+
 # list the objects of one device: type and instance, name, present value, and the present value in words (with its unit)
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
 

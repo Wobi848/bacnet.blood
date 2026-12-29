@@ -1,0 +1,95 @@
+namespace bacnet_reader
+
+fn changes_shown(text: str, sample: bacnet.Value) -> str {
+    if changes_of(text, sample) is .Some(changes) { changes_text(changes) } else { "no" }
+}
+
+fn entry_shown(text: str) -> str {
+    if entry_of(text) is .Some(entry) { entry.show() } else { "no" }
+}
+
+test "the changes of a day are times and values, in the type of the schedule" {
+    let real = bacnet.Value.Real(1.0)
+    assert changes_shown("06:00=21.5,18:00:30=17", real) == "06:00:00.00 21.5, 18:00:30.00 17.0"
+    assert changes_shown("-", real) == "-"
+    assert changes_shown("06:00=null", real) == "06:00:00.00 null"
+    assert changes_shown("06:00=1", bacnet.Value.Enumerated(0)) == "06:00:00.00 1"
+}
+
+test "a change that cannot be understood is refused, not guessed" {
+    let real = bacnet.Value.Real(1.0)
+    for text in ["", "06:00", "06:00=", "=21.5", "6=21.5", "06:00=abc", "06:60=1", "24:00=1", "06:00=1,", "06:00=1;07:00=2", "06:00:00:00=1", "ab:cd=1"] {
+        assert changes_shown(text, real) == "no"
+    }
+}
+
+test "a date, a range, and the wildcards that can be typed" {
+    assert entry_shown("2026-12-25") == "2026-12-25"
+    assert entry_shown("2026-12-24..2027-01-02") == "2026-12-24 to 2027-01-02"
+    assert entry_shown("*-12-25") == "*-12-25"
+    assert entry_shown("*-even-last") == "*-even-last"
+    assert entry_shown("*-odd-*") == "*-odd-*"
+}
+
+test "a date that is not typed as a date is refused" {
+    for text in ["", "2026", "2026-12", "2026-12-25-1", "2026-xx-25", "2026-12-25..", "..2026-12-25", "1800-01-01", "2200-01-01", "2026-13-01", "2026-12-35", "2026-0-1"] {
+        assert entry_shown(text) == "no"
+    }
+}
+
+test "a day of the week is its name or 1 to 7" {
+    assert weekday_number("monday") == .Some(1) && weekday_number("Sunday") == .Some(7) && weekday_number("3") == .Some(3)
+    assert weekday_number("0") == .None && weekday_number("8") == .None && weekday_number("someday") == .None
+}
+
+test "the type of a schedule is the first value that is not Null" {
+    let id = bacnet.ObjectId.new(17, 1)?
+    let schedule = bacnet.Schedule {
+        object: id, effective_period: .None,
+        weekly: [[bacnet.TimeValue { time: bacnet.TimeOfDay { hour: 6, minute: 0, second: 0, hundredth: 0 }, value: bacnet.Value.Null }], [], [], [], [], [], []],
+        exceptions: [], default_value: .Some(bacnet.Value.Unsigned(3)), controls: [], priority_for_writing: .None, present_value: .None, reliability: .None, out_of_service: .None, complete: true
+    }
+    assert sample_value(schedule) is .Some(.Unsigned(3))
+    schedule.default_value = .None
+    assert sample_value(schedule) is .None
+}
+
+fn plant_device() -> bacnet.Device fails { bacnet.ObjectIdError } {
+    bacnet.Device { id: bacnet.ObjectId.new(8, 5)?, address: std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([10, 0, 0, 5]), 47808), station: .None, max_apdu: .None }
+}
+
+fn schedule_refusal(changes: str, priority: u8) -> str fails { bacnet.ObjectIdError } {
+    let id = bacnet.ObjectId.new(17, 1)?
+    let schedule = bacnet.Schedule {
+        object: id, effective_period: .None, weekly: [[], [], [], [], [], [], []], exceptions: [], default_value: .None, controls: [],
+        priority_for_writing: .None, present_value: .None, reliability: .None, out_of_service: .None, complete: true
+    }
+    let typed = changes_of(changes, bacnet.Value.Real(1.0)) ?? []
+    schedule.exceptions = [bacnet.SpecialEvent { period: .Dates(.Date(bacnet.CalendarDate { year: 126, month: 12, day: 25, weekday: 255 })), changes: typed, priority }]
+    try {
+        schedule_checked(schedule, .Exceptions, plant_device())?
+        "accepted"
+    } catch {
+        Refusal { reason } => reason
+        _ => ?
+    }
+}
+
+test "the dry run refuses what the write refuses, in the library's words" {
+    assert schedule_refusal("06:00=1,18:00=2", 3)? == "accepted"
+    assert schedule_refusal("18:00=1,06:00=2", 3)? == "nothing is written: exception-schedule, element 1, change 2: a change before the one that comes first in the list"
+    assert schedule_refusal("06:00=1", 17)? == "nothing is written: exception-schedule, element 1: a priority that is not 1 to 16"
+}
+
+test "a date that cannot exist and a range that ends before it starts are refused in a dry run, as is a date list that is too large" {
+    let id = bacnet.ObjectId.new(6, 1)?
+    let calendar = bacnet.Calendar { object: id, dates: [], present_value: .None, complete: true }
+    for text in ["2026-02-30", "2026-12-25..2026-12-24"] {
+        calendar.dates = (entries_of(text) ?? [])
+        assert (try calendar_checked(calendar, plant_device()?)) is .Err(Refusal { .. })
+    }
+    calendar.dates = (entries_of("2026-12-25") ?? [])
+    assert (try calendar_checked(calendar, plant_device()?)) is .Ok(_)
+    calendar.dates = (entries_of(std.text.join(["2026-12-25" for _ in 0..100], ",")) ?? [])
+    assert (try calendar_checked(calendar, plant_device()?)) is .Err(Refusal { .. })
+}

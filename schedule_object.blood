@@ -1,6 +1,6 @@
 /// The Schedule and Calendar objects as typed values (ASHRAE 135, clauses 12.9 and 12.24, BACnetDailySchedule,
 /// BACnetSpecialEvent, BACnetTimeValue and BACnetDeviceObjectPropertyReference of clause 21), read from the values a device
-/// sends. It knows no network; `Client.read_schedule` and `Client.read_calendar` fill them. Nothing of it is written.
+/// sends. It knows no network; `Client.read_schedule` and `Client.read_calendar` fill them, and `Client.write_schedule` and `Client.write_calendar` write them back.
 namespace bacnet
 
 /// The object type numbers and the properties of the two objects.
@@ -13,6 +13,10 @@ priv const PROPERTY_LIST_OF_OBJECT_PROPERTY_REFERENCES: u32 = 54
 priv const PROPERTY_PRIORITY_FOR_WRITING: u32 = 88
 priv const PROPERTY_WEEKLY_SCHEDULE: u32 = 123
 priv const PROPERTY_SCHEDULE_DEFAULT: u32 = 174
+
+/// The most elements of a schedule's exceptions, of a Calendar's date list or of a schedule's references that are read
+/// piece by piece, and the most that is written; a device that has more gives a reading that is not complete.
+pub const MAX_SCHEDULE_ELEMENTS: u64 = 256
 
 /// A schedule has one daily schedule for each day of the week, Monday first.
 priv const DAYS_OF_WEEK: u64 = 7

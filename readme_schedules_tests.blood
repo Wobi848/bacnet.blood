@@ -1,0 +1,48 @@
+/// The code of docs/schedules.md, compiled and run here; `readme_tests.blood` checks that the page shows it word for word.
+namespace bacnet
+
+fn read_a_schedule(mut client: bacnet.Client, device: bacnet.Device, schedule: bacnet.ObjectId) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let reading = client.read_schedule(device, schedule)?
+    let lines: Vec<str> = []
+    for day in 0..reading.schedule.weekly.len() {
+        lines.push(std.text.join([change.show() for change in reading.schedule.weekly[day].clone()], ", "))
+    }
+    for problem in reading.problems { lines.push(problem.show()) }
+    lines
+}
+
+fn value_now(mut client: bacnet.Client, device: bacnet.Device, schedule: bacnet.ObjectId, calendar: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let found = client.read_schedule(device, schedule)?.schedule
+    let holidays = client.read_calendar(device, calendar)?.calendar
+    let now = client.read_local_time(device)?
+    found.value_at([holidays], now).show()
+}
+
+test "the schedule examples read a week and decide a value in memory" {
+    provide { Wire.Scheduled(.Whole) } {
+        let client = Client.new()
+        let week = read_a_schedule(mut client, schedule_device(), schedule_object())?
+        assert week.len() == 7 && week[0] == "06:00:00.00 21.5, 18:00:00.00 17.0" && week[5] == ""
+        // the device's clock is Monday 2026-11-02 06:00, the first Monday of a month, a date of the calendar
+        assert value_now(mut client, schedule_device(), schedule_object(), calendar_object())? == "17.0 (exception 2, priority 2)"
+    }
+}
+
+fn change_monday_and_check(mut client: bacnet.Client, device: bacnet.Device, id: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let schedule = client.read_schedule(device, id)?.schedule
+    schedule.weekly[0] = [bacnet.TimeValue { time: bacnet.TimeOfDay { hour: 6, minute: 30, second: 0, hundredth: 0 }, value: bacnet.Value.Real(21.0) }]
+    let report = client.write_schedule(device, schedule, .Day(1))?
+    if !report.is_done() { return "not written whole" }
+    std.text.join([change.show() for change in client.read_schedule(device, id)?.schedule.weekly[0].clone()], ", ")
+}
+
+test "the schedule writing example writes a day and says when it was not accepted" {
+    provide { Wire.ScheduleWriter(.Accepts) } {
+        let client = Client.new()
+        assert change_monday_and_check(mut client, schedule_device(), schedule_object())? != "not written whole"
+    }
+    provide { Wire.ScheduleWriter(.RefusesAll) } {
+        let client = Client.new()
+        assert change_monday_and_check(mut client, schedule_device(), schedule_object())? == "not written whole"
+    }
+}

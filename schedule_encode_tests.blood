@@ -1,0 +1,240 @@
+namespace bacnet
+
+// What is written for a schedule or a calendar, octet by octet. The octets were worked out by hand from clause 21 and
+// clause 20.2 of ASHRAE 135 (the tag of an application time is 0xb4, of an application date 0xa4; a context tag 3 of one
+// octet is 0x39), not by running the encoder; the round trips at the end read them with the decoders of the reading side.
+
+/// A time of day without wildcards.
+fn at_time(hour: u8, minute: u8) -> TimeOfDay {
+    TimeOfDay { hour, minute, second: 0, hundredth: 0 }
+}
+
+fn change_at(hour: u8, minute: u8, move value: Value) -> TimeValue {
+    TimeValue { time: at_time(hour, minute), value }
+}
+
+/// 06:00 21.5 and 18:00 17.0.
+fn working_changes() -> Vec<TimeValue> {
+    [change_at(6, 0, Value.Real(21.5)), change_at(18, 0, Value.Real(17.0))]
+}
+
+fn christmas() -> CalendarDate {
+    CalendarDate { year: 126, month: 12, day: 25, weekday: 5 }
+}
+
+/// A schedule that was read whole: five working days, two empty ones, no exceptions.
+fn working_schedule() -> Schedule {
+    Schedule {
+        object: object_of(17, 1), effective_period: .None, weekly: [working_changes(), working_changes(), working_changes(), working_changes(), working_changes(), [], []],
+        exceptions: [], default_value: .None, controls: [], priority_for_writing: .None, present_value: .None, reliability: .None, out_of_service: .None, complete: true
+    }
+}
+
+fn christmas_event() -> SpecialEvent {
+    SpecialEvent { period: .Dates(.Date(christmas())), changes: [change_at(0, 0, Value.Real(17.0))], priority: 3 }
+}
+
+fn write_steps_of(schedule: Schedule, part: SchedulePart, limit: u64) -> Vec<Step> {
+    match try schedule_plan(schedule, part, limit) {
+        .Ok(plan) => ordered_steps(plan, 0)
+        .Err(_) => []
+    }
+}
+
+fn calendar_octets(calendar: Calendar, limit: u64) -> Vec<u8> {
+    match try calendar_parameters(calendar, limit) {
+        .Ok(octets) => octets
+        .Err(_) => []
+    }
+}
+
+fn joined(first: Vec<u8>, rest: [u8]) -> Vec<u8> {
+    let octets = first.clone()
+    octets.append_cloned(rest.to_vec())
+    octets
+}
+
+/// The octets of the parameters of the one step that a write comes to.
+fn only_step(schedule: Schedule, part: SchedulePart) -> Vec<u8> {
+    let steps = write_steps_of(schedule, part, 480)
+    assert steps.len() == 1
+    steps[0].parameters.clone()
+}
+
+fn refused(schedule: Schedule, part: SchedulePart) -> Option<Error> {
+    match try schedule_plan(schedule, part, 480) {
+        .Ok(_) => .None
+        .Err(error) => .Some(error)
+    }
+}
+
+test "one day of the week is written to the array index of its weekday" {
+    // object 17,1 = 0x04400001; property 123 = 0x7b; index 2 (Tuesday); the value between 3e and 3f
+    let expected = b"\x0c\x04\x40\x00\x01\x19\x7b\x29\x02\x3e".to_vec()
+    expected.append_cloned(working_day())
+    expected.push(0x3f)
+    assert only_step(working_schedule(), .Day(2)) == expected
+}
+
+test "an empty day is the tags 0 with nothing between them" {
+    let schedule = working_schedule()
+    assert only_step(schedule, .Day(7)) == b"\x0c\x04\x40\x00\x01\x19\x7b\x29\x07\x3e\x0e\x0f\x3f".to_vec()
+}
+
+test "the whole week is seven days in one request when it fits" {
+    let expected = b"\x0c\x04\x40\x00\x01\x19\x7b\x3e".to_vec()
+    for _ in 0..5 { expected.append_cloned(working_day()) }
+    expected.append_cloned(b"\x0e\x0f\x0e\x0f\x3f".to_vec())
+    assert only_step(working_schedule(), .Week) == expected
+}
+
+test "a week that does not fit one request is written day by day, never cut" {
+    // a working day with its parameters is 33 octets and the request 4 more: a limit of 40 takes a day, not the week
+    let steps = write_steps_of(working_schedule(), .Week, 40)
+    assert steps.len() == 7
+    for position in 0..7 { assert steps[position].index == .Some((position + 1).to_u32()) }
+    assert steps[6].parameters == b"\x0c\x04\x40\x00\x01\x19\x7b\x29\x07\x3e\x0e\x0f\x3f".to_vec()
+}
+
+test "a day that does not fit even alone is not sent at all" {
+    assert (try schedule_plan(working_schedule(), .Week, 20)) is .Err(Error.TooLarge)
+}
+
+test "an exception by date is its period between the tags 0, its changes between the tags 2 and its priority" {
+    let schedule = working_schedule()
+    schedule.exceptions = [christmas_event()]
+    // property 38 = 0x26, element 1; 2026-12-25 is a Friday (5)
+    let expected = b"\x0c\x04\x40\x00\x01\x19\x26\x29\x01\x3e\x0e\x0c\x7e\x0c\x19\x05\x0f\x2e\xb4\x00\x00\x00\x00\x44\x41\x88\x00\x00\x2f\x39\x03\x3f".to_vec()
+    assert only_step(schedule, .Exception(1)) == expected
+}
+
+test "an exception by calendar, by range and by week and day, with wildcards" {
+    let schedule = working_schedule()
+    schedule.exceptions = [
+        SpecialEvent { period: .Calendar(object_of(6, 1)), changes: [], priority: 2 }
+        SpecialEvent { period: .Dates(.Range(DateRange { start: CalendarDate { year: 126, month: 12, day: 24, weekday: 255 }, end: CalendarDate { year: 127, month: 1, day: 2, weekday: 255 } })), changes: [], priority: 16 }
+        SpecialEvent { period: .Dates(.WeekAndDay(WeekAndDay { month: 255, week_of_month: 6, weekday: 1 })), changes: [], priority: 1 }
+        SpecialEvent { period: .Dates(.Date(CalendarDate { year: 255, month: 14, day: 32, weekday: 255 })), changes: [], priority: 9 }
+    ]
+    let head = b"\x0c\x04\x40\x00\x01\x19\x26\x29".to_vec()
+    // the calendar 6,1 is 0x01800001: context tag 1 of four octets (0x1c)
+    assert only_step(schedule, .Exception(1)) == joined(head, b"\x01\x3e\x1c\x01\x80\x00\x01\x2e\x2f\x39\x02\x3f")
+    // a range is the context tag 1 (0x1e) around two application dates, inside the tags 0
+    assert only_step(schedule, .Exception(2)) == joined(head, b"\x02\x3e\x0e\x1e\xa4\x7e\x0c\x18\xff\xa4\x7f\x01\x02\xff\x1f\x0f\x2e\x2f\x39\x10\x3f")
+    // week and day is the context tag 2 of three octets (0x2b): any month, the last seven days, Monday
+    assert only_step(schedule, .Exception(3)) == joined(head, b"\x03\x3e\x0e\x2b\xff\x06\x01\x0f\x2e\x2f\x39\x01\x3f")
+    // an even month, the last day: 14 and 32 as the standard has them
+    assert only_step(schedule, .Exception(4)) == joined(head, b"\x04\x3e\x0e\x0c\xff\x0e\x20\xff\x0f\x2e\x2f\x39\x09\x3f")
+}
+
+test "all the exceptions in one request, and the length first when they do not fit" {
+    let schedule = working_schedule()
+    schedule.exceptions = [christmas_event(), christmas_event(), christmas_event()]
+    let whole = write_steps_of(schedule, .Exceptions, 480)
+    assert whole.len() == 1 && whole[0].index == .None
+    // 8 octets before the values, 21 for each exception, the closing tag
+    assert whole[0].parameters.len() == 8 + 3 * 21 + 1
+    // one exception with its parameters is 32 octets, and the request has 4 more: a limit of 60 takes one of them but not three
+    let pieces = write_steps_of(schedule, .Exceptions, 60)
+    assert pieces.len() == 4
+    // the length is the element 0 and an unsigned number: for a longer array it comes first, so that the array has the length
+    // before it is filled, and the elements follow from the last
+    assert pieces[0].index == .Some(0) && pieces[0].parameters == b"\x0c\x04\x40\x00\x01\x19\x26\x29\x00\x3e\x21\x03\x3f".to_vec()
+    assert pieces[1].index == .Some(3) && pieces[3].index == .Some(1)
+}
+
+fn indexes_of(steps: Vec<Step>) -> Vec<Option<u32>> {
+    [step.index for step in steps]
+}
+
+test "the length of the array is written first when it grows, last when it shrinks, and not at all when it stays" {
+    let schedule = working_schedule()
+    schedule.exceptions = [christmas_event(), christmas_event(), christmas_event()]
+    let plan = match try schedule_plan(schedule, .Exceptions, 60) {
+        .Ok(found) => found
+        .Err(_) => Plan { steps: [], length: .None }
+    }
+    assert indexes_of(ordered_steps(plan.clone(), 1)) == [.Some(0), .Some(3), .Some(2), .Some(1)]
+    assert indexes_of(ordered_steps(plan.clone(), 3)) == [.Some(1), .Some(2), .Some(3)]
+    assert indexes_of(ordered_steps(plan, 5)) == [.Some(1), .Some(2), .Some(3), .Some(0)]
+}
+
+test "no exceptions at all is an empty array, which empties it" {
+    assert only_step(working_schedule(), .Exceptions) == b"\x0c\x04\x40\x00\x01\x19\x26\x3e\x3f".to_vec()
+}
+
+test "the effective period is two application dates, the default value one application value" {
+    let schedule = working_schedule()
+    schedule.effective_period = .Some(DateRange { start: CalendarDate { year: 126, month: 1, day: 1, weekday: 255 }, end: CalendarDate { year: 126, month: 12, day: 31, weekday: 255 } })
+    schedule.default_value = .Some(Value.Real(15.0))
+    // property 32 = 0x20, property 174 = 0xae
+    assert only_step(schedule, .EffectivePeriod) == b"\x0c\x04\x40\x00\x01\x19\x20\x3e\xa4\x7e\x01\x01\xff\xa4\x7e\x0c\x1f\xff\x3f".to_vec()
+    assert only_step(schedule, .DefaultValue) == b"\x0c\x04\x40\x00\x01\x19\xae\x3e\x44\x41\x70\x00\x00\x3f".to_vec()
+}
+
+test "a calendar's dates are one list written whole: a date, a range, a week and day" {
+    let calendar = Calendar { object: object_of(6, 1), dates: [
+        CalendarEntry.Date(CalendarDate { year: 126, month: 12, day: 25, weekday: 255 })
+        CalendarEntry.Range(DateRange { start: CalendarDate { year: 126, month: 12, day: 24, weekday: 255 }, end: CalendarDate { year: 127, month: 1, day: 2, weekday: 255 } })
+        CalendarEntry.WeekAndDay(WeekAndDay { month: 255, week_of_month: 1, weekday: 1 })
+    ], present_value: .None, complete: true }
+    // object 6,1 = 0x01800001; property 23 = 0x17
+    let expected = b"\x0c\x01\x80\x00\x01\x19\x17\x3e\x0c\x7e\x0c\x19\xff\x1e\xa4\x7e\x0c\x18\xff\xa4\x7f\x01\x02\xff\x1f\x2b\xff\x01\x01\x3f".to_vec()
+    assert calendar_octets(calendar, 480) == expected
+}
+
+test "a list is never cut: a calendar that does not fit one request is not sent" {
+    let dates: Vec<CalendarEntry> = []
+    for day in 1..=20 { dates.push(CalendarEntry.Date(CalendarDate { year: 126, month: 5, day: day.to_u8(), weekday: 255 })) }
+    let calendar = Calendar { object: object_of(6, 1), dates, present_value: .None, complete: true }
+    assert (try calendar_parameters(calendar, 50)) is .Err(Error.TooLarge)
+    assert (try calendar_parameters(calendar, 480)) is .Ok(_)
+}
+
+/// What the decoders of the reading side make of the octets that a write puts between its tags 3.
+fn body_of(parameters: Vec<u8>, header: u64) -> Vec<Value> {
+    schedule_values(parameters[header..parameters.len() - 1])
+}
+
+test "what is written is read back as it was: a week with its changes" {
+    let schedule = working_schedule()
+    schedule.weekly[1] = [change_at(0, 0, Value.Null), TimeValue { time: TimeOfDay { hour: 12, minute: 30, second: 15, hundredth: 99 }, value: Value.Null }, change_at(23, 59, Value.Null)]
+    let parameters = only_step(schedule, .Week)
+    let problems: Vec<Problem> = []
+    let read = weekly_of(object_of(17, 1), body_of(parameters, 8), 1, mut problems)
+    assert problems.is_empty() && read.len() == 7
+    for day in 0..7 { assert day_text(read[day].clone()) == day_text(schedule.weekly[day].clone()) }
+}
+
+test "what is written is read back as it was: every shape of an exception" {
+    let schedule = working_schedule()
+    schedule.exceptions = [
+        christmas_event()
+        SpecialEvent { period: .Calendar(object_of(6, 1)), changes: [], priority: 2 }
+        SpecialEvent { period: .Dates(.Range(DateRange { start: CalendarDate { year: 126, month: 12, day: 24, weekday: 255 }, end: CalendarDate { year: 127, month: 1, day: 2, weekday: 255 } })), changes: working_changes(), priority: 16 }
+        SpecialEvent { period: .Dates(.WeekAndDay(WeekAndDay { month: 255, week_of_month: 6, weekday: 1 })), changes: [change_at(8, 0, Value.Real(5.0))], priority: 1 }
+        SpecialEvent { period: .Dates(.Date(CalendarDate { year: 255, month: 14, day: 32, weekday: 255 })), changes: [change_at(8, 0, Value.Null)], priority: 9 }
+    ]
+    let parameters = only_step(schedule, .Exceptions)
+    let problems: Vec<Problem> = []
+    let read = exceptions_of(object_of(17, 1), body_of(parameters, 8), 1, mut problems)
+    assert problems.is_empty() && read.len() == 5
+    for position in 0..5 {
+        assert read[position].period == schedule.exceptions[position].period
+        assert read[position].priority == schedule.exceptions[position].priority
+        assert day_text(read[position].changes.clone()) == day_text(schedule.exceptions[position].changes.clone())
+    }
+}
+
+test "what is written is read back as it was: a value of every type that a change may have" {
+    let values = [Value.Boolean(true), Value.Unsigned(300), Value.Signed(-2), Value.Real(0.5), Value.Double(2.25), Value.Enumerated(3), Value.Text("on"), Value.OctetString([1, 2]), Value.Object(object_of(1, 2)), Value.Null]
+    for value in values {
+        let schedule = working_schedule()
+        schedule.weekly = [[], [], [], [], [], [], []]
+        schedule.weekly[0] = [change_at(6, 0, value.clone())]
+        let problems: Vec<Problem> = []
+        let read = weekly_of(object_of(17, 1), body_of(only_step(schedule, .Day(1)), 10), 1, mut problems)
+        assert problems.is_empty() && read.len() == 1 && read[0].len() == 1
+        assert read[0][0].value.show() == value.show()
+    }
+}

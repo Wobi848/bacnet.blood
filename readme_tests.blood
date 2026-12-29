@@ -1,5 +1,5 @@
 /// The code of the README, compiled and run here. A test checks that every block the README marks
-/// as Blood is in this file (or in `readme_names_tests.blood`) word for word, so the README cannot show what does not work.
+/// as Blood is in this file (or in `readme_names_tests.blood` or `readme_schedules_tests.blood`) word for word, so the README cannot show what does not work.
 namespace bacnet
 
 fn find_devices(target: std.sys.SocketAddr) -> Vec<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError } {
@@ -137,7 +137,7 @@ test "the entries example reads the entries of the devices that answer in memory
             true
         } catch {
             std.sys.IoError { .. } => false
-            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => false
+            Error.NoAnswer | Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } | Error.InvalidSchedule { .. } => false
         }
         if !done { jobs = [] }
         jobs
@@ -307,33 +307,6 @@ test "the alarm examples list, acknowledge and listen in memory" {
     }
 }
 
-fn read_a_schedule(mut client: bacnet.Client, device: bacnet.Device, schedule: bacnet.ObjectId) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
-    let reading = client.read_schedule(device, schedule)?
-    let lines: Vec<str> = []
-    for day in 0..reading.schedule.weekly.len() {
-        lines.push(std.text.join([change.show() for change in reading.schedule.weekly[day].clone()], ", "))
-    }
-    for problem in reading.problems { lines.push(problem.show()) }
-    lines
-}
-
-fn value_now(mut client: bacnet.Client, device: bacnet.Device, schedule: bacnet.ObjectId, calendar: bacnet.ObjectId) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
-    let found = client.read_schedule(device, schedule)?.schedule
-    let holidays = client.read_calendar(device, calendar)?.calendar
-    let now = client.read_local_time(device)?
-    found.value_at([holidays], now).show()
-}
-
-test "the schedule examples read a week and decide a value in memory" {
-    provide { Wire.Scheduled(.Whole) } {
-        let client = Client.new()
-        let week = read_a_schedule(mut client, schedule_device(), schedule_object())?
-        assert week.len() == 7 && week[0] == "06:00:00.00 21.5, 18:00:00.00 17.0" && week[5] == ""
-        // the device's clock is Monday 2026-11-02 06:00, the first Monday of a month, a date of the calendar
-        assert value_now(mut client, schedule_device(), schedule_object(), calendar_object())? == "17.0 (exception 2, priority 2)"
-    }
-}
-
 /// The pages that may hold a Blood block: the README and every page of docs/ (`tests/structure.sh` sees to it that none is missing).
 priv fn documents() -> Vec<str> {
     [
@@ -370,7 +343,7 @@ const PROGRAM_FILE: str = "examples/get_started/app.blood"
 
 test "every Blood block of the README and of the pages of docs is in this file" {
     provide { std.sys.Host } {
-        let source = "${std.sys.Fs.read_text("readme_tests.blood")?}${std.sys.Fs.read_text("readme_names_tests.blood")?}"
+        let source = "${std.sys.Fs.read_text("readme_tests.blood")?}${std.sys.Fs.read_text("readme_names_tests.blood")?}${std.sys.Fs.read_text("readme_schedules_tests.blood")?}"
         let blocks: u64 = 0
         for document in documents() {
             let text = std.sys.Fs.read_text(document)?

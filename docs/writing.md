@@ -16,6 +16,9 @@ object that does have one is taken by the device as priority 16, the lowest. `Cl
 priority)` writes Null to the present value at that priority, which takes it back: the device uses the next priority
 that holds a value, or the relinquish default. The priority of a release has no default and is not optional.
 
+Schedules and calendars are written by `Client.write_schedule` and `Client.write_calendar` ([schedules](schedules.md#writing)): the
+same rules (one attempt, `Unconfirmed` when nothing came, nothing sent that is known to be wrong, no segments), and a report for each request when a write goes in pieces.
+
 ## What is written
 
 Null, boolean, unsigned, signed, real, double, octet string, character string (always as UTF-8), bit string, enumerated,
@@ -47,8 +50,8 @@ the caller names the device.
 - `WriteOutcome.Accepted`: the device answered with a SimpleACK for this request, from its address.
 - `WriteOutcome.Unconfirmed`: nothing came. **The write is not known to have failed**: the request may have arrived and been
   done, and only the answer been lost. Read the property back before you write again.
-- `Error.Device { class, code }`, `Error.Rejected { reason }`, `Error.Aborted { reason }`: the device refused. It did not write.
-- `Error.BadMessage { why }`: an answer for this request that cannot be read. It is not taken for an acceptance.
+- `Error.Device { class, code }`, `Error.Rejected { reason }`, `Error.Aborted { reason }`: the device says it did not write. (An Abort ends the transaction; the standard does not promise for every reason that nothing was done first.)
+- `Error.BadMessage { why }`: an answer for this request that cannot be read. It is not taken for an acceptance, and it does not say that nothing was written.
 
 ```rust
 fn set_and_check(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId, setpoint: f32) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {

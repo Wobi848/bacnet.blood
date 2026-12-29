@@ -1,0 +1,135 @@
+/// A device in memory that holds the Exception_Schedule as an array and does what it is written, one request after the
+/// other, until it has taken as many as the test allows; then it refuses. It shows what a device holds at every moment of
+/// a write in pieces: the state after each prefix of the pieces is the state when a piece after it fails.
+namespace bacnet
+
+priv struct ArrayState {
+    /// The elements as their octets.
+    elements: Vec<Vec<u8>>
+    /// How many more writes the device accepts.
+    accepts_left: u64
+    now: u64
+    inbox: Vec<Datagram>
+    read: u64
+}
+
+/// The octets between the tags 3e and 3f of a WriteProperty whose property is written in one octet and which has an index.
+priv fn array_body(frame: [u8]) -> Vec<u8> {
+    let index_tag = apdu_start(frame) + 11
+    let body_from = index_tag + 1 + (frame[index_tag] & 7).to_u64() + 1
+    frame[body_from..frame.len() - 1].to_vec()
+}
+
+/// The device after one write: the element 0 is the length (a longer array is filled with empty elements), another index
+/// is an element that is there.
+priv fn array_after(held: Vec<Vec<u8>>, index: u32, body: Vec<u8>) -> Vec<Vec<u8>> {
+    let elements = held.clone()
+    if index == 0 {
+        let length = body[1].to_u64()
+        while elements.len() < length { elements.push([]) }
+        return elements[0..length].to_vec()
+    }
+    let at = index.to_u64() - 1
+    elements[at] = body.clone()
+    elements
+}
+
+priv fn array_answer(memory: ArrayState, frame: [u8]) -> Option<Vec<u8>> {
+    let invoke = invoke_of(frame)
+    if is_read_property(frame) {
+        let object = ObjectId.from_bits(number_at(frame, apdu_start(frame) + 5, 4).to_u32())
+        return .Some(complex_ack(invoke, object, 38, .Some(0), sim_unsigned(memory.elements.len()).view_of(), .None))
+    }
+    if memory.accepts_left == 0 { return .Some(write_error(invoke, 2, 40)) }
+    .Some(simple_ack(invoke, 15))
+}
+
+/// The network with the one device that has the schedule; `held` is what it holds, and is as the writes leave it.
+priv layer Wire.ScheduleArray(held: std.sync.Shared<std.sync.Mutex<ArrayState>>): Wire {
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<ArrayState, ()>(held) { mut memory =>
+            let answer = array_answer(memory, frame)
+            if is_write_property(frame) && memory.accepts_left > 0 {
+                memory.accepts_left -= 1
+                memory.elements = array_after(memory.elements.clone(), sim_written_index(frame) ?? 0, array_body(frame))
+            }
+            if answer is .Some(octets) { memory.inbox.push(Datagram { from: to, frame: octets.clone() }) }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<ArrayState, Option<Datagram>>(held) { mut memory =>
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .Some(_) { memory.read += 1 } else { memory.now += timeout_ns }
+            next
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<ArrayState, u64>(held) { mut memory => memory.now }
+    }
+}
+
+fn wide_event(priority: u8) -> SpecialEvent {
+    SpecialEvent { period: .Dates(.Date(christmas())), changes: [change_at(0, 0, Value.Real(17.0))], priority }
+}
+
+/// What the device holds after it took `accepts` requests of a write of `target` over `present`.
+fn array_after_stop(present: Vec<SpecialEvent>, target: Vec<SpecialEvent>, accepts: u64) -> Vec<Vec<u8>> {
+    let elements: Vec<Vec<u8>> = []
+    for event in present { elements.push(octets_of_event(event)) }
+    let held = std.sync.Shared.new_mutex<ArrayState>(ArrayState { elements, accepts_left: accepts, now: 0, inbox: [], read: 0 })
+    let schedule = working_schedule()
+    schedule.exceptions = target.clone()
+    provide { Wire.ScheduleArray(held) } {
+        let client = Client.new()
+        let _: Option<WriteReport> = try client.write_schedule(narrow_device(), schedule, .Exceptions)
+    }
+    match std.sync.Shared.try_unwrap_mutex<ArrayState>(move held) {
+        .Ok(memory) => memory.elements
+        .Err(handle) => {
+            std.sync.Shared.release_mutex<ArrayState>(move handle)
+            []
+        }
+    }
+}
+
+fn octets_of_event(event: SpecialEvent) -> Vec<u8> {
+    match try event_octets(event) {
+        .Ok(octets) => octets
+        .Err(_) => []
+    }
+}
+
+fn octets_of(events: Vec<SpecialEvent>) -> Vec<Vec<u8>> {
+    let all: Vec<Vec<u8>> = []
+    for event in events { all.push(octets_of_event(event)) }
+    all
+}
+
+fn holds_all(device: Vec<Vec<u8>>, stays: Vec<Vec<u8>>) -> bool {
+    for wanted in stays {
+        let found = false
+        for element in device { if element == wanted { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+test "exceptions that get fewer: whatever piece fails, the exceptions that stay are in the device" {
+    let present = [wide_event(1), wide_event(2), wide_event(3)].to_vec()
+    let target = [wide_event(2), wide_event(3)].to_vec()
+    for accepts in 0..5 {
+        let device = array_after_stop(present, target, accepts)
+        assert holds_all(device, octets_of(target))
+    }
+    assert array_after_stop(present, target, 9) == octets_of(target)
+}
+
+test "exceptions that get more: whatever piece fails, the exceptions that stay are in the device" {
+    let present = [wide_event(2)].to_vec()
+    let target = [wide_event(1), wide_event(2), wide_event(3)].to_vec()
+    for accepts in 0..5 {
+        let device = array_after_stop(present, target, accepts)
+        assert holds_all(device, octets_of(present))
+    }
+    assert array_after_stop(present, target, 9) == octets_of(target)
+}

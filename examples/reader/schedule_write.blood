@@ -1,0 +1,343 @@
+/// The commands that set a day of a schedule's week, one of its exceptions, or the dates of a calendar: `schedule-day`,
+/// `schedule-exception` and `calendar-dates`. They read first, say what they would write and what is there now, and write only
+/// with `--yes`; afterwards they read again and show what the device holds.
+namespace bacnet_reader
+
+/// The schedule's first value that is not Null: the type that the values of a change are typed as.
+priv fn sample_value(schedule: bacnet.Schedule) -> Option<bacnet.Value> {
+    for day in schedule.weekly {
+        for change in day { if !(change.value is .Null) { return .Some(change.value.clone()) } }
+    }
+    for event in schedule.exceptions {
+        for change in event.changes { if !(change.value is .Null) { return .Some(change.value.clone()) } }
+    }
+    for value in [schedule.default_value.clone(), schedule.present_value.clone()] {
+        if value is .Some(found) && !(found is .Null) { return .Some(found.clone()) }
+    }
+    .None
+}
+
+/// A time "06:00" or "06:00:30".
+priv fn time_of(text: str) -> Option<bacnet.TimeOfDay> {
+    let parts = std.text.split(text, ":")
+    if parts.len() != 2 && parts.len() != 3 { return .None }
+    let .Some(hour) = number_of(parts[0]) else { return .None }
+    let .Some(minute) = number_of(parts[1]) else { return .None }
+    let second: u8 = 0
+    if parts.len() == 3 {
+        let .Some(found) = number_of(parts[2]) else { return .None }
+        second = found
+    }
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    .Some(bacnet.TimeOfDay { hour, minute, second, hundredth: 0 })
+}
+
+/// The changes of a day or an exception, "06:00=21.5,18:00=17", the values typed as `sample`, or "null"; "-" is none.
+priv fn changes_of(text: str, sample: bacnet.Value) -> Option<Vec<bacnet.TimeValue>> {
+    let changes: Vec<bacnet.TimeValue> = []
+    if text == "-" { return .Some(changes) }
+    for part in std.text.split(text, ",") {
+        let pair = std.text.split(part, "=")
+        if pair.len() != 2 { return .None }
+        let .Some(time) = time_of(pair[0]) else { return .None }
+        let value: Option<bacnet.Value> = if pair[1] == "null" { .Some(bacnet.Value.Null) } else { value_like(sample, pair[1]) }
+        let .Some(typed) = value else { return .None }
+        changes.push(bacnet.TimeValue { time, value: typed })
+    }
+    .Some(changes)
+}
+
+/// One field of a date: a number, "*", or the odd, even and last of a month or a day (`odd`, `even` and `last` are the
+/// standard's 13 and 14 for a month, 33, 34 and 32 for a day).
+priv fn date_field(text: str, most: u8, odd: u8, even: u8, last: u8) -> Option<u8> {
+    if text == "*" { return .Some(bacnet.UNSPECIFIED) }
+    if text == "odd" { return .Some(odd) }
+    if text == "even" { return .Some(even) }
+    if text == "last" && last != 0 { return .Some(last) }
+    let number = number_of(text)
+    if number is .Some(found) && found >= 1 && found <= most { return number }
+    .None
+}
+
+/// A date "2026-12-25", with "*" for a field that is any: "*-12-25" is every 25th of December.
+priv fn date_of(text: str) -> Option<bacnet.CalendarDate> {
+    let parts = std.text.split(text, "-")
+    if parts.len() != 3 { return .None }
+    let year = bacnet.UNSPECIFIED
+    if parts[0] != "*" {
+        let number: Option<u64> = try std.text.parse_u64(parts[0])
+        let .Some(full_year) = number else { return .None }
+        if full_year < 1900 || full_year > 2154 { return .None }
+        year = (full_year - 1900).to_u8()
+    }
+    let .Some(month) = date_field(parts[1], 12, 13, 14, 0) else { return .None }
+    let .Some(day) = date_field(parts[2], 31, 33, 34, 32) else { return .None }
+    .Some(bacnet.CalendarDate { year, month, day, weekday: bacnet.UNSPECIFIED })
+}
+
+/// A date, or a range of two dates "2026-12-24..2027-01-02".
+priv fn entry_of(text: str) -> Option<bacnet.CalendarEntry> {
+    let ends = std.text.split(text, "..")
+    if ends.len() == 1 {
+        let .Some(date) = date_of(text) else { return .None }
+        return .Some(.Date(date))
+    }
+    if ends.len() != 2 { return .None }
+    let .Some(start) = date_of(ends[0]) else { return .None }
+    let .Some(end) = date_of(ends[1]) else { return .None }
+    .Some(.Range(bacnet.DateRange { start, end }))
+}
+
+/// A day of the week: its English name or 1 (Monday) to 7 (Sunday).
+priv fn weekday_number(text: str) -> Option<u8> {
+    let names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    for position in 0..names.len() {
+        if std.text.eq_ignore_ascii_case(text, names[position]) { return .Some((position + 1).to_u8()) }
+    }
+    let number = number_of(text)
+    if number is .Some(found) && found >= 1 && found <= 7 { return number }
+    .None
+}
+
+/// Where a command sends to: the address of the device and what to send from.
+priv struct Link {
+    priv address: str
+    priv bind: str
+    priv port: u16
+}
+
+/// What could not be read, as one sentence.
+priv fn problems_text(problems: Vec<bacnet.Problem>) -> str {
+    std.text.join([problem.show() for problem in problems], "; ")
+}
+
+/// What the library would refuse to write is refused here, with its words, before the dry run says what it would do: the
+/// dry run makes the same checks as the write.
+priv fn schedule_checked(schedule: bacnet.Schedule, part: bacnet.SchedulePart, device: bacnet.Device) fails { Refusal } {
+    let checked = try schedule.check_write(part, device)
+    if checked is .Err(error) { fail Refusal { reason: "nothing is written: ${error.show()}" } }
+}
+
+priv fn calendar_checked(calendar: bacnet.Calendar, device: bacnet.Device) fails { Refusal } {
+    let checked = try calendar.check_write(device)
+    if checked is .Err(error) { fail Refusal { reason: "nothing is written: ${error.show()}" } }
+}
+
+/// The schedule as it is, read whole: the command writes it back with one part changed, so a schedule with something
+/// that could not be read is not touched.
+priv fn schedule_read_whole(mut client: bacnet.Client, device: bacnet.Device, id: bacnet.ObjectId) -> bacnet.Schedule needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error, Refusal } {
+    let reading = client.read_schedule(device, id)?
+    if !reading.schedule.complete {
+        fail Refusal { reason: "the schedule could not be read whole (${problems_text(reading.problems)}), so writing it would delete what could not be read; nothing is written" }
+    }
+    reading.schedule.clone()
+}
+
+/// The object of a schedule command, which must be a Schedule.
+priv fn schedule_id_of(object: str) -> bacnet.ObjectId fails { Refusal } {
+    let .Some(id) = bacnet.ObjectId.parse(object) else { fail Refusal { reason: "the object is TYPE,INSTANCE, for example schedule,1 or 17,1" } }
+    if id.kind() != SCHEDULE_OBJECT_TYPE { fail Refusal { reason: "this command writes a schedule (schedule,1 or 17,1)" } }
+    id
+}
+
+/// What the write came to, one row for each request that was to be sent; 0 when all were accepted.
+priv fn report_rows(report: bacnet.WriteReport) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for piece in report.pieces {
+        let place = if piece.index is .Some(index) { "element $index" } else { "whole" }
+        let state = match piece.state {
+            .Accepted => "accepted"
+            .Unconfirmed => "no answer: may or may not have been written"
+            .Refused(error) => "refused: ${error.show()}"
+            .NotSent => "not sent"
+        }
+        write_row([place, state])?
+    }
+    if report.is_done() { 0 } else { 1 }
+}
+
+/// The schedule as the device holds it now, or `.None` and the reason on stderr; one that cannot be read whole is not shown
+/// as if a part of it were all of it.
+priv fn schedule_again(mut client: bacnet.Client, device: bacnet.Device, id: bacnet.ObjectId) -> Option<bacnet.Schedule> needs { std.sys.Stdio, bacnet.Wire } {
+    let failure = try {
+        let reading = client.read_schedule(device, id)?
+        if reading.schedule.complete { return .Some(reading.schedule.clone()) }
+        "it could not be read whole (${problems_text(reading.problems)}), so nothing of it is shown"
+    } catch {
+        std.sys.IoError { .. } => "network error"
+        error => error.show()
+    }
+    std.sys.Stdio.eprintln("bacnet_reader: the schedule cannot be read again: $failure")
+    .None
+}
+
+priv fn schedule_day(link: Link, object: str, day: str, typed: str, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    try {
+        let id = schedule_id_of(object)?
+        let .Some(weekday) = weekday_number(day) else { fail Refusal { reason: "the day is a name (monday to sunday) or 1 (Monday) to 7 (Sunday)" } }
+        carry_out_day(id, weekday, typed, link, yes)?
+    } catch {
+        Refusal { reason } => complain(reason)
+        _ => ?
+    }
+}
+
+priv fn carry_out_day(id: bacnet.ObjectId, weekday: u8, typed: str, link: Link, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
+    let own = std.sys.Ipv4Addr.parse(link.bind)?
+    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let schedule = schedule_read_whole(mut client, device, id)?
+        let sample = sample_value(schedule) ?? bacnet.Value.Null
+        let .Some(changes) = changes_of(typed, sample) else { fail Refusal { reason: "the changes are TIME=VALUE separated by commas, for example 06:00=21.5,18:00=17; - for none; times in order, without repeating one; null lets go; while the schedule has no value to take the type from, only null can be written" } }
+        let position = weekday.to_u64() - 1
+        write_row(["before", weekday_name(position), changes_text(schedule.weekly[position].clone())])?
+        schedule.weekly[position] = changes.clone()
+        write_row(["will write", id.show(), "weekly-schedule", weekday_name(position), changes_text(changes)])?
+        schedule_checked(schedule, .Day(weekday), device)?
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
+            return 0
+        }
+        let code = report_rows(client.write_schedule(device, schedule, .Day(weekday))?)?
+        if schedule_again(mut client, device, id) is .Some(now) { write_row(["after", weekday_name(position), changes_text(now.weekly[position].clone())])? }
+        code
+    }
+}
+
+/// The row that shows exception `number` (from 1).
+priv fn exception_row(label: str, number: u64, event: bacnet.SpecialEvent) -> Vec<str> {
+    [label.clone(), "exception $number", "priority ${event.priority}", event.period.show(), changes_text(event.changes)]
+}
+
+priv fn schedule_exception(link: Link, object: str, typed: str, date: Option<str>, calendar: Option<str>, priority: u8, position: Option<u32>, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    try {
+        let id = schedule_id_of(object)?
+        let period = period_of(date, calendar)?
+        carry_out_exception(id, period, typed, priority, position, link, yes)?
+    } catch {
+        Refusal { reason } => complain(reason)
+        _ => ?
+    }
+}
+
+/// When the exception applies: one `--date` (a date or a range) or one `--calendar`.
+priv fn period_of(date: Option<str>, calendar: Option<str>) -> bacnet.ExceptionPeriod fails { Refusal } {
+    if date is .Some(text) && calendar is .None {
+        let .Some(entry) = entry_of(text) else { fail Refusal { reason: "--date is a date (2026-12-25, *-12-25, *-even-last) or a range (2026-12-24..2027-01-02)" } }
+        return .Dates(entry)
+    }
+    if calendar is .Some(text) && date is .None {
+        let .Some(id) = bacnet.ObjectId.parse(text) else { fail Refusal { reason: "--calendar is TYPE,INSTANCE, for example calendar,1" } }
+        return .Calendar(id)
+    }
+    fail Refusal { reason: "name when the exception applies with --date or with --calendar, one of them" }
+}
+
+priv fn carry_out_exception(id: bacnet.ObjectId, period: bacnet.ExceptionPeriod, typed: str, priority: u8, position: Option<u32>, link: Link, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
+    let own = std.sys.Ipv4Addr.parse(link.bind)?
+    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let schedule = schedule_read_whole(mut client, device, id)?
+        let sample = sample_value(schedule) ?? bacnet.Value.Null
+        let .Some(changes) = changes_of(typed, sample) else { fail Refusal { reason: "the changes are TIME=VALUE separated by commas, for example 00:00=17; - for none; times in order, without repeating one; null lets go; while the schedule has no value to take the type from, only null can be written" } }
+        let event = bacnet.SpecialEvent { period, changes, priority }
+        let part: bacnet.SchedulePart = .Exceptions
+        let number = schedule.exceptions.len() + 1
+        if position is .Some(replaced) {
+            if replaced < 1 || replaced.to_u64() > schedule.exceptions.len() { fail Refusal { reason: "--position is an exception that the schedule has, 1 to ${schedule.exceptions.len()}; leave it out to add one at the end" } }
+            number = replaced.to_u64()
+            write_row(exception_row("before", number, schedule.exceptions[number - 1].clone()))?
+            schedule.exceptions[number - 1] = event.clone()
+            part = .Exception(replaced)
+        } else {
+            write_row(["before", "${schedule.exceptions.len()} exceptions"])?
+            schedule.exceptions.push(event.clone())
+        }
+        if position is .None && schedule.exceptions.len() > 1 {
+            write_row(["the array is written whole, so the ${schedule.exceptions.len() - 1} exceptions that the schedule has are written again, unchanged, with the new one:"])?
+            for old in 0..schedule.exceptions.len() - 1 { write_row(exception_row("written again", old + 1, schedule.exceptions[old].clone()))? }
+        }
+        write_row(exception_row("will write", number, event))?
+        schedule_checked(schedule, part, device)?
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
+            return 0
+        }
+        let code = report_rows(client.write_schedule(device, schedule, part)?)?
+        if schedule_again(mut client, device, id) is .Some(now) {
+            write_row(["after", "${now.exceptions.len()} exceptions"])?
+            if number <= now.exceptions.len() { write_row(exception_row("after", number, now.exceptions[number - 1].clone()))? }
+        }
+        code
+    }
+}
+
+/// The dates of a calendar, "2026-12-25,2026-12-24..2027-01-02"; "-" is none.
+priv fn entries_of(text: str) -> Option<Vec<bacnet.CalendarEntry>> {
+    let entries: Vec<bacnet.CalendarEntry> = []
+    if text == "-" { return .Some(entries) }
+    for part in std.text.split(text, ",") {
+        let .Some(entry) = entry_of(part) else { return .None }
+        entries.push(entry)
+    }
+    .Some(entries)
+}
+
+priv fn calendar_dates(link: Link, object: str, typed: str, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    try {
+        carry_out_dates(object, typed, link, yes)?
+    } catch {
+        Refusal { reason } => complain(reason)
+        _ => ?
+    }
+}
+
+priv fn carry_out_dates(object: str, typed: str, link: Link, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
+    let .Some(id) = bacnet.ObjectId.parse(object) else { fail Refusal { reason: "the object is TYPE,INSTANCE, for example calendar,1 or 6,1" } }
+    if id.kind() != CALENDAR_OBJECT_TYPE { fail Refusal { reason: "this command writes a calendar (calendar,1 or 6,1)" } }
+    let .Some(dates) = entries_of(typed) else { fail Refusal { reason: "the dates are separated by commas: 2026-12-25 or *-12-25 for a date, 2026-12-24..2027-01-02 for a range; - for none" } }
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
+    let own = std.sys.Ipv4Addr.parse(link.bind)?
+    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let reading = client.read_calendar(device, id)?
+        if !reading.calendar.complete {
+            fail Refusal { reason: "the calendar could not be read whole (${problems_text(reading.problems)}), so writing it would delete what could not be read; nothing is written" }
+        }
+        let calendar = reading.calendar.clone()
+        write_row(["before", dates_text(calendar.dates)])?
+        calendar.dates = dates
+        write_row(["will write", id.show(), "date-list", dates_text(calendar.dates)])?
+        calendar_checked(calendar, device)?
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
+            return 0
+        }
+        let outcome = client.write_calendar(device, calendar)?
+        if outcome is .Unconfirmed { std.sys.Stdio.eprintln("bacnet_reader: the device did not answer: the write may or may not have been done; the dates read back below say which") }
+        if outcome is .Accepted { write_row(["accepted"])? }
+        write_row(["after", dates_again(mut client, device, id)])?
+        if outcome is .Unconfirmed { 1 } else { 0 }
+    }
+}
+
+priv fn dates_text(dates: Vec<bacnet.CalendarEntry>) -> str {
+    if dates.is_empty() { "-" } else { std.text.join([entry.show() for entry in dates], ", ") }
+}
+
+/// The dates of the calendar as the device holds them now, or why they cannot be read.
+priv fn dates_again(mut client: bacnet.Client, device: bacnet.Device, id: bacnet.ObjectId) -> str needs { bacnet.Wire } {
+    try {
+        let reading = client.read_calendar(device, id)?
+        if !reading.calendar.complete { return "(could not be read whole: ${problems_text(reading.problems)}; so its dates are not shown)" }
+        dates_text(reading.calendar.dates)
+    } catch {
+        bacnet.Error.NoAnswer => "(no answer)"
+        std.sys.IoError { .. } => "(network error)"
+        error => "(cannot be read: ${error.show()})"
+    }
+}

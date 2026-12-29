@@ -106,26 +106,6 @@ priv fn resolved_object(device: FakeDevice, asked: ObjectId) -> ObjectId {
     if asked == ANY_DEVICE { device.id } else { asked }
 }
 
-/// The application tag number of a value, which a written value has to share with the one it replaces.
-priv fn kind_of(value: Value) -> u8 {
-    match value {
-        .Null => 0
-        .Boolean(_) => 1
-        .Unsigned(_) => 2
-        .Signed(_) => 3
-        .Real(_) => 4
-        .Double(_) => 5
-        .OctetString(_) => 6
-        .Text(_) => 7
-        .BitString { .. } => 8
-        .Enumerated(_) => 9
-        .Date { .. } => 10
-        .Time { .. } => 11
-        .Object(_) => 12
-        _ => 255
-    }
-}
-
 priv fn property_values(object: FakeObject, number: u32) -> Option<Vec<Value>> {
     for property in object.properties {
         if property.number == number { return .Some(property.values.clone()) }

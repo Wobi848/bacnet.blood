@@ -45,7 +45,7 @@ programming language that asks them: it searches for devices, reads from them an
 - **Reads trend logs** (ReadRange): the whole log, the newest records, or a range: [trend logs](docs/trend-logs.md).
 - **Follows changes** (SubscribeCOV): a device reports an object when it changes, for a limited time: [change of value](docs/cov.md).
 - **Reads alarms, receives event notifications, acknowledges** (GetEventInformation, event notifications, AcknowledgeAlarm): [alarms and events](docs/alarms.md).
-- **Reads schedules and calendars**, typed with their wildcards, and says what value a schedule has at a moment: [schedules](docs/schedules.md).
+- **Reads and writes schedules and calendars**, typed with their wildcards, checked before sending, and says what value a schedule has at a moment: [schedules](docs/schedules.md).
 - **Shows names, not numbers**: `description` and not `28`, `°C` and not `62`, `in-alarm` and not a bit string, as pure functions: [names](docs/names.md).
 - **Writes only when told.** `Client.write` (WriteProperty, with a priority) and `Client.release` change one property of one device, only when you call them; nothing else in the library changes a value in a device.
 - **Finds devices** on this network, behind routers, and through a BBMD from another subnet.
@@ -246,7 +246,7 @@ you can `match` on them; `error.show()` gives a sentence for a person. The list 
 ## Limits
 
 - **Writing is one property of one device at a time**: no WritePropertyMultiple, no other service that changes a device, no
-  write of a structure (a value with context tags). No SubscribeCOVProperty or event logs yet; schedules and calendars are read, never written; alarms are read, received and acknowledged, never configured.
+  write of a structure (a value with context tags). No SubscribeCOVProperty or event logs yet; schedules and calendars are written only as far as [schedules](docs/schedules.md) says; alarms are read, received and acknowledged, never configured.
 - **No BACnet/SC, MS/TP or IPv6.** Only BACnet/IP over IPv4.
 - **No independent router has answered it yet.** Routers were checked as bytes, in memory, and against a router made of `socat`
   and a shell script; the bacnet-stack 1.8.0 that was tried has no router program.

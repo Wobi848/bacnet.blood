@@ -1,0 +1,215 @@
+namespace bacnet
+
+// Client.write_schedule and Client.write_calendar against a device in memory (simulated/schedule_writes_tests.blood).
+
+/// A device that takes 50 octets of APDU at most: a week or the exceptions do not fit one request, a day does.
+fn narrow_device() -> Device {
+    Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(50) }
+}
+
+/// What a write came to: the report as words ("1:accepted 2:refused ..."), or the error, and the frames that were sent.
+fn schedule_written(behaviour: SimWriter, device: Device, schedule: Schedule, part: SchedulePart) -> (str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.ScheduleWriter(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        word = try {
+            report_text(client.write_schedule(device, schedule, part)?)
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    (word, frames_sent(move log))
+}
+
+fn report_text(report: WriteReport) -> str {
+    let words: Vec<str> = []
+    for piece in report.pieces {
+        let place = if piece.index is .Some(index) { "$index" } else { "whole" }
+        let state = match piece.state {
+            .Accepted => "accepted"
+            .Unconfirmed => "unconfirmed"
+            .Refused(error) => "refused (${error.show()})"
+            .NotSent => "not sent"
+        }
+        words.push("$place: $state")
+    }
+    std.text.join(words, ", ")
+}
+
+/// The parameters of a request frame: what follows the four octets of its APDU header.
+fn parameters_of_frame(frame: Vec<u8>) -> Vec<u8> {
+    frame[apdu_start(frame.view_of()) + 4..frame.len()].to_vec()
+}
+
+test "one day of the week is one request with the octets of the standard" {
+    let (word, frames) = schedule_written(.Accepts, schedule_device(), working_schedule(), .Day(2))
+    assert word == "2: accepted"
+    assert frames.len() == 1
+    let expected = b"\x0c\x04\x40\x00\x01\x19\x7b\x29\x02\x3e".to_vec()
+    expected.append_cloned(working_day())
+    expected.append_cloned(b"\x3f".to_vec())
+    assert parameters_of_frame(frames[0].clone()) == expected
+}
+
+test "the effective period and the default value are written whole, in one request each" {
+    let schedule = working_schedule()
+    schedule.effective_period = .Some(DateRange { start: CalendarDate { year: 126, month: 1, day: 1, weekday: 255 }, end: CalendarDate { year: 126, month: 12, day: 31, weekday: 255 } })
+    schedule.default_value = .Some(Value.Real(15.0))
+    let (period, frames) = schedule_written(.Accepts, schedule_device(), schedule, .EffectivePeriod)
+    assert period == "whole: accepted" && frames.len() == 1
+    let (default, more) = schedule_written(.Accepts, schedule_device(), schedule, .DefaultValue)
+    assert default == "whole: accepted" && more.len() == 1
+}
+
+test "a week that does not fit one request is written day by day, and every day is told" {
+    let (word, frames) = schedule_written(.Accepts, narrow_device(), working_schedule(), .Week)
+    assert word == "1: accepted, 2: accepted, 3: accepted, 4: accepted, 5: accepted, 6: accepted, 7: accepted"
+    assert frames.len() == 7
+}
+
+test "a write in pieces that is refused in the middle says what was written and what was not" {
+    let (word, frames) = schedule_written(.RefusesIndex(4), narrow_device(), working_schedule(), .Week)
+    assert word == "1: accepted, 2: accepted, 3: accepted, 4: refused (error class property, code write-access-denied), 5: not sent, 6: not sent, 7: not sent"
+    // the sixth and seventh were never sent
+    assert frames.len() == 4
+}
+
+test "a piece that is not answered is unconfirmed, is not repeated, and stops the write" {
+    let (word, frames) = schedule_written(.SilentAtIndex(3), narrow_device(), working_schedule(), .Week)
+    assert word == "1: accepted, 2: accepted, 3: unconfirmed, 4: not sent, 5: not sent, 6: not sent, 7: not sent"
+    assert frames.len() == 3
+}
+
+fn schedule_with_exceptions(count: u64) -> Schedule {
+    let schedule = working_schedule()
+    for _ in 0..count { schedule.exceptions.push(christmas_event()) }
+    schedule
+}
+
+// the device of these tests holds three exceptions
+
+test "exceptions that grow get their length first, then each element from the last" {
+    let (word, frames) = schedule_written(.Accepts, narrow_device(), schedule_with_exceptions(4), .Exceptions)
+    assert word == "0: accepted, 4: accepted, 3: accepted, 2: accepted, 1: accepted"
+    // the first request is the read of the length, then the five writes
+    assert frames.len() == 6
+    assert parameters_of_frame(frames[1].clone()) == b"\x0c\x04\x40\x00\x01\x19\x26\x29\x00\x3e\x21\x04\x3f".to_vec()
+}
+
+test "exceptions that stay as many get their elements and no length" {
+    let (word, _) = schedule_written(.Accepts, narrow_device(), schedule_with_exceptions(3), .Exceptions)
+    assert word == "1: accepted, 2: accepted, 3: accepted"
+}
+
+test "exceptions that shrink get their elements first and the length last" {
+    let (word, frames) = schedule_written(.Accepts, narrow_device(), schedule_with_exceptions(2), .Exceptions)
+    assert word == "1: accepted, 2: accepted, 0: accepted"
+    assert parameters_of_frame(frames[3].clone()) == b"\x0c\x04\x40\x00\x01\x19\x26\x29\x00\x3e\x21\x02\x3f".to_vec()
+}
+
+test "a device that refuses the length at the end is told: the elements were written, the last ones are there twice" {
+    let (word, _) = schedule_written(.RefusesIndex(0), narrow_device(), schedule_with_exceptions(2), .Exceptions)
+    assert word == "1: accepted, 2: accepted, 0: refused (error class property, code write-access-denied)"
+}
+
+test "a device that refuses the length of a longer array has nothing written" {
+    let (word, frames) = schedule_written(.RefusesIndex(0), narrow_device(), schedule_with_exceptions(4), .Exceptions)
+    assert word == "0: refused (error class property, code write-access-denied), 4: not sent, 3: not sent, 2: not sent, 1: not sent"
+    // the read of the length and the one refused write
+    assert frames.len() == 2
+}
+
+test "when the length of the array cannot be had nothing is written and the call fails" {
+    let (word, frames) = schedule_written(.Unreadable, narrow_device(), schedule_with_exceptions(2), .Exceptions)
+    assert word == Error.NoAnswer.show()
+    for frame in frames { assert !is_write_property(frame.view_of()) }
+}
+
+test "an answer that cannot be read is not a refusal: the piece may have been written" {
+    let (word, frames) = schedule_written(.Garbled, narrow_device(), working_schedule(), .Week)
+    assert word == "1: unconfirmed, 2: not sent, 3: not sent, 4: not sent, 5: not sent, 6: not sent, 7: not sent"
+    assert frames.len() == 1
+}
+
+test "a device that refuses a whole write has it said once, and the same for a silent one" {
+    let (refused, _) = schedule_written(.RefusesAll, schedule_device(), working_schedule(), .Week)
+    assert refused == "whole: refused (error class property, code write-access-denied)"
+    let (silent, frames) = schedule_written(.Silent, schedule_device(), working_schedule(), .Week)
+    assert silent == "whole: unconfirmed" && frames.len() == 1
+}
+
+test "what is known to be wrong is not sent: nothing leaves, and the error names the element" {
+    let wrong = working_schedule()
+    wrong.weekly[2] = [time_of_day(7, 0, 0, 0), time_of_day(6, 0, 0, 0)]
+    let (word, frames) = schedule_written(.Accepts, schedule_device(), wrong, .Week)
+    assert word == "weekly-schedule, element 3, change 2: a change before the one that comes first in the list"
+    assert frames.is_empty()
+    let incomplete = working_schedule()
+    incomplete.complete = false
+    let (said, none) = schedule_written(.Accepts, schedule_device(), incomplete, .Day(1))
+    assert said == "weekly-schedule: not read whole, so writing it back would delete what could not be read"
+    assert none.is_empty()
+}
+
+test "an element that does not fit a request, a device that is no unicast address and an object that is no schedule send nothing" {
+    let long_day = working_schedule()
+    long_day.weekly[0] = [change_at(hour.to_u8(), 0, Value.Real(1.0)) for hour in 0..9]
+    let (large, frames) = schedule_written(.Accepts, narrow_device(), long_day, .Day(1))
+    assert large == Error.TooLarge.show() && frames.is_empty()
+    let everywhere = Device { id: object_of(8, PLANT_INSTANCE), address: std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), 47808), station: .None, max_apdu: .None }
+    let (broadcast, sent) = schedule_written(.Accepts, everywhere, working_schedule(), .Day(1))
+    assert broadcast == Error.OutOfRange.show() && sent.is_empty()
+    let other = working_schedule()
+    other.object = object_of(0, 1)
+    let (not_one, _) = schedule_written(.Accepts, schedule_device(), other, .Day(1))
+    assert not_one == Error.OutOfRange.show()
+}
+
+/// What `Client.write_calendar` came to as words, and the frames that were sent.
+fn calendar_written(behaviour: SimWriter, device: Device, calendar: Calendar) -> (str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.ScheduleWriter(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        word = try {
+            match client.write_calendar(device, calendar)? {
+                .Accepted => "accepted"
+                .Unconfirmed => "unconfirmed"
+            }
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    (word, frames_sent(move log))
+}
+
+fn holidays(count: u64) -> Calendar {
+    let dates: Vec<CalendarEntry> = []
+    for day in 1..=count { dates.push(CalendarEntry.Date(CalendarDate { year: 126, month: 5, day: day.to_u8(), weekday: 255 })) }
+    Calendar { object: object_of(6, 1), dates, present_value: .None, complete: true }
+}
+
+test "the date list of a calendar is written whole in one request" {
+    let (word, frames) = calendar_written(.Accepts, schedule_device(), holidays(3))
+    assert word == "accepted" && frames.len() == 1
+    assert parameters_of_frame(frames[0].clone()) == b"\x0c\x01\x80\x00\x01\x19\x17\x3e\x0c\x7e\x05\x01\xff\x0c\x7e\x05\x02\xff\x0c\x7e\x05\x03\xff\x3f".to_vec()
+}
+
+test "a date list that does not fit is an error and nothing is sent, never a cut list" {
+    let (word, frames) = calendar_written(.Accepts, narrow_device(), holidays(20))
+    assert word == Error.TooLarge.show() && frames.is_empty()
+}
+
+test "a calendar that was not read whole is not written back, and a device's refusal or silence is told" {
+    let incomplete = holidays(2)
+    incomplete.complete = false
+    let (said, frames) = calendar_written(.Accepts, schedule_device(), incomplete)
+    assert said == "date-list: not read whole, so writing it back would delete what could not be read" && frames.is_empty()
+    let (refused, _) = calendar_written(.RefusesAll, schedule_device(), holidays(2))
+    assert refused == Error.Device { class: 2, code: 40 }.show()
+    let (silent, sent) = calendar_written(.Silent, schedule_device(), holidays(2))
+    assert silent == "unconfirmed" && sent.len() == 1
+}

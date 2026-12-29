@@ -4,7 +4,7 @@
 # Schedule with an empty week and a Calendar with no dates). bacnetio's own local web server is the independent reader.
 #
 #   - `bacnet_reader schedule` must show the week of each device as bacnetio reads it, day by day, with the same times
-#     and values, and as many exceptions (neither device has one: nothing here writes an exception).
+#     and values, and as many exceptions (neither device has one at first).
 #   - The value that the reader works out for the device's own clock must be the Present_Value that the device itself
 #     reports for the schedule, in both devices.
 #   - With --at the value is that of hand-written cases (a change counts from its own second on; Friday night does not go
@@ -15,8 +15,12 @@
 #     the reader says so in the device's words. An object that is neither a schedule nor a calendar is refused without
 #     sending anything.
 #
+#   - Writing (the end of the script): `schedule-day` and `schedule-exception` write a Monday and an exception to both devices
+#     and bacnetio reads them back; without --yes nothing is written. The Calendar of bacnet-stack refuses its dates
+#     (write-access-denied) and the plant has no Calendar: both refusals are shown in the device's words.
+#
 # Everything runs in a network namespace of its own (`unshare -Urn`), in two: see tests/devices.sh. Only the simulators are
-# written to (by bacnetio, once, the Saturday of the plant); there is no other device on this network.
+# written to (by bacnetio, once, the Saturday of the plant; by the reader, a Monday and an exception); there is no other device on this network.
 #
 # Usage: tests/schedules.sh   (the variables of tests/devices.sh say where the simulators are)
 set -eu
@@ -186,3 +190,45 @@ grep -q "unknown-object" "$work/err" || fail "the plant has no calendar, and the
 if timeout 60 "$reader" schedule "$inner_ip" analog-input,1 --bind "$outer_ip" --port 47808 >"$work/none" 2>"$work/err"; then fail "an analog input was taken for a schedule"; fi
 grep -q "schedule" "$work/err" || fail "an object that is no schedule is not refused in plain words: $(cat "$work/err")"
 echo "ok: an object that is missing or no schedule is refused in words"
+
+# --- writing -----------------------------------------------------------------------------------
+# The reader writes a Monday and an exception to both devices, and bacnetio (the independent reader) says what they hold. What
+# the devices refuse is said as it is: bacnet-stack does not let the dates of its Calendar be written (write-access-denied),
+# and the plant has no Calendar.
+# written TEST COMMAND...: runs the command of the reader, which must succeed, and keeps what it said in $work/said
+written() {
+    local port=$1 verb=$2
+    shift 2
+    timeout 60 "$reader" "$verb" "$inner_ip" "$@" --bind "$outer_ip" --port "$port" >"$work/said" 2>"$work/err" || fail "$verb $* at port $port failed: $(cat "$work/said" "$work/err")"
+}
+
+for device in "1001 47808 21.5 20 16" "3001 47811 - null null"; do
+    set -- $device
+    id=$1 port=$2
+    # without --yes nothing is written (the stack's schedule has no value but null to take the type from, so null it is)
+    bacnetio_get "$id" "$port" objects/17/1/schedule "$work/$id.start.json"
+    written "$port" schedule-day schedule,1 monday "06:00=null"
+    grep -q "^will write" "$work/said" && ! grep -q "^after" "$work/said" || fail "device $id: a write without --yes shows no plan, or writes: $(cat "$work/said")"
+    grep -q "nothing was written" "$work/err" || fail "device $id: a write without --yes does not say that nothing was written"
+    bacnetio_get "$id" "$port" objects/17/1/schedule "$work/$id.before.json"
+    [ "$(bacnetio_week "$work/$id.before.json" | sed -n 1p)" = "$(bacnetio_week "$work/$id.start.json" | sed -n 1p)" ] || fail "device $id: Monday changed without --yes"
+    # a Monday, accepted, and read back by bacnetio
+    written "$port" schedule-day schedule,1 monday "06:00=$4,18:00=$5" --yes
+    grep -q "^element 1	accepted" "$work/said" || fail "device $id: the Monday was not accepted: $(cat "$work/said")"
+    bacnetio_get "$id" "$port" objects/17/1/schedule "$work/$id.after.json"
+    [ "$(bacnetio_week "$work/$id.after.json" | sed -n 1p)" = "06:00:00 $4|18:00:00 $5" ] || fail "device $id: bacnetio reads '$(bacnetio_week "$work/$id.after.json" | sed -n 1p)' as Monday, not what was written"
+    # one exception, added at the end, and read back
+    written "$port" schedule-exception schedule,1 "00:00=$5" --date 2026-12-25 --priority 3 --yes
+    bacnetio_get "$id" "$port" objects/17/1/schedule "$work/$id.exception.json"
+    [ "$(jq '.exceptions | length' "$work/$id.exception.json")" -eq 1 ] || fail "device $id: bacnetio does not read the exception that was written: $(cat "$work/$id.exception.json")"
+    show "$port" schedule,1 >"$work/$id.after"
+    grep -q "priority 3" "$work/$id.after" && grep -q "2026-12-25" "$work/$id.after" || fail "device $id: the reader does not show the exception it wrote: $(cat "$work/$id.after")"
+    echo "ok: device $id takes a Monday and an exception from the reader; bacnetio reads them"
+done
+
+# the dates of a calendar: bacnet-stack refuses them, in its words, and nothing is changed; the plant has no calendar
+if timeout 60 "$reader" calendar-dates "$inner_ip" calendar,1 "2026-12-25" --yes --bind "$outer_ip" --port 47811 >"$work/said" 2>"$work/err"; then fail "bacnet-stack took the dates of its calendar"; fi
+grep -q "write-access-denied" "$work/said" "$work/err" || fail "the refusal of the calendar of bacnet-stack is not in the device's words: $(cat "$work/said" "$work/err")"
+if timeout 60 "$reader" calendar-dates "$inner_ip" calendar,1 "2026-12-25" --yes --bind "$outer_ip" --port 47808 >"$work/said" 2>"$work/err"; then fail "the plant took a calendar it does not have"; fi
+grep -q "unknown-object" "$work/err" || fail "the plant has no calendar, and the reader does not say so: $(cat "$work/err")"
+echo "ok: the dates of a calendar are refused in the device's words (bacnet-stack: write-access-denied; the plant has no calendar)"

@@ -87,7 +87,7 @@ test "a write the device refuses fails with its error, one it rejects or aborts 
                 Error.Device { class, code } => if class == 2 && code == 40 { "refused" } else { "other" }
                 Error.Rejected { reason } => if reason == 9 { "rejected" } else { "other" }
                 Error.Aborted { reason } => if reason == 4 { "aborted" } else { "other" }
-                Error.NoAnswer | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => "other"
+                Error.NoAnswer | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } | Error.InvalidSchedule { .. } => "other"
                 std.sys.IoError { .. } => "network"
             }
             assert seen == expected
