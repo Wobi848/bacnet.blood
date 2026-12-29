@@ -106,12 +106,29 @@ priv struct Link {
     priv port: u16
 }
 
+/// What could not be read, as one sentence.
+priv fn problems_text(problems: Vec<bacnet.Problem>) -> str {
+    std.text.join([problem.show() for problem in problems], "; ")
+}
+
+/// What the library would refuse to write is refused here, with its words, before the dry run says what it would do: the
+/// dry run makes the same checks as the write.
+priv fn schedule_checked(schedule: bacnet.Schedule, part: bacnet.SchedulePart, device: bacnet.Device) fails { Refusal } {
+    let checked = try schedule.check_write(part, device)
+    if checked is .Err(error) { fail Refusal { reason: "nothing is written: ${error.show()}" } }
+}
+
+priv fn calendar_checked(calendar: bacnet.Calendar, device: bacnet.Device) fails { Refusal } {
+    let checked = try calendar.check_write(device)
+    if checked is .Err(error) { fail Refusal { reason: "nothing is written: ${error.show()}" } }
+}
+
 /// The schedule as it is, read whole: the command writes it back with one part changed, so a schedule with something
 /// that could not be read is not touched.
 priv fn schedule_read_whole(mut client: bacnet.Client, device: bacnet.Device, id: bacnet.ObjectId) -> bacnet.Schedule needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error, Refusal } {
     let reading = client.read_schedule(device, id)?
     if !reading.schedule.complete {
-        fail Refusal { reason: "the schedule could not be read whole (${std.text.join([problem.show() for problem in reading.problems], "; ")}), so writing it would delete what could not be read; nothing is written" }
+        fail Refusal { reason: "the schedule could not be read whole (${problems_text(reading.problems)}), so writing it would delete what could not be read; nothing is written" }
     }
     reading.schedule.clone()
 }
@@ -138,10 +155,13 @@ priv fn report_rows(report: bacnet.WriteReport) -> u8 needs { std.sys.Stdio } fa
     if report.is_done() { 0 } else { 1 }
 }
 
-/// The schedule as the device holds it now, or `.None` and the reason on stderr.
+/// The schedule as the device holds it now, or `.None` and the reason on stderr; one that cannot be read whole is not shown
+/// as if a part of it were all of it.
 priv fn schedule_again(mut client: bacnet.Client, device: bacnet.Device, id: bacnet.ObjectId) -> Option<bacnet.Schedule> needs { std.sys.Stdio, bacnet.Wire } {
     let failure = try {
-        return .Some(client.read_schedule(device, id)?.schedule.clone())
+        let reading = client.read_schedule(device, id)?
+        if reading.schedule.complete { return .Some(reading.schedule.clone()) }
+        "it could not be read whole (${problems_text(reading.problems)}), so nothing of it is shown"
     } catch {
         std.sys.IoError { .. } => "network error"
         error => error.show()
@@ -174,6 +194,7 @@ priv fn carry_out_day(id: bacnet.ObjectId, weekday: u8, typed: str, link: Link, 
         write_row(["before", weekday_name(position), changes_text(schedule.weekly[position].clone())])?
         schedule.weekly[position] = changes.clone()
         write_row(["will write", id.show(), "weekly-schedule", weekday_name(position), changes_text(changes)])?
+        schedule_checked(schedule, .Day(weekday), device)?
         if !yes {
             std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
             return 0
@@ -235,7 +256,12 @@ priv fn carry_out_exception(id: bacnet.ObjectId, period: bacnet.ExceptionPeriod,
             write_row(["before", "${schedule.exceptions.len()} exceptions"])?
             schedule.exceptions.push(event.clone())
         }
+        if position is .None && schedule.exceptions.len() > 1 {
+            write_row(["the array is written whole, so the ${schedule.exceptions.len() - 1} exceptions that the schedule has are written again, unchanged, with the new one:"])?
+            for old in 0..schedule.exceptions.len() - 1 { write_row(exception_row("written again", old + 1, schedule.exceptions[old].clone()))? }
+        }
         write_row(exception_row("will write", number, event))?
+        schedule_checked(schedule, part, device)?
         if !yes {
             std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
             return 0
@@ -280,12 +306,13 @@ priv fn carry_out_dates(object: str, typed: str, link: Link, yes: bool) -> u8 ne
         let device = client.identify(target)?
         let reading = client.read_calendar(device, id)?
         if !reading.calendar.complete {
-            fail Refusal { reason: "the calendar could not be read whole (${std.text.join([problem.show() for problem in reading.problems], "; ")}), so writing it would delete what could not be read; nothing is written" }
+            fail Refusal { reason: "the calendar could not be read whole (${problems_text(reading.problems)}), so writing it would delete what could not be read; nothing is written" }
         }
         let calendar = reading.calendar.clone()
         write_row(["before", dates_text(calendar.dates)])?
         calendar.dates = dates
         write_row(["will write", id.show(), "date-list", dates_text(calendar.dates)])?
+        calendar_checked(calendar, device)?
         if !yes {
             std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
             return 0
@@ -305,7 +332,9 @@ priv fn dates_text(dates: Vec<bacnet.CalendarEntry>) -> str {
 /// The dates of the calendar as the device holds them now, or why they cannot be read.
 priv fn dates_again(mut client: bacnet.Client, device: bacnet.Device, id: bacnet.ObjectId) -> str needs { bacnet.Wire } {
     try {
-        dates_text(client.read_calendar(device, id)?.calendar.dates.clone())
+        let reading = client.read_calendar(device, id)?
+        if !reading.calendar.complete { return "(could not be read whole: ${problems_text(reading.problems)}; so its dates are not shown)" }
+        dates_text(reading.calendar.dates)
     } catch {
         bacnet.Error.NoAnswer => "(no answer)"
         std.sys.IoError { .. } => "(network error)"

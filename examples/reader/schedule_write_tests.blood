@@ -53,3 +53,43 @@ test "the type of a schedule is the first value that is not Null" {
     schedule.default_value = .None
     assert sample_value(schedule) is .None
 }
+
+fn plant_device() -> bacnet.Device fails { bacnet.ObjectIdError } {
+    bacnet.Device { id: bacnet.ObjectId.new(8, 5)?, address: std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([10, 0, 0, 5]), 47808), station: .None, max_apdu: .None }
+}
+
+fn schedule_refusal(changes: str, priority: u8) -> str fails { bacnet.ObjectIdError } {
+    let id = bacnet.ObjectId.new(17, 1)?
+    let schedule = bacnet.Schedule {
+        object: id, effective_period: .None, weekly: [[], [], [], [], [], [], []], exceptions: [], default_value: .None, controls: [],
+        priority_for_writing: .None, present_value: .None, reliability: .None, out_of_service: .None, complete: true
+    }
+    let typed = changes_of(changes, bacnet.Value.Real(1.0)) ?? []
+    schedule.exceptions = [bacnet.SpecialEvent { period: .Dates(.Date(bacnet.CalendarDate { year: 126, month: 12, day: 25, weekday: 255 })), changes: typed, priority }]
+    try {
+        schedule_checked(schedule, .Exceptions, plant_device())?
+        "accepted"
+    } catch {
+        Refusal { reason } => reason
+        _ => ?
+    }
+}
+
+test "the dry run refuses what the write refuses, in the library's words" {
+    assert schedule_refusal("06:00=1,18:00=2", 3)? == "accepted"
+    assert schedule_refusal("18:00=1,06:00=2", 3)? == "nothing is written: exception-schedule, element 1, change 2: a change before the one that comes first in the list"
+    assert schedule_refusal("06:00=1", 17)? == "nothing is written: exception-schedule, element 1: a priority that is not 1 to 16"
+}
+
+test "a date that cannot exist and a range that ends before it starts are refused in a dry run, as is a date list that is too large" {
+    let id = bacnet.ObjectId.new(6, 1)?
+    let calendar = bacnet.Calendar { object: id, dates: [], present_value: .None, complete: true }
+    for text in ["2026-02-30", "2026-12-25..2026-12-24"] {
+        calendar.dates = (entries_of(text) ?? [])
+        assert (try calendar_checked(calendar, plant_device()?)) is .Err(Refusal { .. })
+    }
+    calendar.dates = (entries_of("2026-12-25") ?? [])
+    assert (try calendar_checked(calendar, plant_device()?)) is .Ok(_)
+    calendar.dates = (entries_of(std.text.join(["2026-12-25" for _ in 0..100], ",")) ?? [])
+    assert (try calendar_checked(calendar, plant_device()?)) is .Err(Refusal { .. })
+}
