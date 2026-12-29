@@ -65,8 +65,9 @@ does not use it.
 tests/simulators.sh
 ```
 
-builds the examples `bacnet_reader` and `mstp_check`, then runs twelve parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh` and `tests/mstp.sh`. It takes
+builds the examples `bacnet_reader`, `mstp_check` and `bacnet_device`, then runs fourteen parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh` and `tests/mstp.sh`. `tests/serving.sh` turns it round: the
+device of `examples/device` is found and read by bacnetio, by `bacnet_reader` and by the client programs of bacnet-stack. It takes
 about two minutes (one silencing is left to run out). It first lists everything this machine lacks, then stops.
 
 What it needs:
@@ -76,6 +77,7 @@ What it needs:
 | `unshare`, `nsenter`, `ip`, `ss` (util-linux, iproute2), `socat`, `stty` (coreutils), `awk`, `od`, `timeout`, `curl` | the namespaces, the networks in them, real broadcasts, the checks | your package manager; `unshare -Urn true` has to work, so unprivileged user and network namespaces have to be allowed |
 | the simulators of [bacnetio](https://github.com/Wobi848/bacnetio): `examples/simulated_plant`, `examples/simulated_controller`, `examples/simulated_mstp` and `bacnetio`, built | two simulated devices, and the reference that `scan` and `read` are compared with | clone the repository and build them with Rust (`cargo build --bin bacnetio --example simulated_plant --example simulated_controller --example simulated_mstp`); the folder to give is its `target/debug` |
 | [bacnet-stack](https://github.com/bacnet-stack/bacnet-stack) 1.8.0, its server `bacserv` built | a third device (and, in `tests/subnets.sh`, a BBMD) written by someone else | check out the tag `bacnet-stack-1.8.0` and build the server there (`make -C apps server`); the folder to give is the repository folder, which then holds `bin/bacserv` |
+| optional: the client programs `bin/bacwi`, `bin/bacwh`, `bin/bacrp`, `bin/bacrpm` of the same bacnet-stack | the second half of `tests/serving.sh`; without them it says that it is skipped | `make -C apps whois readprop readpropm` in its folder or a copy of it; 1.8.0 has no such rule for `whohas` (`bacwh`), add one like that of `whois` |
 | optional: the MS/TP programs `bin/mstpcap` and `bin/router-mstp` of the same bacnet-stack | the last part of `tests/mstp.sh`; without them it says that it is skipped | `make mstpcap` and `make router-mstp` in the bacnet-stack folder (or a copy of it) |
 | optional: the router program of the same bacnet-stack, and `nft` (nftables) | `tests/routers.sh`, a router written by someone else; without them that part says that it is skipped | see [The router program](#the-router-program) |
 
