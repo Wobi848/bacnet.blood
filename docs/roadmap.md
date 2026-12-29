@@ -51,10 +51,10 @@ README names what it can and cannot do, and a review found nothing open.
 | 4 Whole networks | BBMD and foreign device, Who-Is ranges, Who-Has, routers, several requests at once | done |
 | 5 Writing | WriteProperty with priority, and release (Null); only what the caller asks for, never by itself | done |
 | 7 Living data | ReadRange for trend logs, COV subscriptions, alarms and events (read, receive, acknowledge), reading schedules and calendars (done) | done |
-| 6 A simulated device for your tests | `bacnet.Fake`: a public simulated device (and network) that users put under their own tests | after 7 |
+| 6 A simulated device for your tests | `bacnet.Fake`: a public simulated network with devices that users put under their own tests (search, read, ReadPropertyMultiple, writes with a priority array, silent, late, refusing, small APDU; no COV, alarms, trend logs or schedules yet) | done |
 | Open | MS/TP (serial port, exact timing); BACnet/SC (Blood's TLS has no client certificates) | - |
 
-Milestones 1 to 4 are in version 0.1.0; milestone 5 and milestone 7 (trend logs, COV, alarms, reading schedules) are in the next one. The controller of bacnetio and the server of bacnet-stack answer
+Milestones 1 to 4 are in version 0.1.0; milestone 5, milestone 6 and milestone 7 (trend logs, COV, alarms, reading schedules) are in the next one. The controller of bacnetio and the server of bacnet-stack answer
 Who-Has as independent checks. No independent router was at hand: the installed bacnet-stack 1.8.0 has only its
 server built, so the reader's `routers` is checked against a router made of `socat` and a shell script, and the
 standard's bytes in the unit tests. Building the router program of bacnet-stack (run only, its source not read)
@@ -85,7 +85,7 @@ Later, in no order yet:
 
 Big pieces, each with a plan of its own first:
 
-- **Being a device**: offering values of one's own to the network (a server). `bacnet.Fake` is a start for it.
+- **Being a device**: offering values of one's own to the network (a server). `bacnet.Fake` is not that: it answers only what a client of this library asks, in memory, and opens nothing.
 - **MS/TP** over a serial port: whether plain Blood is exact enough in time has to be tried first.
 - **BACnet/SC**: waits until Blood's TLS takes client certificates. The library stays plain Blood, without C.
 

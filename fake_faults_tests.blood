@@ -1,0 +1,128 @@
+/// The devices of `Fake` that misbehave on request: silent, without ReadPropertyMultiple, late, with a small APDU.
+namespace bacnet
+
+/// A device with `count` analog inputs, each with a name.
+fn device_with_sensors(fake: Fake, count: u32) -> Device fails { Error } {
+    let device = fake.add_device(300, "Floor 3")?
+    for number in 1..=count {
+        fake.add_object(device, object_of(0, number), "Sensor $number", Value.Real(20.0))?
+    }
+    device
+}
+
+test "a silent device is not found and does not answer, and a device beside it still does" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let quiet = device_with_sensors(fake, 1)?
+    let other = fake.add_device(21, "DDC_#21")?
+    fake.set_behaviour(quiet, .Silent)?
+    provide { Wire.Fake(fake) } {
+        let found = search(address(255), .Broadcast, WAIT_NS)?
+        assert found.len() == 1 && found[0].id == other.id
+        let client = Client.new()
+        assert failure_text(mut client, quiet, object_of(0, 1), PROPERTY_PRESENT_VALUE) == "no answer"
+    }
+}
+
+test "a device without ReadPropertyMultiple rejects it, and the client reads the same values one by one" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let device = device_with_sensors(fake, 3)?
+    fake.set_behaviour(device, .NoReadMultiple)?
+    provide { Wire.Fake(fake) } {
+        // ReadPropertyMultiple for present-value of analog input 1, invoke 5: Reject, unrecognized service
+        Wire.send(device.address, b"\x81\x0a\x00\x13\x01\x04\x00\x05\x05\x0e\x0c\x00\x00\x00\x01\x1e\x09\x55\x1f")?
+        assert Wire.receive(1)? is .Some(answer) && answer.frame == b"\x81\x0a\x00\x09\x01\x00\x60\x05\x09".to_vec()
+        let client = Client.new()
+        let list = client.list_objects(device)?
+        let entries = client.read_entries(device, list.objects, OBJECTS_PER_REQUEST)?
+        assert entries.len() == 4 && entries[3].name == .Some("Sensor 3")
+        assert entries[3].problems.is_empty()
+    }
+}
+
+test "a device that answers late is waited for, in the fake's time only" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let device = device_with_sensors(fake, 1)?
+    fake.set_behaviour(device, .Late(1_500_000_000))?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        // the first attempt (one second) runs out, the answer comes during the second
+        assert client.read_name(device, object_of(0, 1))? == "Sensor 1"
+        assert Wire.now() == 1_500_000_000
+    }
+}
+
+test "a device that answers later than every attempt waits for is not answered" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let device = device_with_sensors(fake, 1)?
+    fake.set_behaviour(device, .Late(10_000_000_000))?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert failure_text(mut client, device, object_of(0, 1), PROPERTY_PRESENT_VALUE) == "no answer"
+        assert Wire.now() == 3_000_000_000
+    }
+}
+
+test "a device with a small APDU says so, takes the long list in segments and is read completely" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let device = device_with_sensors(fake, 30)?
+    fake.set_behaviour(device, .SmallApdu(50))?
+    provide { Wire.Fake(fake) } {
+        let found = search(address(255), .Broadcast, WAIT_NS)?
+        assert found.len() == 1 && found[0].max_apdu == .Some(50)
+        let client = Client.new()
+        let list = client.list_objects(found[0])?
+        assert list.objects.len() == 31
+        let entries = client.read_entries(found[0], list.objects, OBJECTS_PER_REQUEST)?
+        assert entries.len() == 31 && entries[30].name == .Some("Sensor 30") && entries[30].problems.is_empty()
+    }
+}
+
+test "the first segment of an answer is a segment of 50 octets at most, and it waits for the SegmentACK" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let device = device_with_sensors(fake, 30)?
+    fake.set_behaviour(device, .SmallApdu(50))?
+    provide { Wire.Fake(fake) } {
+        let whole_list = read_property(.None, 9, device.id, PROPERTY_OBJECT_LIST, .None)
+        Wire.send(device.address, whole_list.view_of())?
+        // ComplexACK, segmented, more follow, sequence 0, window 1, ReadProperty
+        assert Wire.receive(1)? is .Some(first) && first.frame.len() <= 50 + 6
+            && first.frame[6] == 0x3c && first.frame[7] == 9 && first.frame[8] == 0 && first.frame[9] == 1 && first.frame[10] == 12
+        assert Wire.receive(1)? is .None
+        // the SegmentACK for segment 0 brings segment 1
+        Wire.send(device.address, b"\x81\x0a\x00\x0a\x01\x00\x40\x09\x00\x01")?
+        assert Wire.receive(1)? is .Some(second) && second.frame[8] == 1
+    }
+}
+
+test "an answer that does not fit the APDU is aborted for a client that takes no segments" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let device = device_with_sensors(fake, 30)?
+    fake.set_behaviour(device, .SmallApdu(50))?
+    provide { Wire.Fake(fake) } {
+        // ReadProperty of the object list of device 300, invoke 9, without the bit that accepts segments
+        Wire.send(device.address, b"\x81\x0a\x00\x11\x01\x04\x00\x05\x09\x0c\x0c\x02\x00\x01\x2c\x19\x4c")?
+        assert Wire.receive(1)? is .Some(answer) && answer.frame == b"\x81\x0a\x00\x09\x01\x00\x71\x09\x01".to_vec()
+    }
+}
+
+test "a request longer than the APDU of the device is rejected for a buffer overflow" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let device = device_with_sensors(fake, 30)?
+    fake.set_behaviour(device, .SmallApdu(50))?
+    provide { Wire.Fake(fake) } {
+        let long_request = std.bytes.Bytes.new()
+        long_request.push_bytes(b"\x81\x0a\x00\x4d\x01\x04\x00\x05\x05\x0e\x0c\x00\x00\x00\x01\x1e")
+        for _ in 0..30 { long_request.push_bytes(b"\x09\x55") }
+        long_request.push_byte(0x1f)
+        Wire.send(device.address, long_request.view_of())?
+        assert Wire.receive(1)? is .Some(answer) && answer.frame == b"\x81\x0a\x00\x09\x01\x00\x60\x05\x01".to_vec()
+    }
+}

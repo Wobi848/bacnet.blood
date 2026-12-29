@@ -1,0 +1,177 @@
+/// A network in memory with devices that a test names in a few lines: test equipment for the programs of
+/// people who use this library. No socket, no capability, no real time. It is no BACnet device and no
+/// server; see docs/fake.md for what it does and what it does not.
+namespace bacnet
+
+priv const FAKE_PORT: u16 = 47808
+priv const MAX_FAKE_DEVICES: u64 = 250
+
+/// A write the fake accepted, as the test can look at it afterwards.
+pub struct Written {
+    /// The instance of the device that was written to.
+    pub device: u32
+    pub object: ObjectId
+    pub property: u32
+    pub index: Option<u32>
+    pub values: Vec<Value>
+    pub priority: Option<u8>
+}
+
+/// A reply on its way to the client, and when (by the fake's clock) it arrives.
+priv struct Due {
+    priv at: u64
+    priv datagram: Datagram
+}
+
+/// An answer that goes out segment by segment, as the client acknowledges them.
+priv struct SegmentedAnswer {
+    priv from: std.sys.SocketAddr
+    priv invoke: u8
+    priv service: u8
+    priv octets: Vec<u8>
+    priv size: u64
+}
+
+priv struct FakeState {
+    priv devices: Vec<FakeDevice>
+    priv queue: Vec<Due>
+    priv segmented: Vec<SegmentedAnswer>
+    priv written: Vec<Written>
+    /// The fake's own clock, in nanoseconds: it moves only when the client waits for a datagram.
+    priv now: u64
+}
+
+/// The handle of a network in memory. Build it with `add_device` and the calls after it, give it to a test with
+/// `provide { Wire.Fake(fake) } { .. }`, and end it with `Fake.close`; the first line after `Fake.new()` is
+/// `defer Fake.close(move fake)`, because a handle that is not closed is refused by the compiler.
+pub linear struct Fake {
+    priv state: std.sync.Shared<std.sync.Mutex<FakeState>>
+}
+
+pub fn Fake.new() -> Fake {
+    Fake { state: std.sync.Shared.new_mutex<FakeState>(FakeState { devices: [], queue: [], segmented: [], written: [], now: 0 }) }
+}
+
+/// Ends the fake and frees what it holds.
+pub fn Fake.close(move fake: Fake) {
+    let Fake { state } = move fake
+    match std.sync.Shared.try_unwrap_mutex<FakeState>(move state) {
+        .Ok(_) => {}
+        .Err(handle) => std.sync.Shared.release_mutex<FakeState>(move handle)
+    }
+}
+
+/// Adds a device with this instance and name. It sits at 192.0.2.1, 192.0.2.2 and on, port 47808, in the order they
+/// are added (`Device.address` says which). The device handle is what the client's calls take.
+pub fn Fake.add_device(fake: Fake, instance: u32, name: str) -> Device fails { Error } {
+    let id = ObjectId.new(DEVICE_TYPE, instance) catch { _ => fail Error.OutOfRange }
+    std.sync.Shared.with_mutex<FakeState, Result<Device, Error>>(fake.state) { mut state =>
+        if state.devices.len() >= MAX_FAKE_DEVICES { return .Err(Error.OutOfRange) }
+        for known in state.devices { if known.id == id { return .Err(Error.OutOfRange) } }
+        let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, (state.devices.len() + 1).to_u8()]), FAKE_PORT)
+        state.devices.push(new_device(id, name, address))
+        .Ok(Device { id, address, station: .None, max_apdu: .None })
+    }?
+}
+
+/// The handle's own kind of mistake: the device is not one of this fake (or was never added), or the object is
+/// there already, or a value cannot be written. Nothing is changed.
+priv fn device_place(state: FakeState, device: Device) -> Option<u64> {
+    for place in 0..state.devices.len() {
+        if state.devices[place].id == device.id { return .Some(place) }
+    }
+    .None
+}
+
+/// Whether the values can be sent as application values: what the fake holds, it has to be able to answer.
+priv fn check_writable(values: Vec<Value>) fails { Error } {
+    let scratch = std.bytes.Bytes.new()
+    for value in values { push_value(mut scratch, value)? }
+}
+
+priv fn add_to_device(fake: Fake, device: Device, change: |mut FakeDevice| -> Result<(), Error>) fails { Error } {
+    std.sync.Shared.with_mutex<FakeState, Result<(), Error>>(fake.state) { mut state =>
+        let .Some(place) = device_place(state, device) else { return .Err(Error.OutOfRange) }
+        let working = state.devices[place].clone()
+        let outcome = change(mut working)
+        if outcome is .Ok(_) { state.devices[place] = working }
+        outcome
+    }?
+}
+
+/// Adds an object with its name and present value. A read of the present value answers `present_value`; a write to it
+/// is taken (and refused for an input: analog, binary and multi-state).
+pub fn Fake.add_object(fake: Fake, device: Device, object: ObjectId, name: str, present_value: Value) fails { Error } {
+    check_writable([present_value.clone()])?
+    add_to_device(fake, device) { mut held =>
+        if object_index(held, object) is .Some(_) { return .Err(Error.OutOfRange) }
+        held.objects.push(plain_object(object, name, [FakeProperty { number: PROPERTY_PRESENT_VALUE, values: [present_value.clone()] }]))
+        .Ok(())
+    }?
+}
+
+/// Adds an object with a priority array, like an output: reading its present value gives the value of the highest priority
+/// that holds one, or `relinquish_default`; a write at a priority sets that slot, and a Null releases it.
+pub fn Fake.add_commandable(fake: Fake, device: Device, object: ObjectId, name: str, relinquish_default: Value) fails { Error } {
+    check_writable([relinquish_default.clone()])?
+    add_to_device(fake, device) { mut held =>
+        if object_index(held, object) is .Some(_) { return .Err(Error.OutOfRange) }
+        let slots: Vec<Value> = []
+        for _ in 0..PRIORITY_SLOTS { slots.push(Value.Null) }
+        held.objects.push(FakeObject { id: object, name: name.clone(), properties: [FakeProperty { number: PROPERTY_RELINQUISH_DEFAULT, values: [relinquish_default.clone()] }], held: .Some(slots) })
+        .Ok(())
+    }?
+}
+
+/// Sets a property of an object that was added (the values it answers), or adds the property.
+pub fn Fake.set_property(fake: Fake, device: Device, object: ObjectId, property: u32, values: Vec<Value>) fails { Error } {
+    check_writable(values)?
+    add_to_device(fake, device) { mut held =>
+        let .Some(place) = object_index(held, object) else { return .Err(Error.OutOfRange) }
+        for known in 0..held.objects[place].properties.len() {
+            if held.objects[place].properties[known].number == property {
+                held.objects[place].properties[known].values = values.clone()
+                return .Ok(())
+            }
+        }
+        held.objects[place].properties.push(FakeProperty { number: property, values: values.clone() })
+        .Ok(())
+    }?
+}
+
+/// Makes the device refuse a property of an object, in a read and in a write, with an Error PDU of this class and code
+/// (for example class 2, code 27: read-access-denied).
+pub fn Fake.refuse(fake: Fake, device: Device, object: ObjectId, property: u32, class: u64, code: u64) fails { Error } {
+    add_to_device(fake, device) { mut held =>
+        held.refusals.push(Refusal { object, property, class, code })
+        .Ok(())
+    }?
+}
+
+/// How the device behaves from now on. A `SmallApdu` below 50 octets is `Error.OutOfRange`.
+pub fn Fake.set_behaviour(fake: Fake, device: Device, behaviour: Behaviour) fails { Error } {
+    if behaviour is .SmallApdu(octets) && octets < MIN_APDU_OCTETS { fail Error.OutOfRange }
+    add_to_device(fake, device) { mut held =>
+        held.behaviour = behaviour
+        .Ok(())
+    }?
+}
+
+/// The writes the fake accepted so far, in order. A write that a device refused is not in it.
+pub fn Fake.written(fake: Fake) -> Vec<Written> {
+    std.sync.Shared.with_mutex<FakeState, Vec<Written>>(fake.state) { mut state => state.written.clone() }
+}
+
+/// The fake as a network: what a client sends goes to the devices, what they answer is what it hears next. Time is the
+/// fake's own and moves only while the client waits, so a timeout costs no real time. It needs no capability and opens no socket.
+pub layer Wire.Fake(fake: Fake): Wire {
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<FakeState, ()>(fake.state) { mut state => serve(mut state, to, frame) }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<FakeState, Option<Datagram>>(fake.state) { mut state => next_reply(mut state, timeout_ns) }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<FakeState, u64>(fake.state) { mut state => state.now }
+    }
+}

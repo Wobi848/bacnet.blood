@@ -1,0 +1,163 @@
+/// The simulated devices of `Fake`, read through the client: search, ReadProperty, ReadPropertyMultiple, the
+/// object list, and what a test cannot see of the wire (the frames, the clock).
+namespace bacnet
+
+/// Two devices: a plant with three objects and a small one with one.
+fn two_devices(fake: Fake) -> (Device, Device) fails { Error } {
+    let plant = fake.add_device(1001, "AHU-01")?
+    let small = fake.add_device(21, "DDC_#21")?
+    fake.add_object(plant, object_of(0, 1), "Supply air temp", Value.Real(21.5))?
+    fake.add_object(plant, object_of(5, 2), "Filter alarm", Value.Enumerated(1))?
+    fake.add_object(plant, object_of(2, 4), "Setpoint", Value.Real(20.0))?
+    fake.add_object(small, object_of(0, 1), "Room temp", Value.Real(19.0))?
+    (plant, small)
+}
+
+test "a search finds every device of the fake, by instance" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (plant, small) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        let devices = search(address(255), .Broadcast, WAIT_NS)?
+        assert devices.len() == 2
+        assert devices[0].id.instance() == 21 && devices[0].address == small.address
+        assert devices[1].id.instance() == 1001 && devices[1].address == plant.address
+        assert plant.address != small.address
+    }
+}
+
+test "a search with a range of instances finds only the devices in it" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (_, _) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        let query = Query.everyone().in_range(InstanceRange.new(100, 2000)?)
+        let devices = search_for(address(255), .Broadcast, query, WAIT_NS)?
+        assert devices.len() == 1 && devices[0].id.instance() == 1001
+    }
+}
+
+test "a search of a network the devices are not in finds nothing" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (_, _) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        let query = Query.everyone().in_network(RemoteNetwork.new(42, DEFAULT_HOPS)?)
+        assert search_for(address(255), .Broadcast, query, WAIT_NS)?.is_empty()
+    }
+}
+
+test "a device is identified by its address" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (plant, _) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let found = client.identify(plant.address)?
+        assert found.id == plant.id && found.address == plant.address
+    }
+}
+
+test "names and present values are read" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (plant, small) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert client.read_name(plant, plant.id)? == "AHU-01"
+        assert client.read_name(plant, object_of(0, 1))? == "Supply air temp"
+        assert Value.show_list(client.read(plant, object_of(0, 1), PROPERTY_PRESENT_VALUE, .None)?) == "21.5"
+        assert Value.show_list(client.read(small, object_of(0, 1), PROPERTY_PRESENT_VALUE, .None)?) == "19.0"
+    }
+}
+
+test "an unknown object and an unknown property are refused as a device refuses them" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (plant, _) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert failure_text(mut client, plant, object_of(0, 9), PROPERTY_PRESENT_VALUE) == "error class object, code unknown-object"
+        assert failure_text(mut client, plant, object_of(0, 1), 4000) == "error class property, code unknown-property"
+    }
+}
+
+test "ReadPropertyMultiple answers each property, with the error for one that is not there" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (plant, _) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let wanted: Vec<PropertyRef> = [
+            PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }
+            PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }
+            PropertyRef { property: 4000, index: .None }
+        ]
+        let results = client.read_many(plant, [ReadSpec { object: object_of(0, 1), properties: wanted }, ReadSpec { object: object_of(0, 9), properties: [PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }] }])?
+        assert results.len() == 2 && results[0].object == object_of(0, 1)
+        assert results[0].results.len() == 3
+        assert outcome_text(results[0].results[0].outcome) == "Supply air temp" && outcome_text(results[0].results[1].outcome) == "21.5"
+        assert outcome_text(results[0].results[2].outcome) == "error class property, code unknown-property"
+        assert outcome_text(results[1].results[0].outcome) == "error class object, code unknown-object"
+    }
+}
+
+test "the object list holds the device first, then the objects in the order they were added" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (plant, _) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let list = client.list_objects(plant)?
+        assert list.objects == [plant.id, object_of(0, 1), object_of(5, 2), object_of(2, 4)]
+        let entries = client.read_entries(plant, list.objects, OBJECTS_PER_REQUEST)?
+        assert entries.len() == 4 && entries[2].name == .Some("Filter alarm")
+    }
+}
+
+test "a request to an address that is no device of the fake is not answered, and the wait costs no real time" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (_, _) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let nobody = Device { id: ANY_DEVICE, address: address(77), station: .None, max_apdu: .None }
+        assert failure_text(mut client, nobody, object_of(0, 1), PROPERTY_PRESENT_VALUE) == "no answer"
+        assert Wire.now() == Options.default().timeout_ns * Options.default().attempts
+    }
+}
+
+test "the frames are the ones of the standard: an I-Am and a ReadProperty answer, octet by octet" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (plant, small) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        Wire.send(address(255), who_is(.Broadcast).view_of())?
+        // BVLC, NPDU, I-Am 1001 (octets from clause 16.10), max APDU 1476, segmented both, vendor 15
+        assert Wire.receive(1)? is .Some(heard) && heard.from == plant.address
+            && heard.frame == b"\x81\x0a\x00\x14\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x00\x21\x0f".to_vec()
+        // the second device answers the same search
+        assert Wire.receive(1)? is .Some(other) && other.from == small.address
+        Wire.send(plant.address, b"\x81\x0a\x00\x11\x01\x04\x00\x05\x09\x0c\x0c\x00\x00\x00\x01\x19\x55")?
+        assert Wire.receive(1)? is .Some(answer)
+            && answer.frame == b"\x81\x0a\x00\x17\x01\x00\x30\x09\x0c\x0c\x00\x00\x00\x01\x19\x55\x3e\x44\x41\xac\x00\x00\x3f".to_vec()
+    }
+}
+
+/// The text of what a read of one property comes to when it fails, "no answer" included.
+fn failure_text(mut client: Client, device: Device, object: ObjectId, property: u32) -> str needs { Wire } {
+    try {
+        let _ = client.read(device, object, property, .None)?
+        "answered"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+fn outcome_text(outcome: Outcome) -> str {
+    match outcome {
+        .Values(values) => Value.show_list(values)
+        .Failed(error) => error.show()
+    }
+}

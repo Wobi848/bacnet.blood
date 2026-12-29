@@ -63,6 +63,43 @@ fn read_entries_of_many_devices(mut client: bacnet.Client, mut jobs: Vec<bacnet.
     }
 }
 
+fn valve_is_open(mut client: bacnet.Client, device: bacnet.Device, valve: bacnet.ObjectId) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let values = client.read(device, valve, bacnet.PROPERTY_PRESENT_VALUE, .None)?
+    values.len() == 1 && values[0] is .Real(percent) && percent > 0.0
+}
+
+test "the valve is open once something is written to it" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    let valve = bacnet.ObjectId.new(1, 1)?
+    fake.add_commandable(plant, valve, "Heating valve", bacnet.Value.Real(0.0))?
+    provide { bacnet.Wire.Fake(fake) } {
+        let client = bacnet.Client.new()
+        assert !valve_is_open(mut client, plant, valve)?
+        client.write(plant, valve, bacnet.PROPERTY_PRESENT_VALUE, .None, [bacnet.Value.Real(35.0)], .Some(8))?
+        assert valve_is_open(mut client, plant, valve)?
+    }
+}
+
+test "a silent device and a refused property are tried in a few lines" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    let sensor = bacnet.ObjectId.new(0, 1)?
+    fake.add_object(plant, sensor, "Supply air temp", bacnet.Value.Real(21.5))?
+    fake.refuse(plant, sensor, bacnet.PROPERTY_PRESENT_VALUE, 2, 27)?
+    provide { bacnet.Wire.Fake(fake) } {
+        let client = bacnet.Client.new()
+        assert client.read_name(plant, sensor)? == "Supply air temp"
+        let refused = try { bacnet.Value.show_list(client.read(plant, sensor, bacnet.PROPERTY_PRESENT_VALUE, .None)?) } catch { std.sys.IoError { .. } => "network", error => error.show() }
+        assert refused == "error class property, code read-access-denied"
+        fake.set_behaviour(plant, .Silent)?
+        let silent = try { client.read_name(plant, sensor)? } catch { std.sys.IoError { .. } => "network", error => error.show() }
+        assert silent == "no answer"
+    }
+}
+
 test "the router example lists the router that answers in memory" {
     provide { Wire.Heard([Datagram { from: address(2), frame: router_frame([42, 7]) }]) } {
         let found = list_routers(WAIT_NS)?
@@ -307,6 +344,7 @@ priv fn documents() -> Vec<str> {
         "docs/alarms.md"
         "docs/blood-notes.md"
         "docs/cov.md"
+        "docs/fake.md"
         "docs/features.md"
         "docs/first-issues.md"
         "docs/install.md"

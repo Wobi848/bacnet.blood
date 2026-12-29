@@ -4,6 +4,19 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+A simulated network for your own tests, `bacnet.Fake` (test equipment: no socket, no capability, no real time; no BACnet device and no server):
+
+- `Fake.new`, `Fake.close`, `Fake.add_device`, `Fake.add_object`, `Fake.add_commandable`, `Fake.set_property`, `Fake.refuse`,
+  `Fake.set_behaviour` and `Fake.written` build and inspect a network in memory; `Wire.Fake(fake)` provides it as a layer of `Wire`.
+  Its devices answer Who-Is (with a range), ReadProperty, ReadPropertyMultiple, the object list and WriteProperty with a real
+  priority array and release. Time is the fake's own. New public names: `Fake`, `Written`, `Behaviour` (`Normal`, `Silent`,
+  `NoReadMultiple`, `Late`, `SmallApdu` with segments) and `PROPERTY_PRIORITY_ARRAY`, `PROPERTY_RELINQUISH_DEFAULT`.
+- Missing and said so in `docs/fake.md`: COV, alarms, trend logs and schedules, Who-Has, routers, BBMDs, answers that are wrong on purpose.
+- `docs/fake.md`, a first example in `docs/testing.md` and one in the README, all compiled and run by `readme_tests.blood`.
+  The tests of this library use the fake for silent devices and for writes (`write_property_tests.blood` and others); the comparison
+  with the reference devices is unchanged.
+- No public name was renamed or removed.
+
 Schedules and calendars, only reading (writing them is not there yet):
 
 - `Client.read_schedule` and `Client.read_calendar` read a Schedule (type 17) and a Calendar (type 6) as typed values

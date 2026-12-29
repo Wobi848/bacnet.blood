@@ -38,6 +38,9 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   answers are not taken for the answer to the next request.
 - Encode and decode messages with no socket at all (`who_is`, `read_property`, `parse`), and run the
   client over any network you provide, such as one in memory.
+- Test your own program without a device: `Fake`, a network in memory with devices that answer a search, ReadProperty,
+  ReadPropertyMultiple and WriteProperty (with a priority array), and can be silent, late, refuse a property, lack
+  ReadPropertyMultiple or have a small APDU; it needs no capability and is no BACnet device ([fake](fake.md)).
 - Report failures as values you can match on (`Error`), never as texts.
 
 ## What it cannot do
@@ -69,4 +72,6 @@ Shown as such (never guessed), or ignored:
   they are and their long answers are put together from segments, but they are never read one by one (the
   standard allows only ReadPropertyMultiple for them): a device that cannot answer them gives a failed
   `Outcome` for them, and an answer of more than `MAX_ANSWER_OCTETS` is `TooLarge`.
+- **The fake has no COV, alarms, trend logs or schedules**, no Who-Has, routers or BBMD, and does not misbehave on
+  purpose beyond the few behaviours it names ([fake](fake.md#what-is-missing)).
 - IPv6.

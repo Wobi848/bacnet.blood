@@ -1,0 +1,141 @@
+/// What the devices of `Fake` do with a datagram the client sends, and which datagram the client hears next.
+namespace bacnet
+
+/// Sends `frame` to the client from `device`, as that device's behaviour lets it: not at all when it is silent, late when it is slow.
+priv fn deliver(mut state: FakeState, device: FakeDevice, move frame: Vec<u8>) {
+    if device.behaviour is .Silent { return }
+    let delay: u64 = if device.behaviour is .Late(nanoseconds) { nanoseconds } else { 0 }
+    state.queue.push(Due { at: state.now + delay, datagram: Datagram { from: device.address, frame } })
+}
+
+/// What the devices of the fake do with the datagram `frame` sent to `to`.
+priv fn serve(mut state: FakeState, to: std.sys.SocketAddr, frame: [u8]) {
+    let .Some(request) = read_request(frame) else { return }
+    if request.network is .Some(number) && number != NETWORK_BROADCAST { return }
+    for place in 0..state.devices.len() {
+        let device = state.devices[place].clone()
+        if request.asked is .WhoIs { low, high } {
+            if (request.is_broadcast || device.address == to) && is_in_range(device, low, high) { deliver(mut state, device, i_am_frame(device)) }
+        } else if device.address == to {
+            answer_request(mut state, place, request)
+        }
+    }
+}
+
+priv fn is_in_range(device: FakeDevice, low: Option<u32>, high: Option<u32>) -> bool {
+    let instance = device.id.instance()
+    if low is .Some(first) && instance < first { return false }
+    if high is .Some(last) && instance > last { return false }
+    true
+}
+
+/// The device at `place` answers a request that is addressed to it.
+priv fn answer_request(mut state: FakeState, place: u64, request: FakeRequest) {
+    let device = state.devices[place].clone()
+    if request.apdu_octets > apdu_limit(device) && !(request.asked is .SegmentAcknowledged { .. }) {
+        deliver(mut state, device, reject_frame(request.invoke, REJECT_REASON_BUFFER_OVERFLOW))
+        return
+    }
+    match request.asked {
+        .Read { object, property, index } => answer_read(mut state, device, request, object, property, index)
+        .ReadMany(specs) => answer_read_many(mut state, device, request, specs)
+        .Write { object, property, index, values, priority } => answer_write(mut state, place, request, object, property, index, values, priority)
+        .SegmentAcknowledged { sequence } => send_segment(mut state, device, request.invoke, sequence + 1)
+        _ => {}
+    }
+}
+
+priv fn answer_read(mut state: FakeState, device: FakeDevice, request: FakeRequest, object: ObjectId, property: u32, index: Option<u32>) {
+    match fake_read(device, object, property, index) {
+        .Values(values) => send_answer(mut state, device, request, READ_PROPERTY, read_octets(resolved_object(device, object), property, index, values))
+        .Denied { class, code } => deliver(mut state, device, error_frame(request.invoke, READ_PROPERTY, class, code))
+    }
+}
+
+priv fn answer_read_many(mut state: FakeState, device: FakeDevice, request: FakeRequest, specs: Vec<ReadSpec>) {
+    if device.behaviour is .NoReadMultiple {
+        deliver(mut state, device, reject_frame(request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
+        return
+    }
+    send_answer(mut state, device, request, READ_PROPERTY_MULTIPLE, read_many_octets(device, specs))
+}
+
+priv fn answer_write(mut state: FakeState, place: u64, request: FakeRequest, object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>, priority: Option<u8>) {
+    let device = state.devices[place].clone()
+    let changed = device.clone()
+    match fake_write(mut changed, object, property, index, values, priority) {
+        .Done => {
+            state.devices[place] = changed
+            state.written.push(Written { device: device.id.instance(), object: resolved_object(device, object), property, index, values: values.clone(), priority })
+            deliver(mut state, device, simple_ack_frame(request.invoke, SERVICE_WRITE_PROPERTY))
+        }
+        .Denied { class, code } => deliver(mut state, device, error_frame(request.invoke, SERVICE_WRITE_PROPERTY, class, code))
+    }
+}
+
+/// The ComplexACK of `service` holding `octets`: whole, or its first segment when it does not fit the device's APDU and
+/// the client takes segments, or an Abort when it does not.
+priv fn send_answer(mut state: FakeState, device: FakeDevice, request: FakeRequest, service: u8, octets: Vec<u8>) {
+    let limit = apdu_limit(device)
+    if !needs_segments(octets.view_of(), limit) {
+        deliver(mut state, device, ack_frame(request.invoke, service, octets.view_of()))
+        return
+    }
+    if !request.takes_segments {
+        deliver(mut state, device, abort_frame(request.invoke, ABORT_REASON_BUFFER_OVERFLOW))
+        return
+    }
+    // a request that is sent again starts its answer again
+    let others: Vec<SegmentedAnswer> = []
+    for known in state.segmented {
+        if known.from != device.address || known.invoke != request.invoke { others.push(known.clone()) }
+    }
+    others.push(SegmentedAnswer { from: device.address, invoke: request.invoke, service, octets: octets.clone(), size: segment_octets(limit) })
+    state.segmented = others
+    send_segment(mut state, device, request.invoke, 0)
+}
+
+/// Segment `number` of the answer in progress to `invoke`, which is done with when it was the last.
+priv fn send_segment(mut state: FakeState, device: FakeDevice, invoke: u8, number: u64) {
+    for place in 0..state.segmented.len() {
+        let job = state.segmented[place].clone()
+        if job.from != device.address || job.invoke != invoke { continue }
+        let .Some(frame) = segment_frame(invoke, job.service, job.octets.view_of(), job.size, number) else { return }
+        deliver(mut state, device, frame)
+        if segment_frame(invoke, job.service, job.octets.view_of(), job.size, number + 1) is .None { forget_segments(mut state, place) }
+        return
+    }
+}
+
+priv fn forget_segments(mut state: FakeState, place: u64) {
+    let others: Vec<SegmentedAnswer> = []
+    for other in 0..state.segmented.len() {
+        if other != place { others.push(state.segmented[other].clone()) }
+    }
+    state.segmented = others
+}
+
+/// The reply that arrives first within `timeout_ns` of the fake's clock (the one sent first, when two arrive together), with
+/// the clock moved to its arrival; or `.None` with the clock moved to the end of the wait.
+priv fn next_reply(mut state: FakeState, timeout_ns: u64) -> Option<Datagram> {
+    let deadline = state.now + timeout_ns
+    let first: Option<u64> = .None
+    for place in 0..state.queue.len() {
+        let at = state.queue[place].at
+        if at > deadline { continue }
+        if first is .Some(chosen) && state.queue[chosen].at <= at { continue }
+        first = .Some(place)
+    }
+    let .Some(chosen) = first else {
+        state.now = deadline
+        return .None
+    }
+    let reply = state.queue[chosen].clone()
+    let waiting: Vec<Due> = []
+    for place in 0..state.queue.len() {
+        if place != chosen { waiting.push(state.queue[place].clone()) }
+    }
+    state.queue = waiting
+    if reply.at > state.now { state.now = reply.at }
+    .Some(reply.datagram)
+}
