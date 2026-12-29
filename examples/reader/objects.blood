@@ -84,10 +84,20 @@ priv fn words_of(entry: bacnet.Entry, object: bacnet.ObjectId, units: Vec<Unit>)
     words
 }
 
+/// Says why there are no units and goes on without them.
+priv fn no_units(why: str) -> Vec<Unit> needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bacnet_reader: the units cannot be read: ${bacnet.printable_text(why)}")
+    []
+}
+
 /// A line for each entry: the object, the name, the present value, and the present value in words (the first three
-/// are what the reader always wrote; scripts read those).
-priv fn write_entries(mut client: bacnet.Client, device: bacnet.Device, entries: Vec<bacnet.Entry>) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
-    let units = read_units(mut client, device, entries)?
+/// are what the reader always wrote; scripts read those). When the
+/// units cannot be read, stderr says so and the values, which are what was asked for, go without.
+priv fn write_entries(mut client: bacnet.Client, device: bacnet.Device, entries: Vec<bacnet.Entry>) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError } {
+    let units: Vec<Unit> = try { read_units(mut client, device, entries)? } catch {
+        std.sys.IoError { path, kind } => no_units(network_problem(kind, path))
+        error => no_units(error.show())
+    }
     for entry in entries {
         report_problems(entry.problems)
         if entry.object is .Some(object) {

@@ -212,10 +212,16 @@ priv fn hex(octets: [u8]) -> str {
     text
 }
 
+/// How many bits a bit string has; none when a value built by hand names more unused bits than there are.
+priv fn bit_count(octets: Vec<u8>, unused: u8) -> u64 {
+    let bits = octets.len() * 8
+    if unused.to_u64() > bits { 0 } else { bits - unused.to_u64() }
+}
+
 /// The bits as 0 and 1, leaving out the unused ones at the end.
 priv fn show_bits(octets: Vec<u8>, unused: u8) -> str {
     let text = ""
-    for position in 0..octets.len() * 8 - unused.to_u64() {
+    for position in 0..bit_count(octets, unused) {
         let set = octets[position / 8] >> (7 - position % 8).to_u8() & 1 == 1
         std.text.push(mut text, if set { "1" } else { "0" })
     }

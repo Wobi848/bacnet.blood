@@ -56,7 +56,7 @@ priv fn holds_binary_state(object_type: u32, property: u32) -> bool {
 priv fn show_named_bits(property: u32, octets: Vec<u8>, unused: u8) -> Option<str> {
     if !holds_named_bits(property) { return .None }
     let names: Vec<str> = []
-    for position in 0..octets.len() * 8 - unused.to_u64() {
+    for position in 0..bit_count(octets, unused) {
         let is_set = octets[position / 8] >> (7 - position % 8).to_u8() & 1 == 1
         if is_set { names.push(named_bit(property, position) ?? "bit $position") }
     }

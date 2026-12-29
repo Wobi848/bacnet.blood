@@ -194,14 +194,19 @@ part of the repository (they are throwaway, Python and `sh`); this is what they 
    Every key of bacnetio's symbol table is a unit of the crate (no typing mistake on either side). The numbers that the repository had
    already used against the simulators and bacnet-stack (`PROPERTY_*` constants) agree with the table by name. The names that the author of
    `resolve.rs` wrote beside its numbers (51 of them) agree with the property table, apart from three shortened comments and `command`, below.
-3. **Mutation**: a test is seen failing when two error names, a symbol or the property of a state are swapped in a table.
+3. **Compared with a second, independent source**: the MIT-licensed Python package `bacpypes3` 0.2.2, which keeps tables of its own
+   (`basetypes.py`, `primitivedata.py`, `apdu.py`; read as text by a script, only numbers and names). All 486 properties, 269 units, 18 enumerations, 46 services,
+   65 object types, 8 error classes, 146 of the 151 error codes and all reject and abort reasons of the tables are there under the same number. No two
+   numbers are swapped. What differs is spelling: `kelvin` for `degrees-kelvin`, `subordinate` for `slave` (the newest edition), `max-manager` for `max-master`.
+   Not in the second source, and so from one source only: the error codes 1, 6, 12, 15 and 28 (old codes of security).
+4. **Mutation**: a test is seen failing when two error names, a symbol or the property of a state are swapped in a table.
 
 What the two sources could not settle, and what was decided:
 
 - **bacnetio is not independent for names and numbers**: it takes them from the same crate and only adds symbols and its own choice of
-  which property it shows as what. So the properties, the units and the enumerations have one source for number and name, checked against
-  itself (the comments of `resolve.rs`, the numbers in the tests of the crates, the constants of this repository) and by reading the
-  generated tables against the standard; a table typed from a second source is not there.
+  which property it shows as what. The independent comparison is step 3.
+- **Property 133**: the crate has the old name `log-enable`, bacpypes3 the present one, `enable`; the table says `enable`.
+- **Newer numbers** that only bacpypes3 has (units from 47823, properties from 4194304 for BACnet/SC, error codes from 152) are left out and stay numbers.
 - **Property 417**: the crate calls it `COMMAND_NP` (a Rust-side suffix), `resolve.rs` writes `command` beside the number. The table says
   `command`.
 - **Segmentation** (property 107): the crate names the four values `both`, `transmit`, `receive`, `none`, which are Rust names; the standard

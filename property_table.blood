@@ -133,7 +133,7 @@ priv fn property_name_up_to_255(property: u32) -> Option<str> {
         130 => .Some("event-time-stamps")
         131 => .Some("log-buffer")
         132 => .Some("log-device-object-property")
-        133 => .Some("log-enable")
+        133 => .Some("enable")
         134 => .Some("log-interval")
         135 => .Some("maximum-value")
         136 => .Some("minimum-value")

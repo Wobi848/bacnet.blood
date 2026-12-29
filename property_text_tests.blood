@@ -73,6 +73,12 @@ test "a bit string of a property without bit names is shown as it is" {
     assert bits.show_property(ANALOG_INPUT, 512) == "bits 1010"
 }
 
+test "a bit string built by hand with more unused bits than it has is shown without bits" {
+    let empty = Value.BitString { unused: 4, octets: [] }
+    assert empty.show() == "bits "
+    assert empty.show_property(ANALOG_INPUT, PROPERTY_STATUS_FLAGS) == "none"
+}
+
 priv fn status(first_octet: u8, bits: u8) -> str {
     Value.BitString { unused: 8 - bits, octets: [first_octet] }.show_property(ANALOG_INPUT, PROPERTY_STATUS_FLAGS)
 }
