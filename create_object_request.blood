@@ -70,7 +70,7 @@ priv fn take_create_object_error(frame: [u8], mut at: u64, invoke: u8) -> Answer
     if at < frame.len() && frame[at] >> 4 == APPLICATION_ENUMERATED {
         let class = take_enumerated(frame, mut at)?
         let code = take_enumerated(frame, mut at)?
-        if at != frame.len() { fail BadMessage { why: "octets after a plain error of CreateObject" } }
+        if at != frame.len() { fail BadMessage { why: "octets after a plain error" } }
         return .CreateError { invoke, class, code, element: 0 }
     }
     take_bracket(frame, mut at, 0, .Opening)?

@@ -107,7 +107,7 @@ priv fn Client.read_max_apdu(mut client: Client, device: Device) -> Option<u64> 
         .Many(_) => .None
         .Done => .None
         .Page(_) | .File(_) => .None
-        .Events(_) | .Stopped { .. } | .Created(_) | .CreateRefused { .. } => .None
+        .Events(_) | .Stopped { .. } | .Created(_) | .ElementRefused { .. } => .None
         .Failed(_) => .None
     }
 }
@@ -122,7 +122,7 @@ pub fn Client.read(mut client: Client, device: Device, object: ObjectId, propert
         .Many(_) => fail unasked_answer()
         .Done => fail unasked_answer()
         .Page(_) | .File(_) => fail unasked_answer()
-        .Events(_) | .Stopped { .. } | .Created(_) | .CreateRefused { .. } => fail unasked_answer()
+        .Events(_) | .Stopped { .. } | .Created(_) | .ElementRefused { .. } => fail unasked_answer()
     }
 }
 

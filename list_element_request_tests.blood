@@ -1,0 +1,47 @@
+namespace bacnet
+
+priv fn list_octets(object: ObjectId, property: u32, index: Option<u32>, elements: ListElements) -> Vec<u8> fails { Error } {
+    list_element_parameters(object, property, index, elements)?
+}
+
+priv fn list_refusal(object: ObjectId, property: u32, elements: ListElements) -> str {
+    try {
+        let _ = list_element_parameters(object, property, .None, elements)?
+        "encoded"
+    } catch {
+        error => error.show()
+    }
+}
+
+test "the elements stand between the tags 3, after the object, the property and the index" {
+    let values = list_octets(object_of(19, 1), 7, .None, .Values([Value.Unsigned(2), Value.Unsigned(3)]))?
+    assert values.eq([0x0c, 0x04, 0xc0, 0x00, 0x01, 0x19, 7, 0x3e, 0x21, 2, 0x21, 3, 0x3f])
+    let indexed = list_octets(object_of(19, 1), 7, .Some(4), .Values([Value.Unsigned(2)]))?
+    assert indexed.eq([0x0c, 0x04, 0xc0, 0x00, 0x01, 0x19, 7, 0x29, 4, 0x3e, 0x21, 2, 0x3f])
+}
+
+test "calendar entries are written as the choice of clause 21" {
+    let day = CalendarDate { year: 126, month: 12, day: 25, weekday: UNSPECIFIED }
+    let week = WeekAndDay { month: 13, week_of_month: 6, weekday: 1 }
+    let dates = list_octets(object_of(6, 1), 23, .None, .Dates([.Date(day), .Range(DateRange { start: day, end: day }), .WeekAndDay(week)]))?
+    assert dates.eq([0x0c, 0x01, 0x80, 0x00, 0x01, 0x19, 23, 0x3e, 0x0c, 126, 12, 25, 255, 0x1e, 0xa4, 126, 12, 25, 255, 0xa4, 126, 12, 25, 255, 0x1f, 0x2b, 13, 6, 1, 0x3f])
+}
+
+test "no elements, a value that cannot be written, a date that does not exist and a wildcard instance are refused" {
+    let alarm = object_of(19, 1)
+    let none = Error.Unwritable { what: Unwritable.NoValue }.show()
+    assert list_refusal(alarm, 7, .Values([])) == none && list_refusal(alarm, 23, .Dates([])) == none
+    assert list_refusal(alarm, 7, .Values([.Tagged { number: 0, octets: [1] }])) == Error.Unwritable { what: Unwritable.ContextTagged }.show()
+    let good = CalendarDate { year: 126, month: 1, day: 1, weekday: UNSPECIFIED }
+    let bad = CalendarDate { year: 126, month: 15, day: 1, weekday: UNSPECIFIED }
+    assert list_refusal(object_of(6, 1), 23, .Dates([.Date(good), .Date(bad)])) == Error.InvalidSchedule { fault: .DateDoesNotExist, property: 23, element: .Some(2), change: .None }.show()
+    assert list_refusal(object_of(19, MAX_OBJECT_INSTANCE), 7, .Values([.Unsigned(1)])) == Error.OutOfRange.show()
+}
+
+test "the error of a list service names the first element that failed" {
+    for service in [ADD_LIST_ELEMENT, REMOVE_LIST_ELEMENT] {
+        let frame = to_client(.None, [0x50, 9, service, 0x0e, 0x91, 2, 0x91, 37, 0x0f, 0x19, 2])
+        let answer = try parse(frame.view_of())
+        assert answer is .Ok(incoming) && incoming.answer is .ListError { invoke: 9, class: 2, code: 37, element: 2 }
+    }
+}

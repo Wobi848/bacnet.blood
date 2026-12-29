@@ -1,0 +1,107 @@
+namespace bacnet
+
+priv fn list_word(mut client: Client, device: Device, adding: bool, elements: ListElements) -> str needs { Wire } {
+    try {
+        let outcome = if adding {
+            client.add_list_element(device, object_of(19, 1), PROPERTY_ALARM_VALUES_FOR_TESTS, .None, elements)?
+        } else {
+            client.remove_list_element(device, object_of(19, 1), PROPERTY_ALARM_VALUES_FOR_TESTS, .None, elements)?
+        }
+        match outcome {
+            .Accepted => "accepted"
+            .Refused { error, element } => if element is .Some(place) { "${error.show()} at element $place" } else { error.show() }
+            .Unconfirmed => "unconfirmed"
+        }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+priv const PROPERTY_ALARM_VALUES_FOR_TESTS: u32 = 7
+
+priv fn two_elements() -> ListElements { .Values([Value.Unsigned(2), Value.Unsigned(3)]) }
+
+/// The outcome of one change at a device that answers like a managed one, and the frames sent.
+priv fn list_change_on(behaviour: SimManaged, device: Device, adding: bool, elements: ListElements, attempts: u64) -> (str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Managed(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.write_attempts = attempts
+        word = list_word(mut client, device, adding, elements)
+    }
+    (word, frames_sent(move log))
+}
+
+priv fn list_refused_on(element: u8, adding: bool) -> str {
+    provide { Wire.Creating(.Refuses { element }) } {
+        let client = Client.new()
+        list_word(mut client, managed_device(), adding, two_elements())
+    }
+}
+
+test "adding is service 8 and removing service 9, one unicast frame each" {
+    for (adding, service) in [(true, 8u8), (false, 9u8)] {
+        let (word, frames) = list_change_on(.Accepts, managed_device(), adding, two_elements(), 1)
+        assert word == "accepted" && frames.len() == 1
+        assert frames[0][0..2].eq([0x81, 0x0a]) && frames[0][9] == service
+    }
+}
+
+test "a refusal names the first element that failed, counted from 1, and none that is not in the list" {
+    let refusal = Error.Device { class: 2, code: 37 }.show()
+    for adding in [true, false] {
+        assert list_refused_on(2, adding) == "$refusal at element 2"
+        for element in [0u8, 3, 255] { assert list_refused_on(element, adding) == refusal }
+    }
+}
+
+test "a plain error, a rejection and an abort" {
+    let (plain, _) = list_change_on(.Refuses, managed_device(), true, two_elements(), 1)
+    assert plain == Error.Device { class: 4, code: 26 }.show()
+    let (rejected, _) = list_change_on(.Rejects, managed_device(), false, two_elements(), 1)
+    assert rejected == Error.Rejected { reason: 9 }.show()
+    let (aborted, _) = list_change_on(.Aborts, managed_device(), true, two_elements(), 1)
+    assert aborted == Error.Aborted { reason: 4 }.show()
+}
+
+test "without an answer it is unconfirmed: sent once, more when the caller says more" {
+    for adding in [true, false] {
+        let (word, frames) = list_change_on(.Silent, managed_device(), adding, two_elements(), 1)
+        assert word == "unconfirmed" && frames.len() == 1
+        let (again, repeated) = list_change_on(.Silent, managed_device(), adding, two_elements(), 3)
+        assert again == "unconfirmed" && repeated.len() == 3 && repeated[0] == repeated[2]
+    }
+    let (strays, _) = list_change_on(.Strays, managed_device(), true, two_elements(), 1)
+    assert strays == "unconfirmed"
+    let (cut, _) = list_change_on(.Cut, managed_device(), true, two_elements(), 1)
+    assert cut != "accepted"
+}
+
+test "nothing goes to the wildcard device, a broadcast, a whole network, or too long for the device" {
+    let wildcard = Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }
+    let everyone = Device { id: object_of(8, 1), address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+    let network = Device { id: object_of(8, 1), address: plant_address(), station: .Some(Station { network: 5, address: [] }), max_apdu: .None }
+    for device in [everyone, network] {
+        let (word, frames) = list_change_on(.Accepts, device, true, two_elements(), 1)
+        assert word == Error.OutOfRange.show() && frames.len() == 0
+    }
+    let log = sent_nothing()
+    let word = provide { Wire.Managed(.Accepts), Wire.Recorded(log) } {
+        let client = Client.new()
+        try {
+            let _ = client.remove_list_element(wildcard, ANY_DEVICE, 7, .None, two_elements())?
+            "sent"
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    let unsent = frames_sent(move log)
+    assert word == Error.OutOfRange.show() && unsent.len() == 0
+    let small = Device { id: object_of(8, 1), address: plant_address(), station: .None, max_apdu: .Some(50) }
+    let long: ListElements = .Values([Value.Unsigned(1) for _ in 0..30])
+    let (large, none) = list_change_on(.Accepts, small, true, long, 1)
+    assert large == Error.TooLarge.show() && none.len() == 0
+}
