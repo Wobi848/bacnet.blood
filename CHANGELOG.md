@@ -6,6 +6,20 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 Nothing yet.
 
+## 0.4.1 - two faults of receiving and sending
+
+No public name or signature changed.
+
+### Fixed
+
+- **One datagram of more than 1500 octets, from anyone on the network, ended a running search or read** of `Wire.Udp` with an
+  `IoError`. It is skipped now, and a flood of them does not outlast the timeout. All versions before this one have the fault.
+- `Client.read_broadcast_table` and `Client.read_foreign_table` fail with `Error.TooLarge` for a table that is too long, as
+  documented, not with an `IoError`.
+- **MS/TP: an IPv6 address was taken for the whole trunk**, and the address of a host for the station of its last octet. `bacnet_mstp`
+  now refuses every address that `address_of` did not make (`IoError`, `.Invalid`), 255.255.255.255 too: use
+  `address_of(BROADCAST)`.
+
 ## 0.4.0 - MS/TP, files, and managing a device
 
 This version reaches devices on an RS-485 trunk (MS/TP), reads and writes files, and restarts, silences, backs up and changes the
