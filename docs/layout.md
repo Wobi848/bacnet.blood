@@ -46,10 +46,11 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `segment.blood` | putting the segments of an answer together |
 | | `device.blood` | `Device`, `Problem` |
 | network | `wire.blood` | the `Wire` service and its UDP layer `Wire.Udp`; the receive loop |
-| network (test equipment) | `fake.blood` | `Fake`, `Wire.Fake`, `Behaviour`, `Written`: simulated devices in memory for the tests of the users of the library |
-| | `fake_device.blood` | what a simulated device holds and how it answers a read or a write (pure) |
+| network (test equipment) | `fake.blood` | `Fake`, `Wire.Fake`, `Written`: simulated devices in memory for the tests of the users of the library |
+| | `fake_device.blood` | `Behaviour`, what a simulated device holds and how it answers a read or a write (pure) |
 | | `fake_request.blood` | the requests a simulated device understands, read from a frame |
 | | `fake_answer.blood` | the frames a simulated device sends, and its segments |
+| | `fake_cov.blood` | the subscriptions of the simulated devices, what they report and when, the changes a test asked for later |
 | | `fake_service.blood` | what the devices do with a datagram, and which one the client hears next |
 | | `fake_clock.blood` | the clock of a simulated device: what the two time services do to it (pure) |
 | client | `client.blood` | `Client`, `Options`, `Client.new`, `identify`, `read`, `read_name` |
@@ -82,7 +83,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `schedules.blood` | `Client.read_schedule`, `Client.read_calendar`, `Client.read_local_time`: by index and by position when a device cannot send a property whole |
 
 `examples/reader` is the command line, `examples/get_started` the program of the README, `examples/mstp_trial` the [trial of MS/TP](mstp.md). Tests sit beside the file they test as `*_tests.blood`; the in-memory
-networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
+networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood`, `fake_cov_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
 `readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`, `readme_cov_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `cov_property_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 

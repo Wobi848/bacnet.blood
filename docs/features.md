@@ -8,6 +8,9 @@ Part of the [README](../README.md); the short list of limits is there, the full 
 - Ask which routers there are and which networks each reaches (Who-Is-Router-To-Network, I-Am-Router-To-Network;
   a refusal of a router, Reject-Message-To-Network, is a result), and which device has an object, by its identifier or its
   name (Who-Has, I-Have), with the range and the network of a `Query`.
+- Find the router of one network (`find_router`: one, none or several; it never picks one of several), search that
+  network through it (`search_remote_network`) and identify a device behind a router (`Client.identify_behind`):
+  [other subnets](other-subnets.md).
 - Read from many devices at the same time over the one socket (no threads): one request open per device, at most eight
   devices at once (you can change that), and a silent device holds up only itself. Naming the devices of a search
   uses it: twenty silent devices cost three waves of three seconds, not a minute.
@@ -24,7 +27,8 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   range by position, sequence number or time ([trend logs](trend-logs.md)); read a range of any list property.
 - Read the records of an Event Log the same way (`Client.read_event_log`, `read_next_event_records`, the same `LogCursor`): each record is a time and a whole event notification, a log status or a clock change,
   and a notification that cannot be read is the problem of its record alone ([event logs](trend-logs.md#event-logs)).
-- Follow the changes of an object (SubscribeCOV: subscribe, renew, cancel; confirmed and unconfirmed notifications),
+- Follow the changes of an object or of one property (SubscribeCOV, SubscribeCOVProperty with an increment of your choice:
+  subscribe, renew, cancel; confirmed and unconfirmed notifications),
   always for a limited time: [change of value](cov.md).
 - Read which alarms a device has (GetEventInformation, paged and bounded, the list saying whether it is complete; GetAlarmSummary for a device that says it does not have it, the list saying so),
   receive event notifications (confirmed and unconfirmed; typed for the common event types, raw otherwise) and
@@ -54,7 +58,7 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   client over any network you provide, such as one in memory.
 - Test your own program without a device: `Fake`, a network in memory with devices that answer a search, ReadProperty,
   ReadPropertyMultiple, WriteProperty and WritePropertyMultiple (with a priority array), and can be silent, late, refuse a property, lack
-  ReadPropertyMultiple or have a small APDU; it needs no capability and is no BACnet device ([fake](fake.md)).
+  ReadPropertyMultiple or COV or have a small APDU; its devices take subscriptions and report changes; it needs no capability and is no BACnet device ([fake](fake.md)).
 - Report failures as values you can match on (`Error`), never as texts.
 
 ## What changes a device
@@ -68,7 +72,8 @@ Only these, only when you call them, and only the one device you name:
 | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` | the acknowledgement of an alarm ([alarms](alarms.md)) |
 | `send_local_time`, `send_utc_time` | its clock ([time](time.md)) |
 
-Two more leave an entry that ends by itself: `Client.subscribe_cov` a subscription in the device, for the lifetime you give, and
+Others leave an entry that ends by itself: `Client.subscribe_cov` and `Client.subscribe_cov_property` a subscription in the
+device, for the lifetime you give, and
 `Client.register_foreign_device` a registration in a BBMD.
 
 ## What it cannot do
@@ -82,16 +87,17 @@ Shown as such (never guessed), or ignored:
   are `Value.Unsupported`, and so is an application tag number this library does not know.
 - **Naming the properties of a structure**: a value with context tags is a `Tagged` or `Constructed`
   value that says its tag number, not what the standard calls the field.
-- SubscribeCOVProperty, and setting up a trend log or an event log. Alarms are read, received and acknowledged; **never configured** (no recipient list, no limits, no Event Enrollment).
+- SubscribeCOVPropertyMultiple, and setting up a trend log or an event log. Alarms are read, received and acknowledged; **never configured** (no recipient list, no limits, no Event Enrollment).
 - **Being a BBMD, and writing a BBMD's tables.** A BBMD's Broadcast Distribution Table is only read, never
   written; there is no Write-Broadcast-Distribution-Table. Distribute-Broadcast-To-Network is sent for a search
   only. A Forwarded-NPDU is understood (the device's address is the original source, not the BBMD), from any
   sender.
-- **A search of a remote network does not pick a router for you.** It sends a Who-Is for the network to the
-  address you give (a router, or a broadcast address a router hears); `search_routers` tells you which routers there
-  are. All of it was checked as bytes, in memory, as the frame that arrives, and against a router made of `socat` and a
-  shell script in `tests/subnets.sh`; the installed bacnet-stack 1.8.0 has no router program built (only its server),
-  so **no independent BACnet router has answered this library yet.**
+- **No router is picked among several.** `search_for` sends a Who-Is for a network to the address you give (a router, or a
+  broadcast address a router hears); `search_remote_network` asks which router leads there and uses it only when exactly
+  one answers. Routers were checked as bytes, in memory, against a router made of `socat` and a shell script
+  (`tests/subnets.sh`), and against one independent router, the program of bacnet-stack 1.8.0 (`tests/routers.sh`,
+  optional): finding it, a search and Who-Has behind it, and reading a name; not writing, segments or a second router
+  ([testing](testing.md)).
 - **Anything that changes a router or a BBMD.** No Initialize-Routing-Table, Establish-Connection-To-Network or
   Disconnect-Connection-To-Network; a router's own questions to us are not answered. BACnet/SC and MS/TP are not
   supported either.
@@ -100,7 +106,7 @@ Shown as such (never guessed), or ignored:
   they are and their long answers are put together from segments, but they are never read one by one (the
   standard allows only ReadPropertyMultiple for them): a device that cannot answer them gives a failed
   `Outcome` for them, and an answer of more than `MAX_ANSWER_OCTETS` is `TooLarge`.
-- **The fake has no COV, alarms, trend logs or schedules**, no Who-Has, routers or BBMD, and does not misbehave on
+- **The fake has no alarms, trend logs or schedules**, no Who-Has, routers or BBMD, and does not misbehave on
   purpose beyond the few behaviours it names ([fake](fake.md#what-is-missing)).
 - **Names are not read from the device.** The state texts of a multi-state object and the active and inactive texts of a binary one are
   properties to read yourself ([names](names.md#what-is-deliberately-not-named)); life safety, access control, lift and lighting enumerations stay numbers.

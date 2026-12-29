@@ -1,0 +1,245 @@
+/// Change of Value at the devices of `Fake`: the subscriptions they hold, what they report and when, and the changes a test
+/// asked for later.
+namespace bacnet
+
+priv const MAX_FAKE_SUBSCRIPTIONS: u64 = 64
+/// The most datagrams that wait for the client before a further notification is not sent.
+priv const MAX_QUEUED_DATAGRAMS: u64 = 1024
+/// APDU_Timeout and Number_Of_APDU_Retries of the devices: when a confirmed notification without SimpleACK is sent again.
+priv const NOTIFICATION_TIMEOUT_NS: u64 = 3_000_000_000
+priv const NOTIFICATION_RETRIES: u64 = 3
+priv const ERROR_CLASS_RESOURCES: u64 = 3
+priv const ERROR_CODE_NO_SPACE_TO_ADD_LIST_ELEMENT: u64 = 19
+priv const ERROR_CODE_OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED: u64 = 45
+/// The `expires` of a subscription without an end.
+priv const NEVER: u64 = std.u64.MAX
+
+/// One subscription a device holds. The fake has one client, so its address is not part of it.
+priv struct FakeSubscription {
+    priv device: ObjectId
+    priv process: u32
+    priv object: ObjectId
+    /// The property of a SubscribeCOVProperty; `.None` for the object.
+    priv property: Option<CovProperty>
+    priv increment: Option<f32>
+    priv confirmed: bool
+    priv expires: u64
+    /// What the last notification said, against which a change is measured.
+    priv reported: Vec<CovValue>
+}
+
+/// A property that the test sets later, at a time of the fake's clock.
+priv struct LaterChange {
+    priv at: u64
+    priv device: ObjectId
+    priv object: ObjectId
+    priv property: u32
+    priv values: Vec<Value>
+}
+
+priv fn drop_expired(mut state: FakeState) {
+    let live: Vec<FakeSubscription> = []
+    for subscription in state.subscriptions {
+        if state.now < subscription.expires { live.push(subscription.clone()) }
+    }
+    state.subscriptions = live
+}
+
+priv fn subscription_place(state: FakeState, device: ObjectId, asked: FakeSubscribe) -> Option<u64> {
+    for place in 0..state.subscriptions.len() {
+        let known = state.subscriptions[place].clone()
+        if known.device == device && known.process == asked.process && known.object == asked.object && known.property == asked.property { return .Some(place) }
+    }
+    .None
+}
+
+/// What the device has to say about `object`: the property that is followed (the present value of an object) and the
+/// status flags when the object has them; or the class and code of why it cannot be followed.
+priv fn reported_values(device: FakeDevice, object: ObjectId, property: Option<CovProperty>) -> Result<Vec<CovValue>, (u64, u64)> {
+    let followed = property ?? CovProperty { property: PROPERTY_PRESENT_VALUE, index: .None }
+    let values: Vec<CovValue> = []
+    match fake_read(device, object, followed.property, followed.index) {
+        .Values(read) => values.push(CovValue { property: followed.property, index: followed.index, values: read.clone(), priority: .None })
+        .Denied { class, code } => {
+            // an object without a present value is one that reports no changes
+            if property is .None && code == ERROR_CODE_UNKNOWN_PROPERTY { return .Err((ERROR_CLASS_OBJECT, ERROR_CODE_OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED)) }
+            return .Err((class, code))
+        }
+    }
+    if followed.property != PROPERTY_STATUS_FLAGS {
+        if fake_read(device, object, PROPERTY_STATUS_FLAGS, .None) is .Values(flags) {
+            values.push(CovValue { property: PROPERTY_STATUS_FLAGS, index: .None, values: flags.clone(), priority: .None })
+        }
+    }
+    .Ok(values)
+}
+
+/// A SubscribeCOV or SubscribeCOVProperty at the device at `place`: it takes, renews or cancels the subscription, or says why
+/// not, and reports the present state after it accepted.
+priv fn answer_subscribe(mut state: FakeState, place: u64, request: FakeRequest, asked: FakeSubscribe) {
+    let device = state.devices[place].clone()
+    let service = if asked.property is .Some(_) { SUBSCRIBE_COV_PROPERTY } else { SUBSCRIBE_COV }
+    if device.behaviour is .NoCov {
+        deliver(mut state, device, reject_frame(request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
+        return
+    }
+    drop_expired(mut state)
+    let known = subscription_place(state, device.id, asked)
+    let .Some(terms) = asked.terms else {
+        if known is .Some(found) { forget_subscription(mut state, found) }
+        deliver(mut state, device, simple_ack_frame(request.invoke, service))
+        return
+    }
+    if asked.increment is .Some(step) && !(std.f32.is_finite(step) && step >= 0.0) {
+        deliver(mut state, device, error_frame(request.invoke, service, ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE))
+        return
+    }
+    let values = match reported_values(device, asked.object, asked.property) {
+        .Ok(found) => found.clone()
+        .Err(why) => {
+            deliver(mut state, device, error_frame(request.invoke, service, why.0, why.1))
+            return
+        }
+    }
+    if known is .None && state.subscriptions.len() >= MAX_FAKE_SUBSCRIPTIONS {
+        deliver(mut state, device, error_frame(request.invoke, service, ERROR_CLASS_RESOURCES, ERROR_CODE_NO_SPACE_TO_ADD_LIST_ELEMENT))
+        return
+    }
+    let expires = if terms.lifetime_s == 0 { NEVER } else { after(state.now, terms.lifetime_s.to_u64() * NANOS_PER_SECOND) }
+    let subscription = FakeSubscription { device: device.id, process: asked.process, object: asked.object, property: asked.property, increment: asked.increment, confirmed: terms.confirmed, expires, reported: values.clone() }
+    if known is .Some(found) { state.subscriptions[found] = subscription.clone() } else { state.subscriptions.push(subscription.clone()) }
+    deliver(mut state, device, simple_ack_frame(request.invoke, service))
+    notify(mut state, device, subscription)
+}
+
+priv fn forget_subscription(mut state: FakeState, place: u64) {
+    let others: Vec<FakeSubscription> = []
+    for other in 0..state.subscriptions.len() {
+        if other != place { others.push(state.subscriptions[other].clone()) }
+    }
+    state.subscriptions = others
+}
+
+/// Sends what `subscription` last found to the client: a confirmed notification with the times it is sent again, which the
+/// SimpleACK takes back. One that does not fit the APDU of the device is not sent.
+priv fn notify(mut state: FakeState, device: FakeDevice, subscription: FakeSubscription) {
+    if state.queue.len() >= MAX_QUEUED_DATAGRAMS { return }
+    let remaining: u64 = if subscription.expires == NEVER { 0 } else { (subscription.expires - state.now + NANOS_PER_SECOND - 1) / NANOS_PER_SECOND }
+    let invoke: Option<u8> = if subscription.confirmed { .Some(state.next_invoke) } else { .None }
+    let notification = CovNotification { process: subscription.process, device: device.id, object: subscription.object, time_remaining_s: remaining.to_u32(), confirmed: subscription.confirmed, values: subscription.reported.clone() }
+    let frame = cov_notification_frame(invoke, notification)
+    if frame.len() > apdu_limit(device) + NOTIFICATION_HEADER_OCTETS { return }
+    let delay: u64 = if device.behaviour is .Late(nanoseconds) { nanoseconds } else { 0 }
+    if delay == std.u64.MAX { return }
+    let sent = after(state.now, delay)
+    let Some(id) = invoke else {
+        state.queue.push(Due { at: sent, datagram: Datagram { from: device.address, frame }, invoke: .None })
+        return
+    }
+    state.next_invoke = id.wrapping_add(1)
+    for attempt in 0..=NOTIFICATION_RETRIES {
+        state.queue.push(Due { at: after(sent, attempt * NOTIFICATION_TIMEOUT_NS), datagram: Datagram { from: device.address, frame: frame.clone() }, invoke: .Some(id) })
+    }
+}
+
+/// Takes back the confirmed notifications from `from` that wait: all of them, or the one of `invoke`.
+priv fn take_back_notifications(mut state: FakeState, from: std.sys.SocketAddr, invoke: Option<u8>) {
+    let waiting: Vec<Due> = []
+    for due in state.queue {
+        let is_meant = due.datagram.from == from && due.invoke is .Some(id) && (invoke is .None || invoke == .Some(id))
+        if !is_meant { waiting.push(due.clone()) }
+    }
+    state.queue = waiting
+}
+
+/// Something at the device at `place` may have changed: every subscription of it that sees a change that counts reports it.
+/// A silent device reports nothing, and no longer sends again what was not acknowledged.
+priv fn report_changes(mut state: FakeState, place: u64) {
+    let device = state.devices[place].clone()
+    if device.behaviour is .Silent {
+        take_back_notifications(mut state, device.address, .None)
+        return
+    }
+    if device.behaviour is .NoCov { return }
+    drop_expired(mut state)
+    for known in 0..state.subscriptions.len() {
+        let subscription = state.subscriptions[known].clone()
+        if subscription.device != device.id { continue }
+        let .Ok(values) = reported_values(device, subscription.object, subscription.property) else { continue }
+        if !is_change(subscription.reported, values, counting_increment(device, subscription)) { continue }
+        state.subscriptions[known].reported = values.clone()
+        notify(mut state, device, state.subscriptions[known].clone())
+    }
+}
+
+/// How far a number has to move: what the subscriber said, else the COV_Increment of the object for its present value when
+/// that is a Real.
+priv fn counting_increment(device: FakeDevice, subscription: FakeSubscription) -> Option<f64> {
+    if subscription.increment is .Some(step) { return .Some(step.to_f64()) }
+    if subscription.property is .Some(followed) && followed.property != PROPERTY_PRESENT_VALUE { return .None }
+    let .Values(present) = fake_read(device, subscription.object, PROPERTY_PRESENT_VALUE, .None) else { return .None }
+    let .Values(increment) = fake_read(device, subscription.object, PROPERTY_COV_INCREMENT, .None) else { return .None }
+    if present.len() == 1 && present[0] is .Real(_) && increment.len() == 1 && increment[0] is .Real(step) { return .Some(step.to_f64()) }
+    .None
+}
+
+/// Whether `now` is to be reported after `before`: the status flags or the value are others, the value by at least
+/// `increment` when both are one number.
+priv fn is_change(before: Vec<CovValue>, now: Vec<CovValue>, increment: Option<f64>) -> bool {
+    if before.len() != now.len() { return true }
+    for place in 1..now.len() {
+        if !is_same_value(before[place], now[place]) { return true }
+    }
+    if is_same_value(before[0], now[0]) { return false }
+    if increment is .Some(step) && sole_number(before[0].values) is .Some(old) && sole_number(now[0].values) is .Some(new) {
+        let moved = if new > old { new - old } else { old - new }
+        // a difference that is no number (NaN) counts
+        return !(moved < step)
+    }
+    true
+}
+
+priv fn is_same_value(before: CovValue, now: CovValue) -> bool {
+    value_octets(before.values).view_of() == value_octets(now.values).view_of()
+}
+
+priv fn sole_number(values: Vec<Value>) -> Option<f64> {
+    if values.len() != 1 { return .None }
+    match values[0] {
+        .Real(number) => .Some(number.to_f64())
+        .Double(number) => .Some(number)
+        .Unsigned(number) => .Some(number.to_f64())
+        .Signed(number) => .Some(number.to_f64())
+        _ => .None
+    }
+}
+
+/// The place in `state.later` of the change that comes first, at `end` at the latest.
+priv fn first_change(state: FakeState, end: u64) -> Option<u64> {
+    let first: Option<u64> = .None
+    for place in 0..state.later.len() {
+        let at = state.later[place].at
+        if at > end { continue }
+        if first is .Some(chosen) && state.later[chosen].at <= at { continue }
+        first = .Some(place)
+    }
+    first
+}
+
+/// Makes the change at `place` of `state.later`, with the clock at its time.
+priv fn apply_change(mut state: FakeState, place: u64) {
+    let change = state.later[place].clone()
+    let waiting: Vec<LaterChange> = []
+    for other in 0..state.later.len() {
+        if other != place { waiting.push(state.later[other].clone()) }
+    }
+    state.later = waiting
+    if change.at > state.now { state.now = change.at }
+    for held in 0..state.devices.len() {
+        if state.devices[held].id != change.device { continue }
+        // the change was checked when it was asked for, and nothing it needs is ever taken away
+        let made = put_property(mut state.devices[held], change.object, change.property, change.values)
+        assert made is .Ok(_)
+        report_changes(mut state, held)
+    }
+}

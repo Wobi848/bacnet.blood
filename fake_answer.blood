@@ -10,6 +10,8 @@ priv const ABORT_PDU_FROM_SERVER: u8 = 0x71
 /// The octets before the service octets of an unsegmented ComplexACK, and of a segment of one.
 priv const ACK_HEADER_OCTETS: u64 = 3
 priv const SEGMENT_HEADER_OCTETS: u64 = 5
+/// The octets of a frame before its APDU.
+priv const NOTIFICATION_HEADER_OCTETS: u64 = 6
 
 /// A frame to the client: BACnet/IP header, network header without addresses, then the APDU.
 priv fn frame_for_client(apdu: [u8]) -> Vec<u8> {
@@ -143,4 +145,35 @@ priv fn segment_frame(invoke: u8, service: u8, octets: [u8], size: u64, number: 
     let apdu: Vec<u8> = [flags, invoke, (number & 0xff).to_u8(), 1, service]
     apdu.push_bytes(octets[from..to])
     .Some(frame_for_client(apdu.view_of()))
+}
+
+/// A COV notification (clause 13.14.6): confirmed with `invoke`, else unconfirmed.
+priv fn cov_notification_frame(invoke: Option<u8>, notification: CovNotification) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    body.push_byte(1)
+    if invoke is .Some(id) {
+        // an answer is expected, and one APDU of at most 1476 octets is taken
+        body.push_bytes(b"\x04\x00\x05")
+        body.push_byte(id)
+        body.push_byte(CONFIRMED_COV_NOTIFICATION)
+    } else {
+        body.push_bytes(b"\x00\x10")
+        body.push_byte(UNCONFIRMED_COV_NOTIFICATION)
+    }
+    push_context_number(mut body, 0, notification.process)
+    body.push_byte(0x1c)
+    body.push_u32_be(notification.device.bits())
+    body.push_byte(0x2c)
+    body.push_u32_be(notification.object.bits())
+    push_context_number(mut body, 3, notification.time_remaining_s)
+    body.push_byte(0x4e)
+    for value in notification.values {
+        push_context_number(mut body, 0, value.property)
+        if value.index is .Some(element) { push_context_number(mut body, 1, element) }
+        body.push_byte(0x2e)
+        body.push_bytes(value_octets(value.values).view_of())
+        body.push_byte(0x2f)
+    }
+    body.push_byte(0x4f)
+    std.bytes.Bytes.into_vec(move framed(UNICAST, body.view_of()))
 }

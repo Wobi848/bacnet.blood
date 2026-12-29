@@ -1,0 +1,313 @@
+/// Change of Value at the simulated devices of `Fake`, through `Client.subscribe_cov`, the property calls and `next_cov`,
+/// and requests built by hand.
+namespace bacnet
+
+
+/// A device with an analog value (COV_Increment 1, status flags), a binary value and a commandable valve.
+fn followed_plant(fake: Fake) -> Device fails { Error } {
+    let plant = fake.add_device(1001, "AHU-01")?
+    fake.add_object(plant, object_of(2, 5), "Temperature", Value.Real(20.0))?
+    fake.set_property(plant, object_of(2, 5), PROPERTY_COV_INCREMENT, [Value.Real(1.0)])?
+    fake.set_property(plant, object_of(2, 5), PROPERTY_STATUS_FLAGS, [status_flags(0)])?
+    fake.add_object(plant, object_of(5, 1), "Alarm", Value.Enumerated(0))?
+    fake.add_commandable(plant, object_of(1, 1), "Valve", Value.Real(0.0))?
+    plant
+}
+
+fn status_flags(bits: u8) -> Value {
+    Value.BitString { unused: 4, octets: [bits] }
+}
+
+fn set_value(fake: Fake, plant: Device, object: ObjectId, value: Value) fails { Error } {
+    fake.set_property(plant, object, PROPERTY_PRESENT_VALUE, [value.clone()])?
+}
+
+/// The next notification within a second as "85=20.0 111=bits 0000", or "none".
+fn heard(mut client: Client) -> str needs { Wire } {
+    try {
+        match client.next_cov(SECOND_NS)? {
+            .Some(notification) => notification_text(notification)
+            .None => "none"
+        }
+    } catch {
+        std.sys.IoError { .. } => "network"
+    }
+}
+
+fn notification_text(notification: CovNotification) -> str {
+    let text = ""
+    for value in notification.values { text = "$text${if text.is_empty() { "" } else { " " }}${value.property}=${Value.show_list(value.values)}" }
+    text
+}
+
+fn subscribed(mut client: Client, device: Device, object: ObjectId, process: u32, lifetime_s: u32, confirmed: bool) -> str needs { Wire } {
+    try {
+        client.subscribe_cov(device, object, process, lifetime_s, confirmed)?
+        "subscribed"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+fn property_subscribed(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>, increment: Option<f32>) -> str needs { Wire } {
+    try {
+        client.subscribe_cov_property(device, object, property, index, increment, 9, 300, true)?
+        "subscribed"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+test "the present state comes after the subscription, then each change of at least the COV_Increment" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert subscribed(mut client, plant, object_of(2, 5), 7, 300, true) == "subscribed"
+        assert heard(mut client) == "85=20.0 111=bits 0000"
+        set_value(fake, plant, object_of(2, 5), Value.Real(20.5))?
+        assert heard(mut client) == "none"
+        // small steps add up to the increment, counted from what was reported
+        set_value(fake, plant, object_of(2, 5), Value.Real(21.0))?
+        assert heard(mut client) == "85=21.0 111=bits 0000"
+        fake.set_property(plant, object_of(2, 5), PROPERTY_STATUS_FLAGS, [status_flags(0x80)])?
+        assert heard(mut client) == "85=21.0 111=bits 1000"
+    }
+}
+
+test "a value without increment is reported at any change, and not when it is set to what it was" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert subscribed(mut client, plant, object_of(5, 1), 7, 300, false) == "subscribed"
+        assert heard(mut client) == "85=0"
+        set_value(fake, plant, object_of(5, 1), Value.Enumerated(0))?
+        assert heard(mut client) == "none"
+        set_value(fake, plant, object_of(5, 1), Value.Enumerated(1))?
+        assert heard(mut client) == "85=1"
+    }
+}
+
+test "a write of the client is reported, also in a WritePropertyMultiple and by the relinquish default" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert subscribed(mut client, plant, object_of(1, 1), 7, 300, true) == "subscribed"
+        assert heard(mut client) == "85=0.0"
+        assert client.write(plant, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None, [Value.Real(35.0)], .Some(8))? is .Accepted
+        assert heard(mut client) == "85=35.0"
+        let _ = client.write_many(plant, [PropertyWrite { object: object_of(1, 1), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Null], priority: .Some(8) }])?
+        assert heard(mut client) == "85=0.0"
+        fake.set_property(plant, object_of(1, 1), PROPERTY_RELINQUISH_DEFAULT, [Value.Real(5.0)])?
+        assert heard(mut client) == "85=5.0"
+    }
+}
+
+test "a change made later, by the clock of the fake, arrives while the program waits" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    fake.set_property_after(plant, object_of(5, 1), PROPERTY_PRESENT_VALUE, [Value.Enumerated(1)], 5 * SECOND_NS)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert subscribed(mut client, plant, object_of(5, 1), 7, 300, true) == "subscribed"
+        assert heard(mut client) == "85=0"
+        assert client.next_cov(10 * SECOND_NS)? is .Some(change) && notification_text(change) == "85=1"
+        assert Wire.now() == 5 * SECOND_NS
+    }
+}
+
+fn is_accepted_later(fake: Fake, plant: Device, object: ObjectId) -> bool {
+    let made: Option<()> = try fake.set_property_after(plant, object, PROPERTY_PRESENT_VALUE, [Value.Real(1.0)], SECOND_NS)
+    made.is_some()
+}
+
+test "a later change is checked when it is asked for" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    assert !is_accepted_later(fake, plant, object_of(5, 9))
+    // the present value of a commandable object is worked out by the device
+    assert !is_accepted_later(fake, plant, object_of(1, 1))
+}
+
+test "a subscription ends with its lifetime, and a renewal reports the state and counts again" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert subscribed(mut client, plant, object_of(5, 1), 7, 10, true) == "subscribed"
+        assert client.next_cov(SECOND_NS)? is .Some(first) && first.time_remaining_s == 10 && first.confirmed
+        assert heard(mut client) == "none"
+        assert subscribed(mut client, plant, object_of(5, 1), 7, 10, true) == "subscribed"
+        assert heard(mut client) == "85=0"
+        assert client.next_cov(8 * SECOND_NS)? is .None
+        set_value(fake, plant, object_of(5, 1), Value.Enumerated(1))?
+        assert client.next_cov(SECOND_NS)? is .Some(late) && late.time_remaining_s <= 2
+        assert client.next_cov(10 * SECOND_NS)? is .None
+        set_value(fake, plant, object_of(5, 1), Value.Enumerated(0))?
+        assert heard(mut client) == "none"
+    }
+}
+
+test "a cancelled subscription gets nothing more" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert subscribed(mut client, plant, object_of(5, 1), 7, 300, false) == "subscribed"
+        assert heard(mut client) == "85=0"
+        client.cancel_cov(plant, object_of(5, 1), 7)?
+        set_value(fake, plant, object_of(5, 1), Value.Enumerated(1))?
+        // nothing on the wire: the client would drop a notification without saying so
+        assert Wire.receive(10 * SECOND_NS)? is .None
+    }
+}
+
+test "a confirmed notification is sent again until the SimpleACK comes, an unconfirmed one is not" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        // SubscribeCOV of binary-value 1, confirmed, process 7, 300 s
+        Wire.send(plant.address, request_frame(0x0a, b"\x00\x05\x01\x05\x09\x07\x1c\x01\x40\x00\x01\x29\x01\x3a\x01\x2c").view_of())?
+        assert Wire.receive(1)? is .Some(ack) && ack.frame == b"\x81\x0a\x00\x09\x01\x00\x20\x01\x05".to_vec()
+        let .Some(first) = Wire.receive(1)? else { fail Error.NoAnswer }
+        assert first.frame[5] == 0x04
+        // Number_Of_APDU_Retries 3, APDU_Timeout 3 s
+        for _ in 0..3 {
+            assert Wire.receive(3 * SECOND_NS)? is .Some(again) && again.frame == first.frame
+        }
+        assert Wire.receive(60 * SECOND_NS)? is .None
+        set_value(fake, plant, object_of(5, 1), Value.Enumerated(1))?
+        let .Some(second) = Wire.receive(1)? else { fail Error.NoAnswer }
+        let acknowledgement: Vec<u8> = [0x81, 0x0a, 0, 9, 1, 0, 0x20, second.frame[8], 1]
+        Wire.send(plant.address, acknowledgement.view_of())?
+        assert Wire.receive(60 * SECOND_NS)? is .None
+        // the same, unconfirmed: process 8
+        Wire.send(plant.address, request_frame(0x0a, b"\x00\x05\x02\x05\x09\x08\x1c\x01\x40\x00\x01\x29\x00\x3a\x01\x2c").view_of())?
+        assert Wire.receive(1)? is .Some(_)
+        assert Wire.receive(1)? is .Some(unconfirmed) && unconfirmed.frame[6] == 0x10
+        assert Wire.receive(60 * SECOND_NS)? is .None
+    }
+}
+
+test "a silent device takes no subscription and reports nothing, a late one reports late, a lost answer loses both" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert subscribed(mut client, plant, object_of(5, 1), 7, 300, true) == "subscribed"
+        assert heard(mut client) == "85=0"
+        fake.set_behaviour(plant, .Silent)?
+        set_value(fake, plant, object_of(5, 1), Value.Enumerated(1))?
+        assert heard(mut client) == "none"
+        assert subscribed(mut client, plant, object_of(2, 5), 7, 300, true) == "no answer"
+        // back again, and late: first what changed while it was away, then the change after it
+        fake.set_behaviour(plant, .Late(2 * SECOND_NS))?
+        set_value(fake, plant, object_of(5, 1), Value.Enumerated(0))?
+        assert client.next_cov(SECOND_NS)? is .None
+        assert client.next_cov(2 * SECOND_NS)? is .Some(missed) && notification_text(missed) == "85=1"
+        assert heard(mut client) == "85=0"
+        fake.set_behaviour(plant, .Late(std.u64.MAX))?
+        set_value(fake, plant, object_of(5, 1), Value.Enumerated(1))?
+        assert client.next_cov(60 * SECOND_NS)? is .None
+    }
+}
+
+test "a device without COV rejects both services, and what cannot be followed is refused" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert subscribed(mut client, plant, object_of(2, 9), 7, 300, true) == "error class object, code unknown-object"
+        assert subscribed(mut client, plant, plant.id, 7, 300, true) == "error class object, code optional-functionality-not-supported"
+        assert property_subscribed(mut client, plant, object_of(2, 5), 4000, .None, .None) == "error class property, code unknown-property"
+        assert property_subscribed(mut client, plant, object_of(2, 5), PROPERTY_PRESENT_VALUE, .Some(1), .None) == "error class property, code property-is-not-an-array"
+        fake.set_behaviour(plant, .NoCov)?
+        assert subscribed(mut client, plant, object_of(2, 5), 7, 300, true) == "the device rejected the request, reason 9 (unrecognized-service)"
+        assert property_subscribed(mut client, plant, object_of(2, 5), PROPERTY_PRESENT_VALUE, .None, .None) == "the device rejected the request, reason 9 (unrecognized-service)"
+    }
+}
+
+test "one property is followed with the increment of the caller, else with the one of the object" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert property_subscribed(mut client, plant, object_of(2, 5), PROPERTY_PRESENT_VALUE, .None, .Some(5.0)) == "subscribed"
+        assert heard(mut client) == "85=20.0 111=bits 0000"
+        set_value(fake, plant, object_of(2, 5), Value.Real(24.0))?
+        assert heard(mut client) == "none"
+        set_value(fake, plant, object_of(2, 5), Value.Real(25.0))?
+        assert heard(mut client) == "85=25.0 111=bits 0000"
+        // renewed without an increment: the COV_Increment of 1 counts
+        assert property_subscribed(mut client, plant, object_of(2, 5), PROPERTY_PRESENT_VALUE, .None, .None) == "subscribed"
+        assert heard(mut client) == "85=25.0 111=bits 0000"
+        set_value(fake, plant, object_of(2, 5), Value.Real(26.0))?
+        assert heard(mut client) == "85=26.0 111=bits 0000"
+        client.cancel_cov_property(plant, object_of(2, 5), PROPERTY_PRESENT_VALUE, .None, 9)?
+        set_value(fake, plant, object_of(2, 5), Value.Real(40.0))?
+        assert heard(mut client) == "none"
+    }
+}
+
+test "a fake holds a bounded number of subscriptions, and a renewal needs no room" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        for process in 0..64 {
+            assert subscribed(mut client, plant, object_of(5, 1), process.to_u32(), 10, false) == "subscribed"
+        }
+        assert subscribed(mut client, plant, object_of(5, 1), 64, 10, false) == "error class resources, code no-space-to-add-list-element"
+        assert subscribed(mut client, plant, object_of(5, 1), 0, 10, false) == "subscribed"
+        // the others ran out, so there is room again
+        assert client.next_cov(20 * SECOND_NS)? is .Some(_)
+        while client.next_cov(SECOND_NS)? is .Some(_) {}
+        let _ = Wire.receive(20 * SECOND_NS)?
+        assert subscribed(mut client, plant, object_of(5, 1), 64, 10, false) == "subscribed"
+    }
+}
+
+test "broken subscriptions are not answered or are refused, and the device goes on" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = followed_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let broken: Vec<Vec<u8>> = [
+            // no object; a lifetime without the kind of notification; a process of five octets; octets after the end
+            b"\x00\x05\x01\x05\x09\x07".to_vec()
+            b"\x00\x05\x01\x05\x09\x07\x1c\x01\x40\x00\x01\x3a\x01\x2c".to_vec()
+            b"\x00\x05\x01\x05\x0d\x05\x01\x00\x00\x00\x00\x1c\x01\x40\x00\x01".to_vec()
+            b"\x00\x05\x01\x05\x09\x07\x1c\x01\x40\x00\x01\x00".to_vec()
+            // SubscribeCOVProperty: no property; a list that is not closed; an increment of two octets
+            b"\x00\x05\x01\x1c\x09\x07\x1c\x01\x40\x00\x01\x29\x01\x39\x0a".to_vec()
+            b"\x00\x05\x01\x1c\x09\x07\x1c\x01\x40\x00\x01\x4e\x09\x55".to_vec()
+            b"\x00\x05\x01\x1c\x09\x07\x1c\x01\x40\x00\x01\x29\x01\x39\x0a\x4e\x09\x55\x4f\x5a\x00\x00".to_vec()
+        ]
+        for apdu in broken {
+            Wire.send(plant.address, request_frame(0x0a, apdu.view_of()).view_of())?
+            assert Wire.receive(10 * SECOND_NS)? is .None
+        }
+        // an increment that is no number (NaN) is refused
+        Wire.send(plant.address, request_frame(0x0a, b"\x00\x05\x03\x1c\x09\x07\x1c\x00\x80\x00\x05\x29\x01\x39\x0a\x4e\x09\x55\x4f\x5c\x7f\xc0\x00\x00").view_of())?
+        assert Wire.receive(1)? is .Some(refusal) && refusal.frame[6] == 0x50
+        assert Wire.receive(10 * SECOND_NS)? is .None
+        let client = Client.new()
+        assert client.read_name(plant, object_of(5, 1))? == "Alarm"
+    }
+}

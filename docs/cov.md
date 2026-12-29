@@ -81,6 +81,10 @@ and may be given twice when the SimpleACK was lost.
 the subscription at the end: after `--seconds`, or at Ctrl-C ([reader](reader.md)). With `--property` (a name or a
 number) it follows that property alone, and `--increment` gives the increment.
 
+## Testing your program
+
+`bacnet.Fake` has devices that take these subscriptions and report changes: [fake](fake.md#change-of-value).
+
 ## Limits
 
 No SubscribeCOVPropertyMultiple, no list of a device's subscriptions in typed form. The tests use the analog output of

@@ -21,6 +21,8 @@ pub struct Written {
 priv struct Due {
     priv at: u64
     priv datagram: Datagram
+    /// The invoke ID of a confirmed notification: its SimpleACK takes the copies still to come back.
+    priv invoke: Option<u8>
 }
 
 /// An answer that goes out segment by segment, as the client acknowledges them.
@@ -37,6 +39,10 @@ priv struct FakeState {
     priv queue: Vec<Due>
     priv segmented: Vec<SegmentedAnswer>
     priv written: Vec<Written>
+    priv subscriptions: Vec<FakeSubscription>
+    priv later: Vec<LaterChange>
+    /// The invoke ID of the next confirmed notification.
+    priv next_invoke: u8
     /// The fake's own clock, in nanoseconds: it moves only when the client waits for a datagram.
     priv now: u64
 }
@@ -49,7 +55,7 @@ pub linear struct Fake {
 }
 
 pub fn Fake.new() -> Fake {
-    Fake { state: std.sync.Shared.new_mutex<FakeState>(FakeState { devices: [], queue: [], segmented: [], written: [], now: 0 }) }
+    Fake { state: std.sync.Shared.new_mutex<FakeState>(FakeState { devices: [], queue: [], segmented: [], written: [], subscriptions: [], later: [], next_invoke: 0, now: 0 }) }
 }
 
 /// Ends the fake and frees what it holds.
@@ -89,11 +95,14 @@ priv fn check_writable(values: Vec<Value>) fails { Error } {
     for value in values { push_value(mut scratch, value)? }
 }
 
-/// Applies `change` to the device in place: a change that fails has to fail before it changes anything.
+/// Applies `change` to the device in place, and reports what it changes to those who follow it: a change that fails has to
+/// fail before it changes anything.
 priv fn add_to_device(fake: Fake, device: Device, change: |mut FakeDevice| -> Result<(), Error>) fails { Error } {
     std.sync.Shared.with_mutex<FakeState, Result<(), Error>>(fake.state) { mut state =>
         let .Some(place) = device_place(state, device) else { return .Err(Error.OutOfRange) }
-        change(mut state.devices[place])
+        let changed = change(mut state.devices[place])
+        if changed is .Ok(_) { report_changes(mut state, place) }
+        changed
     }?
 }
 
@@ -123,21 +132,38 @@ pub fn Fake.add_commandable(fake: Fake, device: Device, object: ObjectId, name: 
 
 /// Sets a property of an object that was added (the values it answers), or adds the property. What the device works out
 /// itself (name, identifier, object list, `Max_APDU_Length_Accepted` and `Segmentation_Supported` of the device, present value and
-/// priority array of a commandable object) is not set this way: it fails as `Error.OutOfRange`.
+/// priority array of a commandable object) is not set this way: it fails as `Error.OutOfRange`. A subscription that sees a
+/// change in it is notified.
 pub fn Fake.set_property(fake: Fake, device: Device, object: ObjectId, property: u32, values: Vec<Value>) fails { Error } {
     check_writable(values)?
-    add_to_device(fake, device) { mut held =>
-        let .Some(place) = object_index(held, object) else { return .Err(Error.OutOfRange) }
-        if is_computed(held, held.objects[place], property) { return .Err(Error.OutOfRange) }
-        for known in 0..held.objects[place].properties.len() {
-            if held.objects[place].properties[known].number == property {
-                held.objects[place].properties[known].values = values.clone()
-                return .Ok(())
-            }
-        }
-        held.objects[place].properties.push(FakeProperty { number: property, values: values.clone() })
-        .Ok(())
+    add_to_device(fake, device) { mut held => put_property(mut held, object, property, values) }?
+}
+
+/// `Fake.set_property`, made `delay_ns` nanoseconds of the fake's time from now, while the client waits: for a test of a
+/// program that follows values. It fails now, as `set_property` does, when it cannot be made.
+pub fn Fake.set_property_after(fake: Fake, device: Device, object: ObjectId, property: u32, values: Vec<Value>, delay_ns: u64) fails { Error } {
+    check_writable(values)?
+    std.sync.Shared.with_mutex<FakeState, Result<(), Error>>(fake.state) { mut state =>
+        let .Some(place) = device_place(state, device) else { return .Err(Error.OutOfRange) }
+        let trial = state.devices[place].clone()
+        let made = put_property(mut trial, object, property, values)
+        if made is .Ok(_) { state.later.push(LaterChange { at: after(state.now, delay_ns), device: trial.id, object, property, values: values.clone() }) }
+        made
     }?
+}
+
+/// What `Fake.set_property` does to the device.
+priv fn put_property(mut held: FakeDevice, object: ObjectId, property: u32, values: Vec<Value>) -> Result<(), Error> {
+    let .Some(place) = object_index(held, object) else { return .Err(Error.OutOfRange) }
+    if is_computed(held, held.objects[place], property) { return .Err(Error.OutOfRange) }
+    for known in 0..held.objects[place].properties.len() {
+        if held.objects[place].properties[known].number == property {
+            held.objects[place].properties[known].values = values.clone()
+            return .Ok(())
+        }
+    }
+    held.objects[place].properties.push(FakeProperty { number: property, values: values.clone() })
+    .Ok(())
 }
 
 /// Makes the device refuse a property of an object, in a read and in a write, with an Error PDU of this class and code

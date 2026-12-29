@@ -1,5 +1,5 @@
-/// The code of docs/cov.md about one property, compiled and run here; `readme_tests.blood` checks that the page shows
-/// it word for word.
+/// The code of docs/cov.md about one property and of docs/fake.md about change of value, compiled and run here;
+/// `readme_tests.blood` checks that the pages show it word for word.
 namespace bacnet
 
 fn follow_a_property(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
@@ -21,4 +21,32 @@ test "the property example takes what the device reports, and cancels" {
     }
     // the request, the SimpleACK of the notification, the cancellation
     assert frames_sent(move log).len() == 3
+}
+
+fn wait_for_the_alarm(mut client: bacnet.Client, device: bacnet.Device, alarm: bacnet.ObjectId) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.subscribe_cov(device, alarm, 7, 300, true)?
+    while client.next_cov(10_000_000_000)? is .Some(notification) {
+        for value in notification.values {
+            if value.property == bacnet.PROPERTY_PRESENT_VALUE && bacnet.Value.show_list(value.values) == "1" {
+                client.cancel_cov(device, alarm, 7)?
+                return true
+            }
+        }
+    }
+    client.cancel_cov(device, alarm, 7)?
+    false
+}
+
+test "the program sees the alarm that comes while it waits" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    let filter = bacnet.ObjectId.new(5, 1)?
+    fake.add_object(plant, filter, "Filter alarm", bacnet.Value.Enumerated(0))?
+    fake.set_property_after(plant, filter, bacnet.PROPERTY_PRESENT_VALUE, [bacnet.Value.Enumerated(1)], 4_000_000_000)?
+    provide { bacnet.Wire.Fake(fake) } {
+        let client = bacnet.Client.new()
+        assert wait_for_the_alarm(mut client, plant, filter)?
+        assert bacnet.Wire.now() == 4_000_000_000
+    }
 }

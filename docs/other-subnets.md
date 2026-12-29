@@ -129,5 +129,5 @@ fn identify_behind_a_router(mut client: bacnet.Client, router: std.sys.SocketAdd
 
 **Nobody proves who sent an I-Am-Router-To-Network.** BACnet has no authentication here: any host of the subnet can
 say it is the router to a network, and a forged answer is one more entry in the list (so it shows up as `Several`, or as
-the one router if it is the only or the first to answer in a quiet network). Use the result as a hint, check a device by
+the one router only when no other router answers in time). Use the result as a hint, check a device by
 what it is (its object identifier, its name), and fix the router's address yourself where that matters.
