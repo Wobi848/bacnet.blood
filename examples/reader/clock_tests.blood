@@ -20,6 +20,12 @@ test "without an option nothing is to be sent, and the time of this machine is n
     assert setting_text(.None, .None) == "nothing"
 }
 
+test "a day or an hour that does not exist is refused before the dry run says what it would send" {
+    assert setting_text(.Some("2026-02-30 06:30"), .None).starts_with("that is no date and time that exists")
+    assert setting_text(.None, .Some("2026-11-02 24:00")).starts_with("that is no date and time that exists")
+    assert setting_text(.Some("2028-02-29 06:30"), .None) == "local 2028-02-29 06:30:00.00"
+}
+
 test "both options together, and a text that is no time, are refused in words" {
     assert setting_text(.Some("2026-11-02 06:30"), .Some("2026-11-02 06:30")).starts_with("give --set or --set-utc, not both")
     assert setting_text(.Some("now"), .None).starts_with("the time is a date and a time")

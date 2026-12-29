@@ -86,3 +86,17 @@ test "a wildcard in any field is refused, and so is a date or a time that does n
         assert (try time_synchronization_frame(.None, TIME_SYNCHRONIZATION, moment)) is .Err(Error.OutOfRange)
     }
 }
+
+test "a moment exists when it is whole, a day of the calendar, and its weekday, if given, is right" {
+    let moment = DateTime { year: 126, month: 11, day: 2, weekday: UNSPECIFIED, hour: 6, minute: 30, second: 0, hundredth: 0 }
+    assert moment.exists()
+    moment.weekday = 1
+    assert moment.exists()
+    moment.weekday = 2
+    assert !moment.exists()
+    moment.weekday = UNSPECIFIED
+    moment.day = 31
+    assert !moment.exists()
+    moment.day = UNSPECIFIED
+    assert !moment.exists()
+}

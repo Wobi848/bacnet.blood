@@ -17,6 +17,7 @@ Event logs ([trend logs](docs/trend-logs.md#event-logs)); nothing was renamed or
 
 Setting the time of a device ([time](docs/time.md)); nothing was renamed or removed:
 
+- New: `DateTime.exists`: whether a date and time is whole, a day of the calendar and has its right weekday; the two calls below send no other.
 - New: `send_local_time(device, local)` (TimeSynchronization) and `send_utc_time(device, utc)` (UTCTimeSynchronization), to one device, with the time the caller gives
   as a `DateTime`: it has to be whole and to exist (no `UNSPECIFIED` field, leap years right), the weekday is worked out when `UNSPECIFIED` and has to be right when given
   (`Error.OutOfRange`, nothing sent; a broadcast, multicast or unspecified address, the wildcard device and a whole network are `Error.OutOfRange` too). The services are unconfirmed:

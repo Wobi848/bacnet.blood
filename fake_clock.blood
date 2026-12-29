@@ -4,6 +4,8 @@
 namespace bacnet
 
 priv const MINUTES_PER_DAY: u64 = 1440
+/// The most minutes a UTC_Offset may be, to the west and to the east (clause 12.11); a value beyond it is not used.
+priv const MAX_UTC_OFFSET: i64 = 780
 priv const FIRST_CLOCK_YEAR: u64 = 1900
 
 /// The device with its clock set to `moment`, or `.None` when the device has no clock (no Local_Date or Local_Time) or the moment is no
@@ -15,7 +17,7 @@ priv fn synchronized(device: FakeDevice, utc: bool, moment: DateTime) -> Option<
     let local = DateTime { year: moment.year, month: moment.month, day: moment.day, weekday: date.weekday, hour: moment.hour, minute: moment.minute, second: moment.second, hundredth: moment.hundredth }
     if utc {
         let offset = property_values(object, PROPERTY_UTC_OFFSET) ?? []
-        let minutes: i64 = if offset.len() == 1 && offset[0] is .Signed(number) { number } else { 0 }
+        let minutes: i64 = if offset.len() == 1 && offset[0] is .Signed(number) && number >= -MAX_UTC_OFFSET && number <= MAX_UTC_OFFSET { number } else { 0 }
         local = shifted_by(local, 0 - minutes) ?? local
     }
     let changed = device.clone()

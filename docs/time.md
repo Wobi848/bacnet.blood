@@ -32,7 +32,7 @@ A device may not have the second service; there is no fallback from one to the o
 The date and time must be whole and exist: no field `UNSPECIFIED`, a month of 1 to 12, a day the month has in that year (29 February only in a leap year; the
 rules of the Gregorian calendar, so 2100 has none), an hour below 24, a minute and a second below 60 and hundredths below 100.
 The weekday is worked out when it is `UNSPECIFIED` and sent; when you give one it has to be that of the date. Anything else fails with `Error.OutOfRange` and
-nothing is sent. The device must be one device: a broadcast, multicast or unspecified address, the wildcard device or a whole network is `Error.OutOfRange`, a station address of more than
+nothing is sent; `moment.exists()` says it beforehand (the reader's dry run asks it). The device must be one device: a broadcast, multicast or unspecified address, the wildcard device or a whole network is `Error.OutOfRange`, a station address of more than
 255 octets `Error.TooLarge`; a socket that refuses the address is `Error.Unreachable`.
 
 ## There is no answer

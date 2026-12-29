@@ -15,6 +15,7 @@ priv fn setting_of(local: Option<str>, utc: Option<str>) -> Option<Setting> fail
     let utc_given = utc is .Some(_)
     let text = if local is .Some(given) { given } else if utc is .Some(given) { given } else { return .None }
     let .Some(moment) = moment_of(text) else { fail Refusal { reason: "the time is a date and a time, for example \"2026-11-02 06:00\" or \"2026-11-02 06:00:30\"" } }
+    if !moment.exists() { fail Refusal { reason: "that is no date and time that exists" } }
     .Some(Setting { moment, utc: utc_given })
 }
 
@@ -59,7 +60,7 @@ priv fn carry_out_clock(setting: Option<Setting>, address: str, yes: bool, bind:
         try {
             let _ = if wanted.utc { bacnet.send_utc_time(device, wanted.moment)? } else { bacnet.send_local_time(device, wanted.moment)? }
         } catch {
-            bacnet.Error.OutOfRange => fail Refusal { reason: "that is no date and time that exists (and the weekday, if given, is not that of the date)" }
+            bacnet.Error.OutOfRange => fail Refusal { reason: "the address is not one device" }
             _ => ?
         }
         write_row(["sent", "this service has no answer: the clock read back below says whether the device took it"])?

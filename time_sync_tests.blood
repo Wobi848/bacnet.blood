@@ -115,3 +115,17 @@ test "one datagram goes out for a call, to the device only" {
     }
     assert frames_sent(move log).len() == 1
 }
+
+test "an offset that no device can have is not used by the fake" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    fake.set_property(plant, plant.id, PROPERTY_LOCAL_DATE, [Value.Date { year: 126, month: 1, day: 1, weekday: 4 }])?
+    fake.set_property(plant, plant.id, PROPERTY_LOCAL_TIME, [Value.Time { hour: 0, minute: 0, second: 0, hundredth: 0 }])?
+    fake.set_property(plant, plant.id, PROPERTY_UTC_OFFSET, [Value.Signed(std.i64.MIN)])?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let _ = send_utc_time(plant, DateTime { year: 126, month: 11, day: 2, weekday: UNSPECIFIED, hour: 6, minute: 30, second: 0, hundredth: 0 })?
+        assert client.read_local_time(plant)?.show() == "2026-11-02 (Mon) 06:30:00.00"
+    }
+}
