@@ -18,6 +18,11 @@ needs an arm for `File`.
   (`FileWriteReport`); `Client.write_file_octets` and `Client.write_file_records` send one request (`FileWriteOutcome`).
   `FileStart.At(n)` or `FileStart.Append`; an append is never sent twice. **A write that stops in the middle leaves a mixed
   file in the device.** `bacnet_reader write-file` writes only with `--yes`.
+- **Restarting and silencing one device** ([managing](docs/managing.md)), only when you call it: `Client.reinitialize_device` with
+  `ReinitializedState` (ReinitializeDevice); `Client.disable_initiation`, `Client.disable_communication` and
+  `Client.enable_communication` (DeviceCommunicationControl). Silencing always has a time limit. An optional password of 1 to
+  20 characters goes unencrypted into the request, and no error holds it. `bacnet_reader restart`, `silence` and `wake` send only
+  with `--yes`.
 - `Answer.File`, with `FileAck`, `FilePiece` and `FileContent`: what `parse` gives for the answers of the two file services.
 - **MS/TP, a package of its own** (`bacnet_mstp` in the folder `mstp/`, [MS/TP](docs/mstp.md)): the program is a master
   station on the trunk and `bacnet.Wire` runs over it, so search, read and write are called as over IP. Tried over
