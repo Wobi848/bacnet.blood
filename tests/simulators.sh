@@ -23,6 +23,7 @@
 #   tests/managing.sh  restarting and silencing both reference devices (ReinitializeDevice, DeviceCommunicationControl),
 #                      read by bacnetio; both are left talking. Objects created and deleted, list elements added and
 #                      removed at the plant
+#   tests/backup.sh    backup and restore of the server of bacnet-stack, checked by bacnetio; the plant refuses both
 #   tests/cov.sh       subscriptions (SubscribeCOV) with both reference devices: changes are reported, the
 #                      subscription is renewed and cancelled; one property (SubscribeCOVProperty) at the plant, and the
 #                      refusal of bacnet-stack
@@ -63,7 +64,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets routers writes logs cov alarms schedules clock files managing mstp)
+parts=(devices subnets routers writes logs cov alarms schedules clock files managing backup mstp)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

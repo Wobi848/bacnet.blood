@@ -1,0 +1,229 @@
+/// Entering and leaving the backup or restore mode of a device (clause 19.1), and what `Client.backup_device` and
+/// `Client.restore_device` fail with.
+namespace bacnet
+
+priv const PROPERTY_BACKUP_AND_RESTORE_STATE: u32 = 338
+/// The values of Backup_And_Restore_State that are used.
+priv const STATE_IDLE: u64 = 0
+priv const STATE_PREPARING_BACKUP: u64 = 1
+priv const STATE_PREPARING_RESTORE: u64 = 2
+priv const STATE_PERFORMING_BACKUP: u64 = 3
+priv const STATE_PERFORMING_RESTORE: u64 = 4
+/// How long is waited between two looks at the state.
+priv const PREPARATION_LOOK_NS: u64 = 1_000_000_000
+
+/// How much a backup may take and how long a device may get ready.
+@derive(Copy, Eq)
+pub struct BackupLimits {
+    /// The most octets of all files of a backup together (a record counts one more than it holds). Only for
+    /// `Client.backup_device`.
+    pub max_octets: u64
+    /// How long to wait, in seconds, for a device that says it is preparing.
+    pub max_wait_seconds: u64
+}
+
+/// 16 MiB and five minutes.
+pub fn BackupLimits.default() -> BackupLimits { BackupLimits { max_octets: 16_777_216, max_wait_seconds: 300 } }
+
+/// How far a backup or a restore had come when it failed.
+@derive(Copy, Eq)
+pub enum BackupStep {
+    /// What was given: the device, the password, the backup. Nothing was sent.
+    Check
+    /// Reading who the device is.
+    Identity
+    /// StartBackup or StartRestore.
+    Start
+    /// Waiting for the device to be ready.
+    Prepare
+    /// Configuration_Files and the files.
+    Files
+    /// EndRestore.
+    End
+}
+
+/// Why a backup or a restore failed.
+pub enum BackupCause {
+    /// A request failed; `Error.NoAnswer` also for a start, a write or an end that nothing answered.
+    Failed(Error)
+    /// The socket failed.
+    Network(std.sys.IoError)
+    /// The device did not get ready: its Backup_And_Restore_State was something else than preparing or performing, or
+    /// it was still preparing after `BackupLimits.max_wait_seconds`. `.None`: it has no such property and names a
+    /// preparation time longer than that.
+    NotReady(Option<u64>)
+    /// Restore: the device is not the one the backup was made from; this is what it is.
+    OtherDevice { device: ObjectId, vendor: u32, model: str }
+    /// Restore: the device's file is read by record and the backup holds octets, or the other way round.
+    OtherAccess
+    /// Restore: the file holds more or less after writing than the backup does: it could not be emptied first.
+    OtherSize { expected: u64, found: u64 }
+}
+
+/// What is known of the device's mode when a call is over.
+@derive(Copy, Eq)
+pub enum DeviceMode {
+    /// The call did not put it into backup or restore mode.
+    NotStarted
+    /// The device accepted the end (or the abort), or says that it is idle.
+    Left
+    /// **The device may still be in backup or restore mode**, or the end of a restore may not have reached it: nothing
+    /// confirmed it. A device that has Backup_Failure_Timeout leaves the mode by itself after that time without a
+    /// request of the procedure; a restart or ReinitializeDevice with `EndBackup` or `AbortRestore` ends it too.
+    Unknown
+}
+
+/// Why `Client.backup_device` or `Client.restore_device` failed, and in what mode it left the device.
+pub struct BackupError {
+    pub step: BackupStep
+    /// The file that was being read or written, if the failure was with one.
+    pub file: Option<ObjectId>
+    pub cause: BackupCause
+    pub mode: DeviceMode
+}
+
+priv fn backup_failure(step: BackupStep, move cause: BackupCause, mode: DeviceMode) -> BackupError {
+    BackupError { step, file: .None, cause, mode }
+}
+
+/// The two procedures: what starts and ends each and the states the device names meanwhile.
+@derive(Copy, Eq)
+priv enum Procedure {
+    BackingUp
+    Restoring
+}
+
+priv fn Procedure.ending(procedure: Procedure, succeeded: bool) -> ReinitializedState {
+    match procedure {
+        .BackingUp => .EndBackup
+        .Restoring => if succeeded { .EndRestore } else { .AbortRestore }
+    }
+}
+
+priv fn Procedure.states(procedure: Procedure) -> (u64, u64) {
+    match procedure {
+        .BackingUp => (STATE_PREPARING_BACKUP, STATE_PERFORMING_BACKUP)
+        .Restoring => (STATE_PREPARING_RESTORE, STATE_PERFORMING_RESTORE)
+    }
+}
+
+/// Puts the device into the mode of `procedure` and waits until it is ready. A failure says whether the device was left
+/// out of the mode again. A device that refuses the start is left alone: its mode, if it has one, is someone else's.
+priv fn enter_mode(mut client: Client, device: Device, procedure: Procedure, password: Option<str>, limits: BackupLimits) needs { Wire } fails { BackupError } {
+    let start: ReinitializedState = if procedure == .BackingUp { .StartBackup } else { .StartRestore }
+    let failed: Option<BackupCause> = .None
+    let refused: Option<Error> = .None
+    try {
+        if client.reinitialize_device(device, start, password)? == .Unconfirmed {
+            // it may have arrived: the state tells, where the device has it
+            let (preparing, performing) = procedure.states()
+            let state: Option<u64> = mode_state(mut client, device) ?? .None
+            if state == .Some(STATE_IDLE) {
+                refused = .Some(Error.NoAnswer)
+            } else if state != .Some(preparing) && state != .Some(performing) {
+                failed = .Some(.Failed(Error.NoAnswer))
+            }
+        }
+    } catch {
+        std.sys.IoError { path, kind } => failed = .Some(.Network(std.sys.IoError { path, kind }))
+        Error.BadMessage { why } => failed = .Some(.Failed(Error.BadMessage { why }))
+        error => refused = .Some(move error)
+    }
+    if refused is .Some(error) { fail backup_failure(.Start, .Failed(error.clone()), .NotStarted) }
+    if failed is .Some(cause) { fail backup_failure(.Start, cause.clone(), leave_mode(mut client, device, procedure, password, false)) }
+    try {
+        await_ready(mut client, device, procedure, limits)?
+    } catch {
+        std.sys.IoError { path, kind } => failed = .Some(.Network(std.sys.IoError { path, kind }))
+        NotReady { state } => failed = .Some(.NotReady(state))
+        error => failed = .Some(.Failed(move error))
+    }
+    if failed is .Some(cause) { fail backup_failure(.Prepare, cause.clone(), leave_mode(mut client, device, procedure, password, false)) }
+}
+
+/// Ends the mode (with `succeeded` false: aborts it) and says whether that is certain. It does not fail.
+priv fn leave_mode(mut client: Client, device: Device, procedure: Procedure, password: Option<str>, succeeded: bool) -> DeviceMode needs { Wire } {
+    // what fails here is told by the mode that is returned
+    let outcome: WriteOutcome = client.reinitialize_device(device, procedure.ending(succeeded), password) ?? .Unconfirmed
+    if outcome == .Accepted { return .Left }
+    let state: Option<u64> = mode_state(mut client, device) ?? .None
+    if state == .Some(STATE_IDLE) { .Left } else { .Unknown }
+}
+
+/// Backup_And_Restore_State, or `.None` for a device that has no such property.
+priv fn mode_state(mut client: Client, device: Device) -> Option<u64> needs { Wire } fails { std.sys.IoError, Error } {
+    try {
+        let values = client.read(device, device.id, PROPERTY_BACKUP_AND_RESTORE_STATE, .None)?
+        if values.len() == 1 && values[0] is .Enumerated(number) { return .Some(number) }
+        fail Error.BadMessage { why: "a backup state that is no enumeration" }
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        error => {
+            if !error.is_unknown_property() { fail error }
+            .None
+        }
+    }
+}
+
+/// The device did not get ready.
+@derive(Copy)
+priv struct NotReady {
+    priv state: Option<u64>
+}
+
+/// Waits while the device says it is preparing, at most as long as `limits` say. A device without the state is ready
+/// after the preparation time it names, if it names one. A device that is silent while it prepares is asked again.
+priv fn await_ready(mut client: Client, device: Device, procedure: Procedure, limits: BackupLimits) needs { Wire } fails { std.sys.IoError, Error, NotReady } {
+    let (preparing, performing) = procedure.states()
+    let longest = limits.max_wait_seconds.saturating_mul(PREPARATION_LOOK_NS)
+    let end = Wire.now().saturating_add(longest)
+    let seen: Option<u64> = .None
+    let unanswered: u64 = 0
+    loop {
+        try {
+            let state = mode_state(mut client, device)?
+            let .Some(number) = state else {
+                wait_without_state(mut client, device, procedure, longest)?
+                return
+            }
+            if number == performing { return }
+            if number != preparing { fail NotReady { state: .Some(number) } }
+            seen = .Some(number)
+        } catch {
+            Error.NoAnswer => unanswered += 1
+            _ => ?
+        }
+        if Wire.now() >= end {
+            if seen is .None && unanswered > 0 { fail Error.NoAnswer }
+            fail NotReady { state: seen }
+        }
+        pause(mut client, PREPARATION_LOOK_NS)?
+    }
+}
+
+/// Backup_Preparation_Time or Restore_Preparation_Time, in seconds; a device that names none is ready. One that names
+/// more than `longest` is not waited for: it would not be ready then.
+priv fn wait_without_state(mut client: Client, device: Device, procedure: Procedure, longest: u64) needs { Wire } fails { std.sys.IoError, Error, NotReady } {
+    let property: u32 = if procedure == .BackingUp { 339 } else { 341 }
+    let seconds: u64 = 0
+    try {
+        let values = client.read(device, device.id, property, .None)?
+        if values.len() == 1 && values[0] is .Unsigned(number) { seconds = number }
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        error => if !error.is_unknown_property() { fail error }
+    }
+    let needed = seconds.saturating_mul(PREPARATION_LOOK_NS)
+    if needed > longest { fail NotReady { state: .None } }
+    pause(mut client, needed)?
+}
+
+/// Lets `duration_ns` pass. Notifications that arrive are kept as during a request; everything else is dropped.
+priv fn pause(mut client: Client, duration_ns: u64) needs { Wire } fails { std.sys.IoError } {
+    let end = Wire.now().saturating_add(duration_ns)
+    while Wire.now() < end {
+        let .Some(heard) = next_heard(end)? else { break }
+        let station = heard.incoming.station.clone()
+        let _ = take_notification(mut client, heard.address, station, move heard.incoming.answer)?
+    }
+}

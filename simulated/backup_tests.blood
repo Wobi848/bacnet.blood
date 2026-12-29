@@ -1,0 +1,235 @@
+/// A device in memory that can be backed up and restored (clause 19.1): the states, Configuration_Files and File
+/// objects. Built octet by octet, apart from the code under test; the files are those of files_tests.blood.
+namespace bacnet
+
+/// What the device does with one of the requests of the procedure.
+@derive(Copy, Eq)
+pub enum SimAnswer {
+    Answers
+    /// Error: security, password-failure; nothing is done.
+    Refuses
+    /// Nothing is done and nothing is answered.
+    Ignores
+    /// It is done and the answer is lost.
+    Loses
+}
+
+/// The device and what it does.
+pub struct SimBackup {
+    vendor: u8
+    model: str
+    /// The instances of the File objects it has, and their content in the same order.
+    instances: Vec<u32>
+    files: Vec<SimFile>
+    /// The instances that Configuration_Files names.
+    listed: Vec<u32>
+    /// Whether it has Backup_And_Restore_State.
+    has_state: bool
+    /// Looks at the state that say it is still preparing.
+    preparing: u64
+    /// Backup_Preparation_Time and Restore_Preparation_Time in seconds, if it has them (not 0).
+    preparation_seconds: u8
+    start: SimAnswer
+    end: SimAnswer
+    abort: SimAnswer
+    /// The number (from 1) of one request that is refused (error: device, operational-problem); 0 for none.
+    refused_request: u64
+    /// After this many requests nothing arrives any more.
+    gone_after: u64
+    /// File_Size and Record_Count cannot be written.
+    fixed_size: bool
+    /// The list does not fit one answer.
+    large_list: bool
+}
+
+/// A device of vendor 7, model "Box", with a file by position (instance 1) and one by record (instance 2).
+pub fn sim_backup() -> SimBackup {
+    let instances: Vec<u32> = [1, 2]
+    let files: Vec<SimFile> = [sim_file(700), sim_record_file(5)]
+    let listed: Vec<u32> = [1, 2]
+    SimBackup { vendor: 7, model: "Box", instances, files, listed, has_state: true, preparing: 0, preparation_seconds: 0, start: .Answers, end: .Answers, abort: .Answers, refused_request: 0, gone_after: 1_000_000, fixed_size: false, large_list: false }
+}
+
+priv struct BackedState {
+    device: SimBackup
+    /// The value of Backup_And_Restore_State: 0 idle, 3 performing a backup, 4 performing a restore.
+    mode: u64
+    requests: u64
+    now: u64
+    inbox: Vec<Datagram>
+    read: u64
+}
+
+priv fn new_backed(device: SimBackup) -> std.sync.Shared<std.sync.Mutex<BackedState>> {
+    std.sync.Shared.new_mutex<BackedState>(BackedState { device: device.clone(), mode: 0, requests: 0, now: 0, inbox: [], read: 0 })
+}
+
+priv fn index_of(device: SimBackup, instance: u32) -> Option<u64> {
+    for i in 0..device.instances.len() {
+        if device.instances[i] == instance { return .Some(i) }
+    }
+    .None
+}
+
+/// The answer to a ReadProperty of `property` with these octets of values.
+priv fn property_reply(invoke: u8, object: u32, property: u32, index: Option<u8>, values: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x0c)
+    out.push_u32_be(object)
+    if property > 255 {
+        out.push_byte(0x1a)
+        out.push_u16_be(property.to_u16())
+    } else {
+        out.push_byte(0x19)
+        out.push_byte(property.to_u8())
+    }
+    if index is .Some(number) {
+        out.push_byte(0x29)
+        out.push_byte(number)
+    }
+    out.push_byte(0x3e)
+    out.push_bytes(values)
+    out.push_byte(0x3f)
+    ack(invoke, 12, std.bytes.Bytes.into_vec(move out).view_of(), .None)
+}
+
+priv fn file_identifiers(listed: Vec<u32>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for instance in listed {
+        out.push_byte(0xc4)
+        out.push_u32_be(10 << 22 | instance)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn backed_read(mut state: BackedState, invoke: u8, frame: [u8]) -> Vec<u8> {
+    let at = apdu_start(frame) + 4
+    let object = number_at(frame, at + 1, 4).to_u32()
+    at += 5
+    let property_octets = (frame[at] & 7).to_u64()
+    let property = number_at(frame, at + 1, property_octets).to_u32()
+    at += 1 + property_octets
+    let index: Option<u8> = if at < frame.len() { .Some(frame[at + 1]) } else { .None }
+    let unknown_property = error_ack(invoke, 2, 32)
+    if object >> 22 == 8 {
+        if property == 120 { return property_reply(invoke, object, property, index, [0x21, state.device.vendor]) }
+        if property == 70 {
+            let text = std.bytes.Bytes.new()
+            text.push_byte(0x75)
+            text.push_byte((state.device.model.len() + 1).to_u8())
+            text.push_byte(0)
+            text.push_str(state.device.model)
+            return property_reply(invoke, object, property, index, std.bytes.Bytes.into_vec(move text).view_of())
+        }
+        if property == 338 {
+            if !state.device.has_state { return unknown_property }
+            let value = if state.mode != 0 && state.device.preparing > 0 {
+                state.device.preparing -= 1
+                state.mode - 2
+            } else {
+                state.mode
+            }
+            return property_reply(invoke, object, property, index, [0x91, value.to_u8()])
+        }
+        if property == 339 || property == 341 {
+            if state.device.preparation_seconds == 0 { return unknown_property }
+            return property_reply(invoke, object, property, index, [0x21, state.device.preparation_seconds])
+        }
+        if property != 154 { return unknown_property }
+        if index is .Some(number) {
+            if number == 0 { return property_reply(invoke, object, property, index, [0x21, state.device.listed.len().to_u8()]) }
+            let one: Vec<u32> = [state.device.listed[number.to_u64() - 1]]
+            return property_reply(invoke, object, property, index, file_identifiers(one).view_of())
+        }
+        if state.device.large_list { return abort_reply(invoke, 1) }
+        return property_reply(invoke, object, property, index, file_identifiers(state.device.listed).view_of())
+    }
+    let .Some(i) = index_of(state.device, object & 0x3f_ffff) else { return error_ack(invoke, 1, 31) }
+    let by_record = state.device.files[i].by_record
+    if property == 41 { return property_reply(invoke, object, property, index, [0x91, if by_record { 0 } else { 1 }]) }
+    let size = if property == 42 && !by_record { state.device.files[i].octets.len() } else if property == 141 && by_record { state.device.files[i].records.len() } else { return unknown_property }
+    property_reply(invoke, object, property, index, [0x22, (size >> 8).to_u8(), (size & 0xff).to_u8()])
+}
+
+/// What the device does with a ReinitializeDevice; `.None` for no answer.
+priv fn backed_reinitialize(mut state: BackedState, invoke: u8, frame: [u8]) -> Option<Vec<u8>> {
+    let asked = frame[apdu_start(frame) + 5].to_u64()
+    let answer = if asked == 2 || asked == 4 { state.device.start } else if asked == 6 { state.device.abort } else { state.device.end }
+    if answer == .Ignores { return .None }
+    if answer == .Refuses { return .Some(error_ack(invoke, 4, 26)) }
+    state.mode = if asked == 2 { 3 } else if asked == 4 { 4 } else { 0 }
+    if answer == .Loses { return .None }
+    .Some(simple_ack(invoke, 20))
+}
+
+/// A File object the device can be asked about: the index, or the error that it has none.
+priv fn backed_file(mut state: BackedState, invoke: u8, frame: [u8], service: u8) -> Option<Vec<u8>> {
+    let start = apdu_start(frame)
+    let instance = number_at(frame, start + 5, 4).to_u32() & 0x3f_ffff
+    let .Some(i) = index_of(state.device, instance) else { return .Some(error_ack(invoke, 1, 31)) }
+    if service == 7 {
+        // only in restore mode
+        if state.mode != 4 { return .Some(error_ack(invoke, 1, 31)) }
+        return write_answer(mut state.device.files.items[i], 1, frame)
+    }
+    let job: Option<SegmentJob> = .None
+    let writes: u64 = 0
+    file_answers(mut state.device.files.items[i], mut job, mut writes, frame)
+}
+
+priv fn backed_answers(mut state: BackedState, frame: [u8]) -> Option<Vec<u8>> {
+    let start = apdu_start(frame)
+    if frame[start] >> 4 != 0 { return .None }
+    state.requests += 1
+    if state.requests > state.device.gone_after { return .None }
+    let invoke = invoke_of(frame)
+    if state.requests == state.device.refused_request { return .Some(error_ack(invoke, 0, 25)) }
+    let service = frame[start + 3]
+    match service {
+        12 => .Some(backed_read(mut state, invoke, frame))
+        20 => backed_reinitialize(mut state, invoke, frame)
+        6 | 7 => backed_file(mut state, invoke, frame, service)
+        // WriteProperty of a size: the value 0 empties the file
+        15 => {
+            let instance = number_at(frame, start + 5, 4).to_u32() & 0x3f_ffff
+            let .Some(i) = index_of(state.device, instance) else { return .Some(error_ack(invoke, 1, 31)) }
+            if state.device.fixed_size || state.mode != 4 { return .Some(error_ack(invoke, 2, 40)) }
+            state.device.files.items[i].octets = []
+            state.device.files.items[i].records = []
+            .Some(simple_ack(invoke, 15))
+        }
+        // CreateObject of a File object with an identifier; it is made with stream access, empty
+        10 => {
+            let identifier = number_at(frame, start + 6, 4).to_u32()
+            state.device.instances.push(identifier & 0x3f_ffff)
+            state.device.files.push(sim_file(0))
+            let out = std.bytes.Bytes.new()
+            out.push_byte(0xc4)
+            out.push_u32_be(identifier)
+            .Some(ack(invoke, 10, std.bytes.Bytes.into_vec(move out).view_of(), .None))
+        }
+        _ => .None
+    }
+}
+
+/// The network with that one device, at the plant's address. `mode` follows Backup_And_Restore_State.
+pub layer Wire.Backed(device: SimBackup, mode: std.sync.Shared<std.sync.Mutex<u64>>): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<BackedState>> = new_backed(device)
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let now_in = std.sync.Shared.with_mutex<BackedState, u64>(state) { mut memory =>
+            if backed_answers(mut memory, frame) is .Some(answer) { memory.inbox.push(Datagram { from: to, frame: answer.clone() }) }
+            memory.mode
+        }
+        std.sync.Shared.with_mutex<u64, ()>(mode) { mut seen => seen = now_in }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<BackedState, Option<Datagram>>(state) { mut memory =>
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .Some(_) { memory.read += 1 } else { memory.now += timeout_ns }
+            next
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<BackedState, u64>(state) { mut memory => memory.now }
+    }
+}

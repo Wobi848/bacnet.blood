@@ -1,0 +1,138 @@
+/// The backup of a device (clause 19.1): `Client.backup_device`. Nothing is sent unless the caller calls it.
+namespace bacnet
+
+priv const PROPERTY_CONFIGURATION_FILES: u32 = 154
+
+/// A backup that was made.
+pub struct BackedUp {
+    pub backup: Backup
+    /// Whether the device left the backup mode. The backup is complete either way.
+    pub mode: DeviceMode
+}
+
+/// Makes a backup of the configuration of `device`: ReinitializeDevice with `StartBackup` (and `password`, if the device
+/// asks for one), a wait while Backup_And_Restore_State says it prepares, every file of Configuration_Files, and
+/// `EndBackup`. **The device is in backup mode while this runs** and may behave differently then.
+///
+/// Every failure after the start ends the backup mode again; `BackupError.mode` says whether that is certain. It cannot
+/// be when the network or the device goes away, or when the program is stopped in the middle: the device then stays in
+/// the mode until its Backup_Failure_Timeout, where it has one. A device that refuses the start is sent nothing more.
+///
+/// The requests go to the one device only, never to the wildcard device or a broadcast address (nothing is sent then,
+/// `BackupStep.Check`). The two ReinitializeDevice are sent `Options.write_attempts` times.
+pub fn Client.backup_device(mut client: Client, device: Device, password: Option<str>, limits: BackupLimits) -> BackedUp needs { Wire } fails { BackupError } {
+    check_backup_call(device, password)?
+    let identity = identity_of(mut client, device)?
+    enter_mode(mut client, device, .BackingUp, password, limits)?
+    let files: Vec<BackupFile> = []
+    let file: Option<ObjectId> = .None
+    let failed: Option<BackupCause> = .None
+    try {
+        read_configuration(mut client, device, limits.max_octets, mut files, mut file)?
+    } catch {
+        std.sys.IoError { path, kind } => failed = .Some(.Network(std.sys.IoError { path, kind }))
+        error => failed = .Some(.Failed(move error))
+    }
+    let mode = leave_mode(mut client, device, .BackingUp, password, failed is .None)
+    if failed is .Some(cause) { fail BackupError { step: .Files, file, cause: cause.clone(), mode } }
+    let (vendor, model) = identity
+    BackedUp { backup: Backup { device: device.id, vendor, model, files }, mode }
+}
+
+/// What can be seen to be wrong before anything is sent.
+priv fn check_backup_call(device: Device, password: Option<str>) fails { BackupError } {
+    try {
+        check_write_target(device, device.id)?
+        if device.id.kind() != ANY_DEVICE.kind() { fail Error.OutOfRange }
+        let _ = reinitialize_parameters(.StartBackup, password)?
+    } catch {
+        error => fail backup_failure(.Check, .Failed(move error), .NotStarted)
+    }
+}
+
+/// Vendor_Identifier and Model_Name.
+priv fn identity_of(mut client: Client, device: Device) -> (u32, str) needs { Wire } fails { BackupError } {
+    let vendor: u32 = 0
+    let model = ""
+    let failed: Option<BackupCause> = .None
+    try {
+        let number = client.read(device, device.id, PROPERTY_VENDOR_IDENTIFIER, .None)?
+        if number.len() != 1 || !(number[0] is .Unsigned(_)) { fail Error.BadMessage { why: "a vendor identifier that is no number" } }
+        if number[0] is .Unsigned(value) { vendor = std.num.min(value, std.u32.MAX.to_u64()).to_u32() }
+        let name = client.read(device, device.id, PROPERTY_MODEL_NAME, .None)?
+        if name.len() != 1 || !(name[0] is .Text(_)) { fail Error.BadMessage { why: "a model name that is no text" } }
+        if name[0] is .Text(value) { model = value.clone() }
+    } catch {
+        std.sys.IoError { path, kind } => failed = .Some(.Network(std.sys.IoError { path, kind }))
+        error => failed = .Some(.Failed(move error))
+    }
+    if failed is .Some(cause) { fail backup_failure(.Identity, cause.clone(), .NotStarted) }
+    (vendor, model)
+}
+
+/// Every file of Configuration_Files into `files`; `file` is the one being read.
+priv fn read_configuration(mut client: Client, device: Device, max_octets: u64, mut files: Vec<BackupFile>, mut file: Option<ObjectId>) needs { Wire } fails { std.sys.IoError, Error } {
+    let left = max_octets
+    for id in configuration_files(mut client, device)? {
+        file = .Some(id)
+        let content: BackupContent = if is_read_by_record(mut client, device, id)? {
+            let records = client.read_record_file(device, id, left)?
+            for record in records { left = left.saturating_sub(record.len() + 1) }
+            .Records(records)
+        } else {
+            let octets = client.read_file(device, id, left)?
+            left -= octets.len()
+            .Octets(octets)
+        }
+        files.push(BackupFile { file: id, content })
+    }
+    file = .None
+}
+
+/// Configuration_Files: whole, or element by element from a device that cannot send it whole. Each is a File object,
+/// named once, at most `MAX_BACKUP_FILES` of them.
+priv fn configuration_files(mut client: Client, device: Device) -> Vec<ObjectId> needs { Wire } fails { std.sys.IoError, Error } {
+    let values: Vec<Value> = []
+    try {
+        values = client.read(device, device.id, PROPERTY_CONFIGURATION_FILES, .None)?
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        error => {
+            if !error.is_too_large() { fail error }
+            let size = client.read(device, device.id, PROPERTY_CONFIGURATION_FILES, .Some(0))?
+            if size.len() != 1 || !(size[0] is .Unsigned(_)) { fail Error.BadMessage { why: "a list of configuration files without its length" } }
+            let count: u64 = 0
+            if size[0] is .Unsigned(number) { count = number }
+            if count > MAX_BACKUP_FILES { fail Error.TooLarge }
+            for index in 0..count {
+                for value in client.read(device, device.id, PROPERTY_CONFIGURATION_FILES, .Some(index.to_u32() + 1))? { values.push(value.clone()) }
+            }
+        }
+    }
+    if values.len() > MAX_BACKUP_FILES { fail Error.TooLarge }
+    let ids: Vec<ObjectId> = []
+    for value in values {
+        let .Object(id) = value else { fail Error.BadMessage { why: "a configuration file that is no object" } }
+        if !is_file_of_a_backup(id) || names_file(ids, id) { fail Error.BadMessage { why: "a configuration file that is no File object, or named twice" } }
+        ids.push(id)
+    }
+    ids
+}
+
+priv fn is_file_of_a_backup(id: ObjectId) -> bool {
+    id.kind() == FILE_OBJECT_TYPE && id.instance() != ANY_DEVICE.instance()
+}
+
+priv fn names_file(ids: Vec<ObjectId>, id: ObjectId) -> bool {
+    for known in ids {
+        if known == id { return true }
+    }
+    false
+}
+
+/// File_Access_Method: 0 record access, 1 stream access.
+priv fn is_read_by_record(mut client: Client, device: Device, file: ObjectId) -> bool needs { Wire } fails { std.sys.IoError, Error } {
+    let method = client.read(device, file, PROPERTY_FILE_ACCESS_METHOD, .None)?
+    if method.len() == 1 && method[0] is .Enumerated(number) && number <= 1 { return number == 0 }
+    fail Error.BadMessage { why: "a way of access that is neither record nor stream" }
+}
