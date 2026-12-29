@@ -1,0 +1,169 @@
+/// Listening, joining, the lost token and the polls (clause 9.5.6).
+namespace bacnet_mstp
+
+test "nothing is sent by a station that was not asked to join" {
+    let b = bench(5)?
+    pass(mut b, 3000 * MS)
+    arrive(mut b, .PollForMaster, 5, 1, [])
+    pass(mut b, 3000 * MS)
+    arrive(mut b, .Token, 5, 1, [])
+    pass(mut b, 3000 * MS)
+    assert b.sent.is_empty()
+    assert b.master.status() == .Listening
+}
+
+test "on a silent line a token is made after T_no_token and T_slot for each lower address" {
+    let b = bench(5)?
+    b.master.join()
+    pass(mut b, T_NO_TOKEN_NS + 5 * T_SLOT_NS - 1)
+    assert b.sent.is_empty()
+    pass(mut b, 1)
+    assert words_since(b, 0).view_of() == ["poll 6"]
+    assert b.master.status() == .Joined
+}
+
+test "a station that missed its slot waits for another one and does not send at once" {
+    let b = bench(5)?
+    b.now = 10_000 * MS
+    b.master.join()
+    poke(mut b)
+    assert b.sent.is_empty()
+    pass(mut b, T_NO_TOKEN_NS + 5 * T_SLOT_NS)
+    assert words_since(b, 0).view_of() == ["poll 6"]
+}
+
+test "a poll is answered after T_turnaround, not before" {
+    let b = joined(5, 1)?
+    arrive(mut b, .PollForMaster, 5, 1, [])
+    let heard = b.now
+    assert b.sent.is_empty()
+    pass(mut b, 5 * MS)
+    assert words_since(b, 0).view_of() == ["present 1"]
+    assert b.sent[0].at == heard + bit_times_ns(T_TURNAROUND_BITS, TEST_BAUD)
+}
+
+test "a station does not join before it listened for T_no_token" {
+    let b = bench(5)?
+    b.master.join()
+    arrive(mut b, .Token, 1, 2, [])
+    pass(mut b, 100 * MS)
+    arrive(mut b, .PollForMaster, 5, 1, [])
+    pass(mut b, 100 * MS)
+    assert b.sent.is_empty()
+    assert b.master.status() == .Listening
+}
+
+test "a line with noise only is not joined" {
+    let b = bench(5)?
+    b.master.join()
+    for _ in 0..30 {
+        let step = b.master.hear([0x13, 0x37, 0x00, 0x42, 0x99], b.now)
+        record(mut b, step)
+        pass(mut b, 100 * MS)
+    }
+    assert b.sent.is_empty()
+    assert b.master.status() == .Listening
+}
+
+test "the only station of a line polls every address, then holds the token alone and sends its data" {
+    let b = bench_with(Settings { address: 2, baud: TEST_BAUD, max_master: 4 })?
+    b.master.join()
+    pass(mut b, T_NO_TOKEN_NS + 2 * T_SLOT_NS + 3 * (T_USAGE_TIMEOUT_NS + 3 * MS))
+    assert words_since(b, 0).view_of() == ["poll 3", "poll 4", "poll 0", "poll 1"]
+    b.master.send(BROADCAST, [7], false)?
+    let before = b.sent.len()
+    pass(mut b, 2 * T_USAGE_TIMEOUT_NS)
+    assert words_since(b, before)[0] == "data 255"
+    assert b.sent[before].data.view_of() == [7]
+}
+
+test "the only station of a line goes on polling, one address at a time" {
+    let b = bench_with(Settings { address: 0, baud: TEST_BAUD, max_master: 2 })?
+    b.master.join()
+    pass(mut b, 2000 * MS)
+    let words = words_since(b, 0)
+    assert words.len() > 10
+    for word in words { assert word == "poll 1" || word == "poll 2" }
+}
+
+test "the station that answers a poll gets the token, which is not sent again once it is used" {
+    let b = in_a_ring(5, 7, 1)?
+    let before = b.sent.len()
+    pass(mut b, 200 * MS)
+    assert b.sent.len() == before
+    assert words_since(b, before - 2).view_of() == ["poll 7", "token 7"]
+}
+
+test "an unused token is sent once more, then the next station is sought" {
+    let b = in_a_ring(5, 7, 1)?
+    arrive(mut b, .Token, 5, 1, [])
+    let before = b.sent.len()
+    pass(mut b, 2 * T_USAGE_TIMEOUT_NS + 10 * MS)
+    assert words_since(b, before).view_of() == ["token 7", "token 7", "poll 8"]
+}
+
+test "octets that are no more than N_min_octets do not count as use of the token" {
+    let b = in_a_ring(5, 7, 1)?
+    arrive(mut b, .Token, 5, 1, [])
+    pass(mut b, 2 * MS)
+    let before = b.sent.len()
+    let step = b.master.hear([1, 2, 3, 4], b.now)
+    record(mut b, step)
+    pass(mut b, T_USAGE_TIMEOUT_NS + 2 * MS)
+    assert words_since(b, before).view_of() == ["token 7"]
+}
+
+test "a new master is polled for after N_poll tokens, and only between this station and the next" {
+    let b = in_a_ring(5, 8, 1)?
+    let before = b.sent.len()
+    for _ in 0..3 * N_POLL {
+        arrive(mut b, .Token, 5, 1, [])
+        pass(mut b, 2 * MS)
+        let last = b.sent[b.sent.len() - 1]
+        if last.kind == .PollForMaster { pass(mut b, T_USAGE_TIMEOUT_NS) }
+        arrive(mut b, .Token, 1, 8, [])
+        pass(mut b, 2 * MS)
+    }
+    let polls: Vec<u8> = []
+    for i in before..b.sent.len() {
+        if b.sent[i].kind == .PollForMaster { polls.push(b.sent[i].destination) }
+    }
+    assert polls.view_of() == [6, 7, 6, 7] || polls.view_of() == [6, 7, 6, 7, 6]
+}
+
+test "a frame of another station with this address, heard while listening, stops the station for good" {
+    let b = bench(5)?
+    b.master.join()
+    arrive(mut b, .Token, 1, 5, [])
+    pass(mut b, 3000 * MS)
+    arrive(mut b, .PollForMaster, 5, 1, [])
+    pass(mut b, 3000 * MS)
+    assert b.sent.is_empty()
+    assert b.master.status() == .AddressInUse
+    assert b.events.len() == 1 && b.events[0] is .AddressInUse
+    assert b.wake_at.is_none()
+}
+
+test "a second station with this address heard in the ring stops the station" {
+    let b = in_a_ring(5, 7, 1)?
+    arrive(mut b, .Token, 5, 1, [])
+    arrive(mut b, .DataNotExpectingReply, 1, 5, [1])
+    let before = b.sent.len()
+    pass(mut b, 3000 * MS)
+    assert b.sent.len() == before
+    assert b.master.status() == .AddressInUse
+    let refused: Result<(), SendError> = try b.master.send(1, [1], false)
+    let .Err(why) = refused else { assert false; return }
+    assert why == .AddressInUse
+}
+
+test "a skipped frame of another station with this address counts too" {
+    let b = joined(5, 1)?
+    let octets: Vec<u8> = [0x55, 0xff]
+    let header: Vec<u8> = [128, 1, 5, 0, 0]
+    octets.append_cloned(header)
+    octets.push(header_crc(header.view_of()))
+    let step = b.master.hear(octets.view_of(), b.now)
+    record(mut b, step)
+    assert b.master.status() == .AddressInUse
+}

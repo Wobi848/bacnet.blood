@@ -1,0 +1,194 @@
+/// Data frames: with the token, the wait for a reply, and requests that arrive (clause 9.5.6).
+namespace bacnet_mstp
+
+test "queued data is sent with the token, then the token goes on" {
+    let b = in_a_ring(5, 7, 1)?
+    b.master.send(9, [1, 2], false)?
+    b.master.send(9, [3], false)?
+    let before = b.sent.len()
+    arrive(mut b, .Token, 5, 1, [])
+    pass(mut b, 10 * MS)
+    assert words_since(b, before).view_of() == ["data 9", "token 7"]
+    assert b.sent[before].data.view_of() == [1, 2]
+}
+
+test "no more than N_max_info_frames are sent for one token" {
+    let b = bench_with(Settings { address: 5, baud: TEST_BAUD, max_info_frames: 2 })?
+    b.master.join()
+    for _ in 0..3 { b.master.send(BROADCAST, [1], false)? }
+    pass(mut b, T_NO_TOKEN_NS + 5 * T_SLOT_NS + 3 * MS)
+    arrive(mut b, .ReplyToPollForMaster, 5, 6, [])
+    pass(mut b, 3 * MS)
+    arrive(mut b, .Token, 1, 6, [])
+    pass(mut b, 3 * MS)
+    let before = b.sent.len()
+    arrive(mut b, .Token, 5, 1, [])
+    pass(mut b, 20 * MS)
+    assert words_since(b, before).view_of() == ["data 255", "data 255", "token 6"]
+}
+
+priv fn asking() -> Bench fails { BadSettings, SendError } {
+    let b = in_a_ring(5, 7, 1)?
+    b.master.send(9, [1], true)?
+    arrive(mut b, .Token, 5, 1, [])
+    pass(mut b, 5 * MS)
+    b
+}
+
+test "after a request the token is held until the reply is there" {
+    let b = asking()?
+    let before = b.sent.len()
+    assert b.sent[before - 1].kind == .DataExpectingReply
+    pass(mut b, T_REPLY_TIMEOUT_NS - 20 * MS)
+    assert b.sent.len() == before
+    arrive(mut b, .DataNotExpectingReply, 5, 9, [8])
+    pass(mut b, 5 * MS)
+    assert words_since(b, before).view_of() == ["token 7"]
+    assert b.events.len() == 1
+    let .Data { source, data, broadcast, expects_reply } = b.events[0].clone() else { assert false; return }
+    assert source == 9 && data.view_of() == [8] && !broadcast && !expects_reply
+}
+
+test "the token goes on when no reply begins within T_reply_timeout" {
+    let b = asking()?
+    let before = b.sent.len()
+    pass(mut b, T_REPLY_TIMEOUT_NS)
+    assert words_since(b, before).view_of() == ["token 7"]
+}
+
+test "the token goes on after Reply Postponed and after a damaged reply" {
+    let b = asking()?
+    let before = b.sent.len()
+    arrive(mut b, .ReplyPostponed, 5, 9, [])
+    pass(mut b, 5 * MS)
+    assert words_since(b, before).view_of() == ["token 7"]
+    let c = asking()?
+    let after = c.sent.len()
+    let octets = encoded(.DataNotExpectingReply, 5, 9, [8])
+    octets.items.set(8, 9)
+    let step = c.master.hear(octets.view_of(), c.now)
+    record(mut c, step)
+    pass(mut c, 5 * MS)
+    assert words_since(c, after).view_of() == ["token 7"]
+}
+
+test "a frame that is no reply drops the token: someone else seems to hold one" {
+    let b = asking()?
+    let before = b.sent.len()
+    arrive(mut b, .Token, 1, 9, [])
+    pass(mut b, T_REPLY_TIMEOUT_NS)
+    assert b.sent.len() == before
+}
+
+test "a request is handed up and the reply of the caller is sent at once" {
+    let b = joined(5, 1)?
+    arrive(mut b, .DataExpectingReply, 5, 3, [4])
+    assert b.events.len() == 1
+    let .Data { source, data, broadcast, expects_reply } = b.events[0].clone() else { assert false; return }
+    assert source == 3 && data.view_of() == [4] && !broadcast && expects_reply
+    pass(mut b, 20 * MS)
+    b.master.reply(3, [6], b.now)?
+    pass(mut b, 5 * MS)
+    assert words_since(b, 0).view_of() == ["data 3"]
+    assert b.sent[0].data.view_of() == [6]
+}
+
+test "a request the caller does not answer in time is answered with Reply Postponed within T_reply_delay" {
+    let b = joined(5, 1)?
+    arrive(mut b, .DataExpectingReply, 5, 3, [4])
+    let heard = b.now
+    pass(mut b, 400 * MS)
+    assert words_since(b, 0).view_of() == ["postponed 3"]
+    assert b.sent[0].at - heard <= 250 * MS
+    let late: Result<(), ReplyError> = try b.master.reply(3, [6], b.now)
+    let .Err(why) = late else { assert false; return }
+    assert why == .NotAwaited
+}
+
+test "a request is no longer answered once the line is used again" {
+    let b = joined(5, 1)?
+    arrive(mut b, .DataExpectingReply, 5, 3, [4])
+    pass(mut b, 20 * MS)
+    arrive(mut b, .Token, 1, 3, [])
+    pass(mut b, 300 * MS)
+    assert b.sent.is_empty()
+}
+
+test "a reply that is too long is not sent" {
+    let b = joined(5, 1)?
+    arrive(mut b, .DataExpectingReply, 5, 3, [4])
+    let refused: Result<(), ReplyError> = try b.master.reply(3, Vec.filled(MAX_DATA + 1, 0u8), b.now)
+    let .Err(why) = refused else { assert false; return }
+    assert why == .TooMuchData { length: MAX_DATA + 1 }
+}
+
+test "a broadcast is handed up and never answered; a broadcast that expects a reply is dropped" {
+    let b = joined(5, 1)?
+    arrive(mut b, .DataNotExpectingReply, BROADCAST, 3, [4])
+    arrive(mut b, .DataExpectingReply, BROADCAST, 3, [4])
+    arrive(mut b, .Token, BROADCAST, 3, [])
+    arrive(mut b, .PollForMaster, BROADCAST, 3, [])
+    arrive(mut b, .DataExpectingReply, 6, 3, [4])
+    pass(mut b, 300 * MS)
+    assert b.sent.is_empty()
+    assert b.events.len() == 1
+}
+
+test "a Test Request is answered with its own data" {
+    let b = joined(5, 1)?
+    arrive(mut b, .TestRequest, 5, 3, [1, 2, 3])
+    pass(mut b, 5 * MS)
+    assert words_since(b, 0).view_of() == ["tested 3"]
+    assert b.sent[0].data.view_of() == [1, 2, 3]
+}
+
+test "at most MAX_QUEUED frames wait, and no frame is longer than MAX_DATA" {
+    let b = bench(5)?
+    for _ in 0..MAX_QUEUED { b.master.send(1, [1], false)? }
+    let full: Result<(), SendError> = try b.master.send(1, [1], false)
+    let .Err(why) = full else { assert false; return }
+    assert why == .QueueFull
+    let long: Result<(), SendError> = try b.master.send(1, Vec.filled(MAX_DATA + 1, 0u8), false)
+    let .Err(length) = long else { assert false; return }
+    assert length == .TooMuchData { length: MAX_DATA + 1 }
+}
+
+test "random octets and frames never stop or crash the station, and it stays bounded" {
+    for seed in 1u64..=3 {
+        let rng = std.rand.seeded(seed)
+        let b = bench(5)?
+        b.master.join()
+        for _ in 0..1500 {
+            if rng.below(2) == 0 {
+                let octets: Vec<u8> = []
+                for _ in 0..rng.below(20) { octets.push(rng.below(256).to_u8()) }
+                let step = b.master.hear(octets.view_of(), b.now)
+                record(mut b, step)
+            } else {
+                let kinds: Vec<FrameKind> = [.Token, .PollForMaster, .ReplyToPollForMaster, .TestRequest, .TestResponse, .DataExpectingReply, .DataNotExpectingReply, .ReplyPostponed]
+                let destination: u8 = if rng.below(3) == 0 { rng.below(256).to_u8() } else { 5 }
+                let source = rng.below(256).to_u8()
+                if source != 5 { arrive(mut b, kinds[rng.below(kinds.len())], destination, source, [1, 2]) }
+            }
+            if rng.below(4) == 0 { let _ = try b.master.send(rng.below(256).to_u8(), [1], rng.below(2) == 0) }
+            pass(mut b, rng.below(20) * MS)
+        }
+        assert b.master.status() == .Joined
+        let before = b.sent.len()
+        pass(mut b, 3000 * MS)
+        assert b.sent.len() > before
+    }
+}
+
+test "a reply to an earlier request does not reach the station of a later one" {
+    let b = joined(5, 1)?
+    arrive(mut b, .DataExpectingReply, 5, 3, [4])
+    pass(mut b, 300 * MS)
+    arrive(mut b, .DataExpectingReply, 5, 9, [4])
+    let stale: Result<(), ReplyError> = try b.master.reply(3, [6], b.now)
+    let .Err(why) = stale else { assert false; return }
+    assert why == .NotAwaited
+    b.master.reply(9, [7], b.now)?
+    pass(mut b, 5 * MS)
+    assert words_since(b, 1).view_of() == ["data 9"]
+}

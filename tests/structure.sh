@@ -29,9 +29,10 @@ layers=(
 
 # The layers of the package bacnet_mstp (folder mstp/), in the same way.
 mstp_layers=(
-    "mstp/crc.blood"
+    "mstp/crc.blood mstp/timing.blood mstp/settings.blood"
     "mstp/frame.blood"
-    "mstp/receiver.blood mstp/bvlc.blood"
+    "mstp/receiver.blood mstp/bvlc.blood mstp/queue.blood"
+    "mstp/master.blood mstp/on_frame.blood mstp/on_time.blood mstp/with_token.blood mstp/token_ring.blood"
 )
 
 problems=0

@@ -1,0 +1,104 @@
+/// What the master node does with a received frame, by its state (clause 9.5.6). Pure.
+namespace bacnet_mstp
+
+priv fn on_received(mut master: Master, received: Received, now_ns: u64) {
+    // whatever waited to be sent was decided before this frame
+    master.pending = .None
+    match received {
+        .Frame(frame) => {
+            if frame.source == master.settings.address { give_up_address(mut master); return }
+            master.heard_frame = true
+            on_frame(mut master, frame, now_ns)
+        }
+        .Skipped { source, .. } => {
+            if source == master.settings.address { give_up_address(mut master); return }
+            master.heard_frame = true
+            // a type this station does not know is no reply to anything it sent
+            if master.state == .WaitForReply || master.state == .PollForMaster { master.state = .Idle }
+        }
+        .Damaged(_) => {
+            // ReceivedInvalidFrame ends a wait at once
+            if master.state == .WaitForReply { master.state = .DoneWithToken }
+            if master.state == .PollForMaster { end_poll(mut master) }
+        }
+    }
+}
+
+/// Only another station with the same address sends with it. The standard has no way out: stop sending.
+priv fn give_up_address(mut master: Master) {
+    if master.state == .AddressInUse { return }
+    master.state = .AddressInUse
+    master.queue.clear()
+    master.events.push(.AddressInUse)
+}
+
+priv fn on_frame(mut master: Master, frame: Frame, now_ns: u64) {
+    match master.state {
+        .Listening | .AddressInUse => {}
+        .WaitForReply => on_reply(mut master, frame)
+        .PollForMaster => on_poll_answer(mut master, frame)
+        // a frame while this station holds the token or owes a reply: the line is not this station's alone
+        .Idle | .UseToken | .DoneWithToken | .PassToken | .NoToken | .AnswerDataRequest => {
+            master.state = .Idle
+            on_frame_when_idle(mut master, frame, now_ns)
+        }
+    }
+}
+
+priv fn on_reply(mut master: Master, frame: Frame) {
+    let to_this_station = frame.destination == master.settings.address
+    if to_this_station && (frame.kind == .DataNotExpectingReply || frame.kind == .TestResponse) {
+        if frame.kind == .DataNotExpectingReply { hand_up(mut master, frame, false) }
+        master.state = .DoneWithToken
+    } else if to_this_station && frame.kind == .ReplyPostponed {
+        master.state = .DoneWithToken
+    } else {
+        // ReceivedUnexpectedFrame: someone else may hold a token, so this one is dropped
+        master.state = .Idle
+    }
+}
+
+priv fn on_poll_answer(mut master: Master, frame: Frame) {
+    if frame.destination != master.settings.address || frame.kind != .ReplyToPollForMaster || frame.source > MAX_MASTER {
+        master.state = .Idle
+        return
+    }
+    master.sole_master = false
+    master.next_station = frame.source
+    master.poll_station = master.settings.address
+    master.token_count = 0
+    pass_token(mut master)
+}
+
+priv fn on_frame_when_idle(mut master: Master, frame: Frame, now_ns: u64) {
+    let to_this_station = frame.destination == master.settings.address
+    if !to_this_station && frame.destination != BROADCAST { return }
+    let answerable = to_this_station && frame.source != BROADCAST
+    match frame.kind {
+        .Token => {
+            if !to_this_station { return }
+            master.frame_count = 0
+            master.sole_master = false
+            master.state = .UseToken
+        }
+        .PollForMaster => {
+            if answerable { put_answer(mut master, .ReplyToPollForMaster, frame.source, [], now_ns + T_USAGE_TIMEOUT_NS) }
+        }
+        .DataNotExpectingReply => hand_up(mut master, frame, false)
+        .DataExpectingReply => {
+            if !answerable { return }
+            hand_up(mut master, frame, true)
+            master.requester = frame.source
+            master.requested_at_ns = now_ns
+            master.state = .AnswerDataRequest
+        }
+        .TestRequest => {
+            if answerable { put_answer(mut master, .TestResponse, frame.source, frame.data.clone(), now_ns + T_REPLY_DELAY_NS) }
+        }
+        .ReplyToPollForMaster | .TestResponse | .ReplyPostponed => {}
+    }
+}
+
+priv fn hand_up(mut master: Master, frame: Frame, expects_reply: bool) {
+    master.events.push(.Data { source: frame.source, data: frame.data.clone(), broadcast: frame.destination == BROADCAST, expects_reply })
+}
