@@ -14,6 +14,10 @@ priv const PROPERTY_PRIORITY_FOR_WRITING: u32 = 88
 priv const PROPERTY_WEEKLY_SCHEDULE: u32 = 123
 priv const PROPERTY_SCHEDULE_DEFAULT: u32 = 174
 
+/// The most elements of a schedule's exceptions, of a Calendar's date list or of a schedule's references that are read
+/// piece by piece, and the most that is written; a device that has more gives a reading that is not complete.
+pub const MAX_SCHEDULE_ELEMENTS: u64 = 256
+
 /// A schedule has one daily schedule for each day of the week, Monday first.
 priv const DAYS_OF_WEEK: u64 = 7
 

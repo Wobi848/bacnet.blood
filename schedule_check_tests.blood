@@ -1,0 +1,198 @@
+namespace bacnet
+
+// What is refused before anything is sent, and where the error says the fault is.
+
+fn fault_at(property: u32, element: Option<u32>, change: Option<u32>, fault: ScheduleFault) -> Error {
+    Error.InvalidSchedule { fault, property, element, change }
+}
+
+fn day_of(move changes: Vec<TimeValue>) -> Schedule {
+    let schedule = working_schedule()
+    schedule.weekly[0] = changes
+    schedule
+}
+
+fn time_of_day(hour: u8, minute: u8, second: u8, hundredth: u8) -> TimeValue {
+    TimeValue { time: TimeOfDay { hour, minute, second, hundredth }, value: Value.Real(1.0) }
+}
+
+fn event_with(period: ExceptionPeriod, priority: u8) -> Schedule {
+    let schedule = working_schedule()
+    schedule.exceptions = [christmas_event(), SpecialEvent { period, changes: [], priority }]
+    schedule
+}
+
+fn date_of(year: u8, month: u8, day: u8, weekday: u8) -> ExceptionPeriod {
+    .Dates(.Date(CalendarDate { year, month, day, weekday }))
+}
+
+test "a time with a wildcard or that does not exist names the change" {
+    assert refused(day_of([change_at(6, 0, Value.Real(1.0)), time_of_day(255, 0, 0, 0)]), .Day(1)) == .Some(fault_at(123, .Some(1), .Some(2), .TimeNotGiven))
+    assert refused(day_of([time_of_day(6, 0, 0, 255)]), .Day(1)) == .Some(fault_at(123, .Some(1), .Some(1), .TimeNotGiven))
+    assert refused(day_of([time_of_day(24, 0, 0, 0)]), .Day(1)) == .Some(fault_at(123, .Some(1), .Some(1), .TimeDoesNotExist))
+    assert refused(day_of([time_of_day(23, 60, 0, 0)]), .Day(1)) == .Some(fault_at(123, .Some(1), .Some(1), .TimeDoesNotExist))
+    assert refused(day_of([time_of_day(23, 59, 59, 99)]), .Day(1)) == .None
+}
+
+test "two changes at one time are refused, and changes out of order are refused and never sorted" {
+    assert refused(day_of([time_of_day(6, 0, 0, 0), time_of_day(6, 0, 0, 0)]), .Day(1)) == .Some(fault_at(123, .Some(1), .Some(2), .SameTime))
+    assert refused(day_of([time_of_day(6, 0, 0, 1), time_of_day(6, 0, 0, 0)]), .Day(1)) == .Some(fault_at(123, .Some(1), .Some(2), .OutOfOrder))
+    assert refused(day_of([time_of_day(18, 0, 0, 0), time_of_day(6, 0, 0, 0)]), .Week) == .Some(fault_at(123, .Some(1), .Some(2), .OutOfOrder))
+    assert refused(day_of([time_of_day(6, 0, 0, 0), time_of_day(6, 0, 0, 1)]), .Day(1)) == .None
+}
+
+test "the changes of an exception are checked the same way, with the exception's place" {
+    let schedule = working_schedule()
+    schedule.exceptions = [christmas_event(), SpecialEvent { period: .Calendar(object_of(6, 1)), changes: [time_of_day(8, 0, 0, 0), time_of_day(7, 0, 0, 0)], priority: 5 }]
+    assert refused(schedule, .Exception(2)) == .Some(fault_at(38, .Some(2), .Some(2), .OutOfOrder))
+    assert refused(schedule, .Exceptions) == .Some(fault_at(38, .Some(2), .Some(2), .OutOfOrder))
+    // the first exception alone is good, and what is not written is not checked
+    assert refused(schedule, .Exception(1)) == .None
+}
+
+test "the priority of an exception outside 1 to 16 is refused" {
+    assert refused(event_with(.Calendar(object_of(6, 1)), 0), .Exceptions) == .Some(fault_at(38, .Some(2), .None, .PriorityOutOfRange))
+    assert refused(event_with(.Calendar(object_of(6, 1)), 17), .Exceptions) == .Some(fault_at(38, .Some(2), .None, .PriorityOutOfRange))
+    assert refused(event_with(.Calendar(object_of(6, 1)), 16), .Exceptions) == .None
+    assert refused(event_with(.Calendar(object_of(6, 1)), 1), .Exceptions) == .None
+}
+
+test "a calendar reference has to be a Calendar" {
+    assert refused(event_with(.Calendar(object_of(17, 1)), 3), .Exceptions) == .Some(fault_at(38, .Some(2), .None, .NotACalendar))
+}
+
+test "a date that cannot exist is refused, with its wildcards taken into account" {
+    let bad = Some_fault(.DateDoesNotExist)
+    assert refused(event_with(date_of(126, 2, 30, 255), 3), .Exceptions) == bad
+    assert refused(event_with(date_of(255, 2, 30, 255), 3), .Exceptions) == bad
+    assert refused(event_with(date_of(255, 4, 31, 255), 3), .Exceptions) == bad
+    assert refused(event_with(date_of(126, 2, 29, 255), 3), .Exceptions) == bad
+    assert refused(event_with(date_of(255, 13, 0, 255), 3), .Exceptions) == bad
+    assert refused(event_with(date_of(255, 15, 1, 255), 3), .Exceptions) == bad
+    assert refused(event_with(date_of(255, 1, 35, 255), 3), .Exceptions) == bad
+    assert refused(event_with(date_of(255, 1, 1, 8), 3), .Exceptions) == bad
+    // 2026-12-25 is a Friday, not a Monday
+    assert refused(event_with(date_of(126, 12, 25, 1), 3), .Exceptions) == bad
+    // but these exist: a leap day, the 29th of February of any year, odd months, the last day, a Friday
+    assert refused(event_with(date_of(128, 2, 29, 255), 3), .Exceptions) == .None
+    assert refused(event_with(date_of(255, 2, 29, 255), 3), .Exceptions) == .None
+    assert refused(event_with(date_of(255, 13, 34, 255), 3), .Exceptions) == .None
+    assert refused(event_with(date_of(126, 12, 25, 5), 3), .Exceptions) == .None
+}
+
+fn Some_fault(fault: ScheduleFault) -> Option<Error> {
+    .Some(fault_at(38, .Some(2), .None, fault))
+}
+
+test "a range that ends before it starts, and a week and day that do not exist, are refused" {
+    let backwards = ExceptionPeriod.Dates(.Range(DateRange { start: CalendarDate { year: 126, month: 12, day: 25, weekday: 255 }, end: CalendarDate { year: 126, month: 12, day: 24, weekday: 255 } }))
+    assert refused(event_with(backwards, 3), .Exceptions) == Some_fault(.RangeEndsBeforeItStarts)
+    let one_day = ExceptionPeriod.Dates(.Range(DateRange { start: christmas(), end: christmas() }))
+    assert refused(event_with(one_day, 3), .Exceptions) == .None
+    // a bound with a wildcard cannot be compared, so it is not refused for that
+    let open = ExceptionPeriod.Dates(.Range(DateRange { start: CalendarDate { year: 126, month: 12, day: 25, weekday: 255 }, end: CalendarDate { year: 255, month: 255, day: 255, weekday: 255 } }))
+    assert refused(event_with(open, 3), .Exceptions) == .None
+    assert refused(event_with(.Dates(.WeekAndDay(WeekAndDay { month: 13, week_of_month: 6, weekday: 7 })), 3), .Exceptions) == .None
+    assert refused(event_with(.Dates(.WeekAndDay(WeekAndDay { month: 255, week_of_month: 7, weekday: 1 })), 3), .Exceptions) == Some_fault(.DateDoesNotExist)
+    assert refused(event_with(.Dates(.WeekAndDay(WeekAndDay { month: 255, week_of_month: 1, weekday: 0 })), 3), .Exceptions) == Some_fault(.DateDoesNotExist)
+}
+
+test "a bad effective period is refused, and one that is not there is nothing to write" {
+    let schedule = working_schedule()
+    assert refused(schedule, .EffectivePeriod) == .Some(fault_at(32, .None, .None, .NothingToWrite))
+    schedule.effective_period = .Some(DateRange { start: christmas(), end: CalendarDate { year: 126, month: 12, day: 1, weekday: 255 } })
+    assert refused(schedule, .EffectivePeriod) == .Some(fault_at(32, .None, .None, .RangeEndsBeforeItStarts))
+    assert refused(schedule, .DefaultValue) == .Some(fault_at(174, .None, .None, .NothingToWrite))
+}
+
+test "values of mixed types in one schedule are refused, Null is allowed everywhere" {
+    let schedule = working_schedule()
+    schedule.weekly[2] = [change_at(6, 0, Value.Unsigned(1)), change_at(7, 0, Value.Null)]
+    assert refused(schedule, .Day(1)) == .Some(fault_at(123, .Some(3), .Some(1), .MixedTypes))
+    schedule.weekly[2] = [change_at(6, 0, Value.Null), change_at(7, 0, Value.Real(2.0))]
+    assert refused(schedule, .Day(1)) == .None
+    schedule.default_value = .Some(Value.Enumerated(1))
+    assert refused(schedule, .Day(1)) == .Some(fault_at(174, .None, .None, .MixedTypes))
+    schedule.default_value = .Some(Value.Null)
+    assert refused(schedule, .DefaultValue) == .None
+    // an enumeration and an unsigned number are different types
+    schedule.default_value = .None
+    schedule.exceptions = [SpecialEvent { period: .Calendar(object_of(6, 1)), changes: [change_at(6, 0, Value.Enumerated(1))], priority: 3 }]
+    assert refused(schedule, .Exceptions) == .Some(fault_at(38, .Some(1), .Some(1), .MixedTypes))
+}
+
+test "a value that cannot be written is refused with its reason and its place" {
+    let schedule = day_of([change_at(6, 0, Value.Constructed { number: 0, values: [] })])
+    assert refused(schedule, .Day(1)) == .Some(fault_at(123, .Some(1), .Some(1), .Value(Unwritable.Constructed)))
+    let infinite = day_of([change_at(6, 0, Value.Real(std.f32.INFINITY))])
+    assert refused(infinite, .Day(1)) == .Some(fault_at(123, .Some(1), .Some(1), .Value(Unwritable.NotFinite)))
+}
+
+test "a day, an exception or a week that is not there is refused" {
+    let schedule = working_schedule()
+    assert refused(schedule, .Day(0)) == .Some(fault_at(123, .Some(0), .None, .NoSuchDay))
+    assert refused(schedule, .Day(8)) == .Some(fault_at(123, .Some(8), .None, .NoSuchDay))
+    assert refused(schedule, .Exception(1)) == .Some(fault_at(38, .Some(1), .None, .NoSuchException))
+    schedule.weekly = [[], [], []]
+    assert refused(schedule, .Week) == .Some(fault_at(123, .None, .None, .NotSevenDays))
+}
+
+test "not more elements than can be read back" {
+    let schedule = working_schedule()
+    for _ in 0..257 { schedule.exceptions.push(christmas_event()) }
+    assert refused(schedule, .Exceptions) == .Some(fault_at(38, .None, .None, .TooMany))
+    schedule.exceptions = []
+    for _ in 0..256 { schedule.exceptions.push(christmas_event()) }
+    assert refused(schedule, .Exceptions) == .None
+}
+
+test "a schedule that was not read whole is never written back, whatever the part" {
+    let schedule = working_schedule()
+    schedule.complete = false
+    schedule.effective_period = .Some(DateRange { start: christmas(), end: christmas() })
+    schedule.default_value = .Some(Value.Real(1.0))
+    schedule.exceptions = [christmas_event()]
+    assert refused(schedule, .Week) == .Some(fault_at(123, .None, .None, .NotComplete))
+    assert refused(schedule, .Day(1)) == .Some(fault_at(123, .None, .None, .NotComplete))
+    assert refused(schedule, .Exceptions) == .Some(fault_at(38, .None, .None, .NotComplete))
+    assert refused(schedule, .Exception(1)) == .Some(fault_at(38, .None, .None, .NotComplete))
+    assert refused(schedule, .EffectivePeriod) == .Some(fault_at(32, .None, .None, .NotComplete))
+    assert refused(schedule, .DefaultValue) == .Some(fault_at(174, .None, .None, .NotComplete))
+}
+
+test "only a Schedule is written as one" {
+    let schedule = working_schedule()
+    schedule.object = object_of(6, 1)
+    assert refused(schedule, .Week) == .Some(Error.OutOfRange)
+}
+
+test "a calendar: a date list that was not read whole, dates that cannot exist, ranges backwards and too many are refused" {
+    let calendar = Calendar { object: object_of(6, 1), dates: [CalendarEntry.Date(christmas()), CalendarEntry.Date(CalendarDate { year: 126, month: 2, day: 30, weekday: 255 })], present_value: .None, complete: true }
+    assert refused_calendar(calendar) == .Some(fault_at(23, .Some(2), .None, .DateDoesNotExist))
+    calendar.dates = [CalendarEntry.Range(DateRange { start: christmas(), end: CalendarDate { year: 126, month: 12, day: 24, weekday: 255 } })]
+    assert refused_calendar(calendar) == .Some(fault_at(23, .Some(1), .None, .RangeEndsBeforeItStarts))
+    calendar.dates = [CalendarEntry.Date(christmas())]
+    assert refused_calendar(calendar) == .None
+    calendar.complete = false
+    assert refused_calendar(calendar) == .Some(fault_at(23, .None, .None, .NotComplete))
+    calendar.complete = true
+    for _ in 0..256 { calendar.dates.push(CalendarEntry.Date(christmas())) }
+    assert refused_calendar(calendar) == .Some(fault_at(23, .None, .None, .TooMany))
+    calendar.object = object_of(17, 1)
+    calendar.dates = []
+    assert refused_calendar(calendar) == .Some(Error.OutOfRange)
+}
+
+fn refused_calendar(calendar: Calendar) -> Option<Error> {
+    match try calendar_parameters(calendar, 480) {
+        .Ok(_) => .None
+        .Err(error) => .Some(error)
+    }
+}
+
+test "the error says where the fault is, in words" {
+    assert fault_at(38, .Some(2), .Some(3), .SameTime).show() == "exception-schedule, element 2, change 3: two changes at the same time"
+    assert fault_at(23, .Some(1), .None, .DateDoesNotExist).show() == "date-list, element 1: a date that cannot exist"
+    assert fault_at(123, .None, .None, .NotSevenDays).show() == "weekly-schedule: a week has seven days"
+    assert fault_at(123, .None, .None, .NotComplete).show() == "weekly-schedule: not read whole, so writing it back would delete what could not be read"
+}

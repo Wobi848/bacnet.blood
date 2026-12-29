@@ -2,10 +2,6 @@
 /// schedule is written (see docs/schedules.md).
 namespace bacnet
 
-/// The most elements of a schedule's exceptions, of a Calendar's date list or of a schedule's references that are read
-/// piece by piece; a device that has more gives a reading that is not complete.
-pub const MAX_SCHEDULE_ELEMENTS: u64 = 256
-
 /// How many list elements one ReadRange asks for; halved when the device cannot send that many.
 priv const ELEMENTS_PER_RANGE: u64 = 16
 /// The properties of a Device object that hold its clock.

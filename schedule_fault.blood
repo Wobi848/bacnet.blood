@@ -1,0 +1,64 @@
+/// Why a schedule or a calendar is not written, as `Error.InvalidSchedule` says it: what is known to be wrong is found
+/// before anything is sent.
+namespace bacnet
+
+/// What is wrong with the element of a schedule or a calendar that `Error.InvalidSchedule` names.
+@derive(Copy, Eq)
+pub enum ScheduleFault {
+    /// The time of a change has an octet that is "unspecified": a change happens at one time.
+    TimeNotGiven
+    /// The time of a change has an hour, minute, second or hundredth that does not exist.
+    TimeDoesNotExist
+    /// Two changes of one list are at the same time.
+    SameTime
+    /// A change is earlier than the one before it: the changes of a list are written in the order of their times, and
+    /// are never sorted for the caller.
+    OutOfOrder
+    /// The priority of an exception is not 1 to 16.
+    PriorityOutOfRange
+    /// A calendar reference names an object that is no Calendar.
+    NotACalendar
+    /// A date, or a day of a week of a month, that cannot exist: February 30, the weekday of a date that is another, a
+    /// month or day out of range.
+    DateDoesNotExist
+    /// A range of dates whose end is before its start.
+    RangeEndsBeforeItStarts
+    /// The values of the schedule are of more than one type (`Value.Null` is allowed everywhere).
+    MixedTypes
+    /// A value that cannot be written (`Unwritable` says why).
+    Value(Unwritable)
+    /// The week does not have seven days.
+    NotSevenDays
+    /// A day that is not 1 (Monday) to 7 (Sunday).
+    NoSuchDay
+    /// An exception that the schedule does not have: only an existing one is replaced.
+    NoSuchException
+    /// The schedule does not have the effective period or the default value that is to be written.
+    NothingToWrite
+    /// More elements than `MAX_SCHEDULE_ELEMENTS`, which is what can be read back whole.
+    TooMany
+    /// The schedule or calendar was not read whole (`complete` is false): writing it would delete what could not be read.
+    NotComplete
+}
+
+/// The fault as a phrase.
+pub fn ScheduleFault.show(fault: ScheduleFault) -> str {
+    match fault {
+        .TimeNotGiven => "the time of a change has to be given in full, without a wildcard"
+        .TimeDoesNotExist => "a time that does not exist"
+        .SameTime => "two changes at the same time"
+        .OutOfOrder => "a change before the one that comes first in the list"
+        .PriorityOutOfRange => "a priority that is not 1 to 16"
+        .NotACalendar => "an object that is not a calendar"
+        .DateDoesNotExist => "a date that cannot exist"
+        .RangeEndsBeforeItStarts => "a range of dates that ends before it starts"
+        .MixedTypes => "values of more than one type in one schedule"
+        .Value(what) => "a value that cannot be written: ${what.show()}"
+        .NotSevenDays => "a week has seven days"
+        .NoSuchDay => "a day of the week is 1 (Monday) to 7 (Sunday)"
+        .NoSuchException => "the schedule has no such exception to replace"
+        .NothingToWrite => "the schedule has nothing there to write"
+        .TooMany => "more elements than can be read back whole"
+        .NotComplete => "not read whole, so writing it back would delete what could not be read"
+    }
+}

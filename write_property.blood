@@ -31,6 +31,11 @@ pub fn Client.write(mut client: Client, device: Device, object: ObjectId, proper
     check_write_target(device, object)?
     let parameters = write_property_parameters(object, property, index, values, priority)?
     if !fits_apdu(parameters, request_limit(device)) { fail Error.TooLarge }
+    send_write(mut client, device, move parameters)?
+}
+
+/// One WriteProperty with these parameters, sent as `Client.write` sends it: never more often than `Options.write_attempts`.
+priv fn send_write(mut client: Client, device: Device, move parameters: Vec<u8>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
     match move exchange(mut client, device, Request.Write(parameters))? {
         .Done => WriteOutcome.Accepted
         .Failed(Error.NoAnswer) => WriteOutcome.Unconfirmed

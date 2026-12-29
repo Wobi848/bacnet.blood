@@ -49,7 +49,7 @@ priv fn read_many_lines(mut client: Client, specs: Vec<ReadSpec>) -> Vec<str> ne
 priv fn read_many_lines_of(mut client: Client, device: Device, specs: Vec<ReadSpec>) -> Vec<str> needs { Wire } {
     try { lines_of(client.read_many(device, specs)?) } catch {
         Error.NoAnswer => ["no answer"]
-        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => ["refused"]
+        Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } | Error.InvalidSchedule { .. } => ["refused"]
         std.sys.IoError { .. } => ["the network failed"]
     }
 }
@@ -64,7 +64,7 @@ priv fn failure_of_list(mut client: Client) -> str needs { Wire } {
         Error.NoAnswer => Error.NoAnswer.show()
         Error.Device { class, code } => Error.Device { class, code }.show()
         Error.TooLarge => Error.TooLarge.show()
-        Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => "refused"
+        Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } | Error.InvalidSchedule { .. } => "refused"
         std.sys.IoError { .. } => "the network failed"
     }
 }
@@ -216,7 +216,7 @@ test "a silent device ends the entries with no answer" {
         let client = Client.new()
         let outcome = try { "${client.read_entries(plant_device_of_tests(), [object_of(0, 1)], OBJECTS_PER_REQUEST)?.len()}" } catch {
             Error.NoAnswer => Error.NoAnswer.show()
-            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } => "refused"
+            Error.Device { .. } | Error.Rejected { .. } | Error.Aborted { .. } | Error.Segmented | Error.TooLarge | Error.BadMessage { .. } | Error.OutOfRange | Error.BbmdRefused { .. } | Error.Expired | Error.Unreachable | Error.Unwritable { .. } | Error.InvalidSchedule { .. } => "refused"
             std.sys.IoError { .. } => "the network failed"
         }
         assert outcome == Error.NoAnswer.show()

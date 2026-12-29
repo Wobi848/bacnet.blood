@@ -1,0 +1,230 @@
+/// A schedule or a calendar as the parameters of WriteProperty (ASHRAE 135, clause 15.9, with the types of clause 21:
+/// BACnetDailySchedule, BACnetSpecialEvent, BACnetCalendarEntry, BACnetDateRange): which requests a write is, in which
+/// order, and their octets. It knows no network; `Client.write_schedule` and `Client.write_calendar` send what it builds.
+namespace bacnet
+
+/// What of a schedule is written: the data come from the `Schedule` that is given, so that what was read can be changed
+/// and written back.
+@derive(Copy, Eq)
+pub enum SchedulePart {
+    /// Weekly_Schedule, all seven days.
+    Week
+    /// One day of Weekly_Schedule: 1 (Monday) to 7 (Sunday).
+    Day(u8)
+    /// Exception_Schedule, all of it; the array has as many elements afterwards as the schedule has exceptions.
+    Exceptions
+    /// One exception that exists already: its position from 1, as in `Schedule.exceptions` and `Problem.index`.
+    Exception(u32)
+    /// Effective_Period.
+    EffectivePeriod
+    /// Schedule_Default.
+    DefaultValue
+}
+
+/// One WriteProperty: the array index it writes to (`.None` for the property whole) and its parameters.
+priv struct Step {
+    priv index: Option<u32>
+    priv parameters: Vec<u8>
+}
+
+/// The changes of a list of BACnetTimeValue, each an application time and an application value.
+priv fn push_changes(mut out: std.bytes.Bytes, changes: Vec<TimeValue>) fails { Error } {
+    for change in changes {
+        push_value(mut out, Value.Time { hour: change.time.hour, minute: change.time.minute, second: change.time.second, hundredth: change.time.hundredth })?
+        push_value(mut out, change.value)?
+    }
+}
+
+/// The octets of a BACnetDailySchedule: the changes between the tags 0.
+priv fn push_daily(mut out: std.bytes.Bytes, changes: Vec<TimeValue>) fails { Error } {
+    out.push_byte(0x0e)
+    push_changes(mut out, changes)?
+    out.push_byte(0x0f)
+}
+
+priv fn push_date(mut out: std.bytes.Bytes, date: CalendarDate) fails { Error } {
+    push_value(mut out, Value.Date { year: date.year, month: date.month, day: date.day, weekday: date.weekday })?
+}
+
+/// A BACnetDateRange: two application dates one after the other.
+priv fn push_date_range(mut out: std.bytes.Bytes, range: DateRange) fails { Error } {
+    push_date(mut out, range.start)?
+    push_date(mut out, range.end)?
+}
+
+/// A BACnetCalendarEntry, a choice of a date (the tag 0), a range between the tags 1 and a week and day (the tag 2).
+priv fn push_entry(mut out: std.bytes.Bytes, entry: CalendarEntry) fails { Error } {
+    match entry {
+        .Date(date) => {
+            push_context_tag(mut out, 0, 4)
+            out.push_bytes([date.year, date.month, date.day, date.weekday])
+        }
+        .Range(range) => {
+            out.push_byte(0x1e)
+            push_date_range(mut out, range)?
+            out.push_byte(0x1f)
+        }
+        .WeekAndDay(day) => {
+            push_context_tag(mut out, 2, 3)
+            out.push_bytes([day.month, day.week_of_month, day.weekday])
+        }
+    }
+}
+
+/// A BACnetSpecialEvent: the period (a calendar entry between the tags 0, or the calendar's identifier as the tag 1), the
+/// changes between the tags 2, and the priority as the tag 3.
+priv fn push_event(mut out: std.bytes.Bytes, event: SpecialEvent) fails { Error } {
+    match event.period {
+        .Dates(entry) => {
+            out.push_byte(0x0e)
+            push_entry(mut out, entry)?
+            out.push_byte(0x0f)
+        }
+        .Calendar(object) => {
+            push_context_tag(mut out, 1, 4)
+            out.push_u32_be(object.bits())
+        }
+    }
+    out.push_byte(0x2e)
+    for change in event.changes {
+        push_value(mut out, Value.Time { hour: change.time.hour, minute: change.time.minute, second: change.time.second, hundredth: change.time.hundredth })?
+        push_value(mut out, change.value)?
+    }
+    out.push_byte(0x2f)
+    push_context_number(mut out, 3, event.priority.to_u32())
+}
+
+priv fn property_of_part(part: SchedulePart) -> u32 {
+    match part {
+        .Week | .Day(_) => PROPERTY_WEEKLY_SCHEDULE
+        .Exceptions | .Exception(_) => PROPERTY_EXCEPTION_SCHEDULE
+        .EffectivePeriod => PROPERTY_EFFECTIVE_PERIOD
+        .DefaultValue => PROPERTY_SCHEDULE_DEFAULT
+    }
+}
+
+/// The parameters of a write of `body`, which has to fit an APDU of `limit` octets as it is: nothing is ever cut.
+priv fn fitting_step(object: ObjectId, property: u32, index: Option<u32>, body: [u8], limit: u64) -> Step fails { Error } {
+    let parameters = write_property_frame(object, property, index, body, .None)
+    if !fits_apdu(parameters, limit) { fail Error.TooLarge }
+    Step { index, parameters }
+}
+
+/// An array written whole when it fits one request, else element by element, the elements being given as octets. An
+/// array that can change its length (the exceptions) is given its new length first, as the element 0: that is how a
+/// device makes it shorter, or longer with elements to be filled; a device that refuses the element 0 refuses the write,
+/// and no element has been written by then. A request that is not segmented cannot hold a part of an element, so an
+/// element that does not fit alone makes the whole write `Error.TooLarge`, before anything is sent.
+priv fn array_steps(object: ObjectId, property: u32, elements: Vec<Vec<u8>>, can_change_length: bool, limit: u64) -> Vec<Step> fails { Error } {
+    let whole: Vec<u8> = []
+    for element in elements { whole.append_cloned(element.clone()) }
+    let in_one = write_property_frame(object, property, .None, whole.view_of(), .None)
+    if fits_apdu(in_one, limit) { return [Step { index: .None, parameters: in_one }] }
+    let steps: Vec<Step> = []
+    if can_change_length {
+        let length = std.bytes.Bytes.new()
+        push_value(mut length, Value.Unsigned(elements.len()))?
+        steps.push(fitting_step(object, property, .Some(0), std.bytes.Bytes.into_vec(move length).view_of(), limit)?)
+    }
+    for position in 0..elements.len() {
+        steps.push(fitting_step(object, property, .Some(position.to_u32() + 1), elements[position].view_of(), limit)?)
+    }
+    steps
+}
+
+priv fn daily_octets(changes: Vec<TimeValue>) -> Vec<u8> fails { Error } {
+    let octets = std.bytes.Bytes.new()
+    push_daily(mut octets, changes)?
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+priv fn event_octets(event: SpecialEvent) -> Vec<u8> fails { Error } {
+    let octets = std.bytes.Bytes.new()
+    push_event(mut octets, event)?
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+priv fn week_steps(schedule: Schedule, limit: u64) -> Vec<Step> fails { Error } {
+    if schedule.weekly.len() != DAYS_OF_WEEK { fail spot_error(Spot { property: PROPERTY_WEEKLY_SCHEDULE, element: .None, change: .None }, .NotSevenDays) }
+    let days: Vec<Vec<u8>> = []
+    for day in 0..schedule.weekly.len() {
+        check_changes(schedule.weekly[day].clone(), Spot { property: PROPERTY_WEEKLY_SCHEDULE, element: .Some(day.to_u32() + 1), change: .None })?
+        days.push(daily_octets(schedule.weekly[day].clone())?)
+    }
+    array_steps(schedule.object, PROPERTY_WEEKLY_SCHEDULE, days, false, limit)?
+}
+
+priv fn day_steps(schedule: Schedule, weekday: u8, limit: u64) -> Vec<Step> fails { Error } {
+    let spot = Spot { property: PROPERTY_WEEKLY_SCHEDULE, element: .Some(weekday.to_u32()), change: .None }
+    if weekday < 1 || weekday.to_u64() > DAYS_OF_WEEK { fail spot_error(spot, .NoSuchDay) }
+    if schedule.weekly.len() != DAYS_OF_WEEK { fail spot_error(Spot { property: PROPERTY_WEEKLY_SCHEDULE, element: .None, change: .None }, .NotSevenDays) }
+    let changes = schedule.weekly[weekday.to_u64() - 1].clone()
+    check_changes(changes, spot)?
+    [fitting_step(schedule.object, PROPERTY_WEEKLY_SCHEDULE, .Some(weekday.to_u32()), daily_octets(changes)?.view_of(), limit)?]
+}
+
+priv fn exceptions_steps(schedule: Schedule, limit: u64) -> Vec<Step> fails { Error } {
+    if schedule.exceptions.len() > MAX_SCHEDULE_ELEMENTS { fail spot_error(Spot { property: PROPERTY_EXCEPTION_SCHEDULE, element: .None, change: .None }, .TooMany) }
+    let events: Vec<Vec<u8>> = []
+    for position in 0..schedule.exceptions.len() {
+        check_event(schedule.exceptions[position].clone(), position.to_u32() + 1)?
+        events.push(event_octets(schedule.exceptions[position].clone())?)
+    }
+    array_steps(schedule.object, PROPERTY_EXCEPTION_SCHEDULE, events, true, limit)?
+}
+
+priv fn exception_steps(schedule: Schedule, position: u32, limit: u64) -> Vec<Step> fails { Error } {
+    if position < 1 || position.to_u64() > schedule.exceptions.len() { fail spot_error(Spot { property: PROPERTY_EXCEPTION_SCHEDULE, element: .Some(position), change: .None }, .NoSuchException) }
+    let event = schedule.exceptions[position.to_u64() - 1].clone()
+    check_event(event, position)?
+    [fitting_step(schedule.object, PROPERTY_EXCEPTION_SCHEDULE, .Some(position), event_octets(event)?.view_of(), limit)?]
+}
+
+priv fn period_steps(schedule: Schedule, limit: u64) -> Vec<Step> fails { Error } {
+    let spot = Spot { property: PROPERTY_EFFECTIVE_PERIOD, element: .None, change: .None }
+    let .Some(range) = schedule.effective_period else { fail spot_error(spot, .NothingToWrite) }
+    if range_fault(range) is .Some(fault) { fail spot_error(spot, fault) }
+    let octets = std.bytes.Bytes.new()
+    push_date_range(mut octets, range)?
+    [fitting_step(schedule.object, PROPERTY_EFFECTIVE_PERIOD, .None, std.bytes.Bytes.into_vec(move octets).view_of(), limit)?]
+}
+
+priv fn default_steps(schedule: Schedule, limit: u64) -> Vec<Step> fails { Error } {
+    let spot = Spot { property: PROPERTY_SCHEDULE_DEFAULT, element: .None, change: .None }
+    let .Some(value) = schedule.default_value else { fail spot_error(spot, .NothingToWrite) }
+    [fitting_step(schedule.object, PROPERTY_SCHEDULE_DEFAULT, .None, change_value_octets(value, spot)?.view_of(), limit)?]
+}
+
+/// The requests that write `part` of `schedule` to a device that takes `limit` octets of APDU, in the order they are
+/// sent. Fails, with nothing to send, when the schedule is no Schedule, was not read whole (it would delete what could not be
+/// read), has values of more than one type, or the part has a fault; see `ScheduleFault`.
+priv fn schedule_steps(schedule: Schedule, part: SchedulePart, limit: u64) -> Vec<Step> fails { Error } {
+    if schedule.object.kind() != SCHEDULE_TYPE { fail Error.OutOfRange }
+    if !schedule.complete { fail spot_error(Spot { property: property_of_part(part), element: .None, change: .None }, .NotComplete) }
+    check_one_type(schedule)?
+    match part {
+        .Week => week_steps(schedule, limit)?
+        .Day(weekday) => day_steps(schedule, weekday, limit)?
+        .Exceptions => exceptions_steps(schedule, limit)?
+        .Exception(position) => exception_steps(schedule, position, limit)?
+        .EffectivePeriod => period_steps(schedule, limit)?
+        .DefaultValue => default_steps(schedule, limit)?
+    }
+}
+
+/// The parameters of the write of a Calendar's date list, one request: a list cannot be written in pieces with WriteProperty,
+/// so a list that does not fit an APDU of `limit` octets fails as `Error.TooLarge` and is never cut. Fails, too, when the
+/// calendar was not read whole, has a date that cannot exist or a range that ends before it starts, or has more than
+/// `MAX_SCHEDULE_ELEMENTS` dates.
+priv fn calendar_parameters(calendar: Calendar, limit: u64) -> Vec<u8> fails { Error } {
+    if calendar.object.kind() != CALENDAR_TYPE { fail Error.OutOfRange }
+    let spot = Spot { property: PROPERTY_DATE_LIST, element: .None, change: .None }
+    if !calendar.complete { fail spot_error(spot, .NotComplete) }
+    if calendar.dates.len() > MAX_SCHEDULE_ELEMENTS { fail spot_error(spot, .TooMany) }
+    let octets = std.bytes.Bytes.new()
+    for position in 0..calendar.dates.len() {
+        if entry_fault(calendar.dates[position]) is .Some(fault) { fail spot_error(Spot { property: PROPERTY_DATE_LIST, element: .Some(position.to_u32() + 1), change: .None }, fault) }
+        push_entry(mut octets, calendar.dates[position])?
+    }
+    fitting_step(calendar.object, PROPERTY_DATE_LIST, .None, std.bytes.Bytes.into_vec(move octets).view_of(), limit)?.parameters
+}

@@ -66,6 +66,11 @@ pub enum Error {
     /// A write that is refused before anything is sent, because the value cannot be written as it is (see
     /// `Unwritable`). Nothing is sent.
     Unwritable { what: Unwritable }
+    /// A schedule or a calendar that is known to be wrong, found before anything is sent: `fault` is what is wrong, in the
+    /// `property` (the number of Weekly_Schedule, Exception_Schedule, Effective_Period, Schedule_Default or Date_List),
+    /// `element` the place in its array or list (a day of the week from 1, an exception or a date from 1) and `change`
+    /// the place of the change in the list of changes of that element, from 1; each is `.None` when it does not apply.
+    InvalidSchedule { fault: ScheduleFault, property: u32, element: Option<u32>, change: Option<u32> }
 }
 
 /// The error as a sentence for a person, for example "no answer" or
@@ -84,7 +89,15 @@ pub fn Error.show(error: Error) -> str {
         .Expired => "the registration as a foreign device has run out"
         .Unreachable => "nothing can be sent to the address of the device"
         .Unwritable { what } => "the value cannot be written: ${what.show()}"
+        .InvalidSchedule { fault, property, element, change } => invalid_schedule_text(fault, property, element, change)
     }
+}
+
+/// "exception-schedule, element 2, change 3: two changes at the same time".
+priv fn invalid_schedule_text(fault: ScheduleFault, property: u32, element: Option<u32>, change: Option<u32>) -> str {
+    let place = if element is .Some(number) { ", element $number" } else { "" }
+    let moment = if change is .Some(number) { ", change $number" } else { "" }
+    "${property_name(property)}$place$moment: ${fault.show()}"
 }
 
 /// Why a value cannot be written, as a phrase.

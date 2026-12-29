@@ -1,0 +1,146 @@
+/// What makes a schedule or a calendar not worth sending: times, dates, priorities and values that are known to be wrong,
+/// found before anything is sent and named by their place (`Error.InvalidSchedule`). It knows no network.
+namespace bacnet
+
+priv const LAST_WEEK_OF_MONTH: u8 = 6
+priv const LAST_MONTH_OF_YEAR: u8 = 12
+priv const LAST_DAY_OF_MONTH: u8 = 31
+/// A year in which February has 29 days, for a date that does not say its year.
+priv const LEAP_YEAR: u64 = 2000
+
+/// What `kind_of` says of a value that has no application tag.
+priv const UNTYPED: u8 = 255
+
+/// Where a fault is: the property, the element of its array or list and the change in the list of that element.
+@derive(Copy)
+priv struct Spot {
+    priv property: u32
+    priv element: Option<u32>
+    priv change: Option<u32>
+}
+
+priv fn spot_error(spot: Spot, fault: ScheduleFault) -> Error {
+    Error.InvalidSchedule { fault, property: spot.property, element: spot.element, change: spot.change }
+}
+
+/// The octets of a value of a change or a default, or the fault that it cannot be written.
+priv fn change_value_octets(value: Value, spot: Spot) -> Vec<u8> fails { Error } {
+    let octets = std.bytes.Bytes.new()
+    match try push_value(mut octets, value) {
+        .Ok(_) => {}
+        .Err(Error.Unwritable { what }) => fail spot_error(spot, .Value(what))
+        .Err(error) => fail error
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+priv fn check_time(time: TimeOfDay) -> Option<ScheduleFault> {
+    if time.hour == UNSPECIFIED || time.minute == UNSPECIFIED || time.second == UNSPECIFIED || time.hundredth == UNSPECIFIED { return .Some(.TimeNotGiven) }
+    if !is_valid_time(time.hour, time.minute, time.second, time.hundredth) { return .Some(.TimeDoesNotExist) }
+    .None
+}
+
+/// The hundredths of a second since midnight.
+priv fn time_key(time: TimeOfDay) -> u64 {
+    ((time.hour.to_u64() * 60 + time.minute.to_u64()) * 60 + time.second.to_u64()) * 100 + time.hundredth.to_u64()
+}
+
+/// The changes of one list: each at a time that is given and exists, each later than the one before (never sorted
+/// for the caller, never twice at one time), each with a value that can be written.
+priv fn check_changes(changes: Vec<TimeValue>, spot: Spot) fails { Error } {
+    let previous: Option<u64> = .None
+    for position in 0..changes.len() {
+        let here = Spot { property: spot.property, element: spot.element, change: .Some(position.to_u32() + 1) }
+        if check_time(changes[position].time) is .Some(fault) { fail spot_error(here, fault) }
+        let key = time_key(changes[position].time)
+        if previous is .Some(before) && key <= before { fail spot_error(here, if key == before { ScheduleFault.SameTime } else { ScheduleFault.OutOfOrder }) }
+        previous = .Some(key)
+        let _ = change_value_octets(changes[position].value.clone(), here)?
+    }
+}
+
+priv fn is_number_in(octet: u8, last: u8) -> bool {
+    octet >= 1 && octet <= last
+}
+
+/// Whether a date with these wildcards can be a day of some calendar: its fields exist, the day is in its month (the 29th
+/// of February when the year is not given), and a weekday that is given is the weekday of a date that is given in full.
+priv fn date_exists(date: CalendarDate) -> bool {
+    if !is_valid_date(date.month, date.day, date.weekday) { return false }
+    if !is_number_in(date.month, LAST_MONTH_OF_YEAR) || !is_number_in(date.day, LAST_DAY_OF_MONTH) { return true }
+    let year = if date.year == UNSPECIFIED { LEAP_YEAR } else { FIRST_YEAR + date.year.to_u64() }
+    if date.day > days_in_month(year, date.month) { return false }
+    if date.year == UNSPECIFIED || date.weekday == UNSPECIFIED { return true }
+    date.weekday == weekday_of(year, date.month, date.day)
+}
+
+/// A date with a year, a month and a day, none of them a wildcard: one that can be put in order.
+priv fn is_given_in_full(date: CalendarDate) -> bool {
+    date.year != UNSPECIFIED && is_number_in(date.month, LAST_MONTH_OF_YEAR) && is_number_in(date.day, LAST_DAY_OF_MONTH)
+}
+
+priv fn date_key(date: CalendarDate) -> u64 {
+    (date.year.to_u64() * 100 + date.month.to_u64()) * 100 + date.day.to_u64()
+}
+
+/// A range whose dates exist and, when both are given in full, whose end is not before its start. A bound with a
+/// wildcard is not compared: it cannot be told which day it is.
+priv fn range_fault(range: DateRange) -> Option<ScheduleFault> {
+    if !date_exists(range.start) || !date_exists(range.end) { return .Some(.DateDoesNotExist) }
+    if is_given_in_full(range.start) && is_given_in_full(range.end) && date_key(range.end) < date_key(range.start) { return .Some(.RangeEndsBeforeItStarts) }
+    .None
+}
+
+priv fn entry_fault(entry: CalendarEntry) -> Option<ScheduleFault> {
+    match entry {
+        .Date(date) => if date_exists(date) { .None } else { .Some(.DateDoesNotExist) }
+        .Range(range) => range_fault(range)
+        .WeekAndDay(day) => {
+            let exists = is_specified_or_in(day.month, 1, LAST_MONTH) && is_specified_or_in(day.week_of_month, 1, LAST_WEEK_OF_MONTH) && is_specified_or_in(day.weekday, 1, LAST_WEEKDAY)
+            if exists { .None } else { .Some(.DateDoesNotExist) }
+        }
+    }
+}
+
+/// One exception: its priority, its period and its changes.
+priv fn check_event(event: SpecialEvent, element: u32) fails { Error } {
+    let spot = Spot { property: PROPERTY_EXCEPTION_SCHEDULE, element: .Some(element), change: .None }
+    if event.priority < HIGHEST_PRIORITY || event.priority > LOWEST_PRIORITY { fail spot_error(spot, .PriorityOutOfRange) }
+    match event.period {
+        .Dates(entry) => if entry_fault(entry) is .Some(fault) { fail spot_error(spot, fault) }
+        .Calendar(object) => if object.kind() != CALENDAR_TYPE { fail spot_error(spot, .NotACalendar) }
+    }
+    check_changes(event.changes, spot)?
+}
+
+/// Whether `value` is of the type that the values before it were; `first` is that type once there is a value that is not Null.
+priv fn agrees(value: Value, mut first: Option<u8>) -> bool {
+    let kind = kind_of(value)
+    // a value that cannot be written has no type here; it is refused where it is written
+    if value is .Null || kind == UNTYPED { return true }
+    if first is .Some(known) { return known == kind }
+    first = .Some(kind)
+    true
+}
+
+/// The values of the week, the exceptions and the default are of one type, apart from Null, which a change may be everywhere.
+priv fn check_one_type(schedule: Schedule) fails { Error } {
+    let first: Option<u8> = .None
+    for day in 0..schedule.weekly.len() {
+        for position in 0..schedule.weekly[day].len() {
+            if !agrees(schedule.weekly[day][position].value.clone(), mut first) {
+                fail spot_error(Spot { property: PROPERTY_WEEKLY_SCHEDULE, element: .Some(day.to_u32() + 1), change: .Some(position.to_u32() + 1) }, .MixedTypes)
+            }
+        }
+    }
+    for event in 0..schedule.exceptions.len() {
+        for position in 0..schedule.exceptions[event].changes.len() {
+            if !agrees(schedule.exceptions[event].changes[position].value.clone(), mut first) {
+                fail spot_error(Spot { property: PROPERTY_EXCEPTION_SCHEDULE, element: .Some(event.to_u32() + 1), change: .Some(position.to_u32() + 1) }, .MixedTypes)
+            }
+        }
+    }
+    if schedule.default_value is .Some(value) && !agrees(value, mut first) {
+        fail spot_error(Spot { property: PROPERTY_SCHEDULE_DEFAULT, element: .None, change: .None }, .MixedTypes)
+    }
+}
