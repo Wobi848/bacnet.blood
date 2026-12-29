@@ -1,0 +1,117 @@
+namespace bacnet
+
+/// A device whose clock stands at 2026-11-01 (Sunday) 00:15:30.25, local time 5 hours behind UTC.
+fn clock_plant(fake: Fake) -> Device fails { Error } {
+    let plant = fake.add_device(1001, "AHU-01")?
+    fake.set_property(plant, plant.id, PROPERTY_LOCAL_DATE, [Value.Date { year: 126, month: 11, day: 1, weekday: 7 }])?
+    fake.set_property(plant, plant.id, PROPERTY_LOCAL_TIME, [Value.Time { hour: 0, minute: 15, second: 30, hundredth: 25 }])?
+    fake.set_property(plant, plant.id, PROPERTY_UTC_OFFSET, [Value.Signed(300)])?
+    plant
+}
+
+fn moment(year: u8, month: u8, day: u8, hour: u8, minute: u8) -> DateTime {
+    DateTime { year, month, day, weekday: UNSPECIFIED, hour, minute, second: 0, hundredth: 0 }
+}
+
+/// What a call comes to, as one word.
+fn sending_word(device: Device, utc: bool, at: DateTime) -> str needs { Wire } {
+    try {
+        let sent = if utc { send_utc_time(device, at)? } else { send_local_time(device, at)? }
+        if sent == .Unconfirmed { "unconfirmed" } else { "?" }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+test "a local time is sent, answered by nothing, and read back from the clock" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = clock_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert send_local_time(plant, moment(126, 11, 2, 6, 30))? == .Unconfirmed
+        // it waited for nothing: the fake's clock has not moved
+        assert Wire.now() == 0
+        assert client.read_local_time(plant)?.show() == "2026-11-02 (Mon) 06:30:00.00"
+    }
+}
+
+test "a UTC time is turned into the local time of the device by its UTC offset" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = clock_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        // 2026-11-02 03:30 UTC, five hours after the local standard time: 2026-11-01 22:30, a Sunday
+        assert send_utc_time(plant, moment(126, 11, 2, 3, 30))? == .Unconfirmed
+        assert client.read_local_time(plant)?.show() == "2026-11-01 (Sun) 22:30:00.00"
+        // across a year's end and a leap day: 2028-03-01 02:00 UTC is 2028-02-29 21:00
+        send_utc_time(plant, moment(128, 3, 1, 2, 0))?
+        assert client.read_local_time(plant)?.show() == "2028-02-29 (Tue) 21:00:00.00"
+        send_utc_time(plant, moment(127, 1, 1, 1, 0))?
+        assert client.read_local_time(plant)?.show() == "2026-12-31 (Thu) 20:00:00.00"
+    }
+}
+
+test "a local time sent as UTC would not be the same: the two services are not mixed up" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = clock_plant(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        send_local_time(plant, moment(126, 11, 2, 3, 30))?
+        assert client.read_local_time(plant)?.show() == "2026-11-02 (Mon) 03:30:00.00"
+    }
+}
+
+test "a device that ignores the request, or has no clock, leaves its clock as it was, and the caller sees it only by reading back" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let silent = clock_plant(fake)?
+    let bare = fake.add_device(1002, "Bare")?
+    fake.set_behaviour(silent, .Silent)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert send_local_time(silent, moment(126, 11, 2, 6, 30))? == .Unconfirmed
+        assert send_utc_time(bare, moment(126, 11, 2, 6, 30))? == .Unconfirmed
+        fake.set_behaviour(silent, .Normal)?
+        assert client.read_local_time(silent)?.show() == "2026-11-01 (Sun) 00:15:30.25"
+        let unread = try { client.read_local_time(bare)?.show() } catch { std.sys.IoError { .. } => "network", error => error.show() }
+        assert unread != "network" && !unread.starts_with("2026")
+    }
+}
+
+test "a moment that is not whole, or a device that is not one device, sends nothing" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = clock_plant(fake)?
+    let log = sent_nothing()
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
+        let wild = moment(126, 11, 2, 6, 30)
+        wild.hour = UNSPECIFIED
+        assert sending_word(plant, false, wild) == "a value is out of range"
+        assert sending_word(plant, true, moment(127, 2, 29, 6, 30)) == "a value is out of range"
+        let wrong = moment(126, 11, 2, 6, 30)
+        wrong.weekday = 3
+        assert sending_word(plant, false, wrong) == "a value is out of range"
+        let everyone = Device { id: plant.id, address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+        assert sending_word(everyone, false, moment(126, 11, 2, 6, 30)) == "a value is out of range"
+        let network = Device { id: plant.id, address: plant.address, station: .Some(Station { network: 65535, address: [] }), max_apdu: .None }
+        assert sending_word(network, true, moment(126, 11, 2, 6, 30)) == "a value is out of range"
+        let long = Device { id: plant.id, address: plant.address, station: .Some(Station { network: 5, address: std.bytes.of_str(std.text.repeat("x", 256)) }), max_apdu: .None }
+        assert sending_word(long, true, moment(126, 11, 2, 6, 30)) == "the answer is too large"
+    }
+    assert frames_sent(move log).is_empty()
+}
+
+test "one datagram goes out for a call, to the device only" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = clock_plant(fake)?
+    let log = sent_nothing()
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
+        assert sending_word(plant, false, moment(126, 11, 2, 6, 30)) == "unconfirmed"
+    }
+    assert frames_sent(move log).len() == 1
+}

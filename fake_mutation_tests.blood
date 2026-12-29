@@ -11,6 +11,9 @@ fn busy_network(fake: Fake) -> Vec<Device> fails { Error } {
     fake.add_object(plant, object_of(2, 4), "Setpoint", Value.Real(20.0))?
     fake.set_property(plant, object_of(2, 4), 99, [Value.Date { year: 126, month: 12, day: 28, weekday: 1 }])?
     fake.add_object(plant, object_of(13, 1), "Mode", Value.Unsigned(1))?
+    fake.set_property(plant, plant.id, PROPERTY_LOCAL_DATE, [Value.Date { year: 126, month: 11, day: 1, weekday: 7 }])?
+    fake.set_property(plant, plant.id, PROPERTY_LOCAL_TIME, [Value.Time { hour: 0, minute: 15, second: 30, hundredth: 25 }])?
+    fake.set_property(plant, plant.id, PROPERTY_UTC_OFFSET, [Value.Signed(-60)])?
     fake.set_property(plant, object_of(13, 1), PROPERTY_STATE_TEXT, [Value.Text("Off"), Value.Text("On")])?
     let small = device_with_sensors(fake, 30)?
     fake.set_behaviour(small, .SmallApdu(50))?
@@ -25,7 +28,12 @@ fn busy_network(fake: Fake) -> Vec<Device> fails { Error } {
 fn valid_requests(device: Device) -> Vec<Vec<u8>> {
     let both: Vec<PropertyRef> = [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }]
     let multiple: Option<std.bytes.Bytes> = try read_property_multiple(.None, 6, [ReadSpec { object: object_of(1, 1), properties: both }, ReadSpec { object: device.id, properties: [PropertyRef { property: PROPERTY_OBJECT_LIST, index: .Some(0) }] }])
+    let clock = DateTime { year: 126, month: 11, day: 2, weekday: 1, hour: 6, minute: 30, second: 0, hundredth: 0 }
+    let set_local: Option<std.bytes.Bytes> = try time_synchronization_frame(.None, TIME_SYNCHRONIZATION, clock)
+    let set_utc: Option<std.bytes.Bytes> = try time_synchronization_frame(.None, UTC_TIME_SYNCHRONIZATION, clock)
     [
+        (set_local ?? std.bytes.Bytes.new()).view_of().to_vec()
+        (set_utc ?? std.bytes.Bytes.new()).view_of().to_vec()
         request_frame(0x0b, b"\x10\x08")
         request_frame(0x0b, b"\x10\x08\x0b\x00\x00\x00\x0b\x01\x1b\x00\x00\x03\xe9")
         read_property(.None, 3, device.id, PROPERTY_OBJECT_LIST, .Some(1)).view_of().to_vec()
@@ -60,6 +68,9 @@ test "requests that are cut, repeated, flipped or random never crash the devices
         assert answered > 0
         let client = Client.new()
         assert Value.show_list(client.read(devices[0], devices[0].id, PROPERTY_OBJECT_IDENTIFIER, .None)?) == "device 1001"
+        // whatever was done to its clock, it is still a date and a time that exist
+        let clock = client.read_local_time(devices[0])?
+        assert date_of_moment(clock).is_some()
     }
 }
 

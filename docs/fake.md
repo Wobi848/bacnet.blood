@@ -71,6 +71,9 @@ is changed. A fake holds at most 250 devices (192.0.2.1 to 192.0.2.250); the 251
 - **The client's APDU size and segments**: an answer is cut to the smaller of the APDU of the device and the one the client
   says it takes, and when it needs more segments than the client takes (or the client takes none) the device aborts it as a
   real one does.
+- **TimeSynchronization and UTCTimeSynchronization** (unconfirmed, so unanswered): a device that has `PROPERTY_LOCAL_DATE` and `PROPERTY_LOCAL_TIME` (set them with `set_property`)
+  takes the date and time as its clock, which `Client.read_local_time` reads back; a UTC time is turned into local time with the device's `PROPERTY_UTC_OFFSET` (minutes, positive west of Greenwich, 0 when
+  there is none), and daylight saving time is not known. A device without a clock, a silent one, and a date and time that do not exist ignore it ([time](time.md)).
 - **Another confirmed service** gets a Reject (unrecognized service), as a real device answers it; an unconfirmed one stays
   unanswered.
 - **WriteProperty**: an object with a priority array holds the value at the priority written (16 when none is), the present

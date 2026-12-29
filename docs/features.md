@@ -44,6 +44,8 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   is, is refused before anything is sent. A write that gets no answer is an outcome of its own, not a failure.
 - Write several properties in one request (WritePropertyMultiple, `Client.write_many`): a state for each write says whether it was written,
   refused by the device, not done because the device stopped at an earlier write, not known, or never sent ([writing](writing.md#several-writes-in-one-request)).
+- Set the clock of one device (TimeSynchronization and UTCTimeSynchronization, `send_local_time` and `send_utc_time`): a whole date and time that exists, local time and UTC apart,
+  no answer pretended (`TimeSent.Unconfirmed`: read the clock back), never from the clock of this machine and never to many devices at once ([time](time.md)).
 - Retries with a timeout and a count you choose; one invoke ID counter per `Client`, so late or stray
   answers are not taken for the answer to the next request.
 - Encode and decode messages with no socket at all (`who_is`, `read_property`, `parse`), and run the

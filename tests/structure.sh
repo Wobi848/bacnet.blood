@@ -21,10 +21,10 @@ max_lines=400
 # The layers, lowest first; each is a list of files.
 layers=(
     "tag.blood object_id.blood value.blood error.blood encode.blood property_ids.blood schedule_fault.blood property_table.blood property_table_rest.blood property_names.blood unit_table.blood unit_symbol_table.blood unit_names.blood state_table.blood state_names.blood error_table.blood"
-    "device.blood message.blood write_request.blood write_multiple.blood network_message.blood query.blood bvlc.blood multiple.blood segment.blood range_request.blood log_record.blood cov_request.blood time_stamp.blood event_types.blood event_information.blood alarm_summary.blood acknowledge_request.blood event_notification.blood event_values.blood calendar_entry.blood schedule_object.blood schedule_now.blood schedule_check.blood schedule_encode.blood property_text.blood"
-    "wire.blood fake.blood fake_device.blood fake_request.blood fake_answer.blood fake_service.blood"
+    "device.blood message.blood write_request.blood write_multiple.blood network_message.blood query.blood bvlc.blood multiple.blood segment.blood range_request.blood log_record.blood cov_request.blood time_stamp.blood event_types.blood event_information.blood alarm_summary.blood acknowledge_request.blood event_notification.blood event_values.blood time_request.blood calendar_entry.blood schedule_object.blood schedule_now.blood schedule_check.blood schedule_encode.blood property_text.blood"
+    "wire.blood fake.blood fake_device.blood fake_request.blood fake_answer.blood fake_service.blood fake_clock.blood"
     "client.blood request.blood cov_inbox.blood"
-    "search.blood read_many.blood names.blood several.blood foreign.blood router.blood who_has.blood entries.blood write_property.blood read_range.blood trend_log.blood cov.blood alarms.blood acknowledge.blood events.blood schedules.blood write_schedules.blood write_many.blood"
+    "search.blood read_many.blood names.blood several.blood foreign.blood router.blood who_has.blood entries.blood write_property.blood read_range.blood trend_log.blood cov.blood alarms.blood acknowledge.blood events.blood schedules.blood write_schedules.blood write_many.blood time_sync.blood"
 )
 
 problems=0

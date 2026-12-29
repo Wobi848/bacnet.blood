@@ -66,7 +66,7 @@ tests/simulators.sh
 ```
 
 builds the example `bacnet_reader`, then runs seven parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh` and `tests/schedules.sh`. It takes
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh` and `tests/clock.sh`. It takes
 about a minute and a half. It first lists everything this machine lacks, then stops.
 
 What it needs:
@@ -92,7 +92,7 @@ no other machine:
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`).
 
 ## What the parts check
 
@@ -119,6 +119,10 @@ the first is done, the second comes back with the device's own error and the thi
 the Trend Log of the server of bacnet-stack, whose buffer of 1000 records is full. `bacnet_reader trend` must list the same
 times and values as the trend export of bacnetio's web server (asked with `curl` inside the namespace), record by record,
 and `--last 3` the newest three.
+
+`tests/clock.sh` sets the clock of the two reference devices with `bacnet_reader clock` (only theirs, in the namespace) and reads it back with bacnetio's web server: the reader's clock agrees with bacnetio's;
+without `--yes` nothing changes; `--set` leaves the time that was sent, `--set-utc` the time that the device's own `UTC_Offset` and daylight saving status give (the server of bacnet-stack has an offset of -60, the plant 0, so a mix-up of the two services shows); a date that does not exist and both options together are refused. **Neither device ignores the
+request or lacks the service**, so a device that does is tested in memory only (`time_sync_tests.blood`, `fake_mutation_tests.blood`), and the octets are worked out from clause 16.7 and 16.8 in `time_request_tests.blood`.
 
 `tests/cov.sh` subscribes to the analog output 1 of both reference devices with `bacnet_reader watch`, confirmed and
 unconfirmed, and writes from a second address of its side. Changes must be listed, also after the first lifetime of 4

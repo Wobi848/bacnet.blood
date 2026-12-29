@@ -34,6 +34,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `acknowledge_request.blood` | AcknowledgeAlarm: its parameters |
 | | `event_notification.blood` | the confirmed and unconfirmed event notifications, `EventNotification` |
 | | `event_values.blood` | `EventValues`, the typed event values of a notification |
+| | `time_request.blood` | TimeSynchronization and UTCTimeSynchronization: the checked date and time in an unconfirmed request |
 | | `calendar_entry.blood` | `CalendarDate`, `TimeOfDay`, `DateRange`, `WeekAndDay`, `CalendarEntry`: dates with their wildcards |
 | | `schedule_object.blood` | `Schedule`, `Calendar`, `SpecialEvent`, `TimeValue`, `PropertyReference`: their properties as typed values |
 | | `schedule_now.blood` | `Schedule.value_at`: the value of a schedule at a moment (clause 12.24), a pure function |
@@ -48,6 +49,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `fake_request.blood` | the requests a simulated device understands, read from a frame |
 | | `fake_answer.blood` | the frames a simulated device sends, and its segments |
 | | `fake_service.blood` | what the devices do with a datagram, and which one the client hears next |
+| | `fake_clock.blood` | the clock of a simulated device: what the two time services do to it (pure) |
 | client | `client.blood` | `Client`, `Options`, `Client.new`, `identify`, `read`, `read_name` |
 | | `request.blood` | one open request: sent again, answers matched, segments put together |
 | | `cov_inbox.blood` | the client's subscriptions, the devices events are taken from, and the notifications that wait; which one counts |
@@ -66,6 +68,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `alarms.blood` | `Client.read_alarms` (GetEventInformation with its paging, GetAlarmSummary) |
 | | `acknowledge.blood` | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` |
 | | `events.blood` | `Client.accept_events`, `ignore_events`, `next_event` |
+| | `time_sync.blood` | `send_local_time`, `send_utc_time`, `TimeSent`: one device, no answer |
 | | `write_many.blood` | `Client.write_many`: what became of each write of a list |
 | | `write_schedules.blood` | `Client.write_schedule`, `Client.write_calendar`, `WriteReport`: one request after the other, stopping at the first that is not accepted |
 | | `schedule_encode.blood` | the octets of clause 21 of a week, an exception, a date list; the steps of a write (whole, or by index, the length first or last as the array grows or shrinks) |

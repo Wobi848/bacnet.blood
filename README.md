@@ -46,6 +46,7 @@ programming language that asks them: it searches for devices, reads from them an
 - **Follows changes** (SubscribeCOV): a device reports an object when it changes, for a limited time: [change of value](docs/cov.md).
 - **Reads alarms, receives event notifications, acknowledges** (GetEventInformation, event notifications, AcknowledgeAlarm): [alarms and events](docs/alarms.md).
 - **Reads and writes schedules and calendars**, typed with their wildcards, checked before sending, and says what value a schedule has at a moment: [schedules](docs/schedules.md).
+- **Sets the clock of one device on request** (TimeSynchronization, UTCTimeSynchronization): local time and UTC apart by name, the time always yours, no answer pretended: [time](docs/time.md).
 - **Shows names, not numbers**: `description` and not `28`, `°C` and not `62`, `in-alarm` and not a bit string, as pure functions: [names](docs/names.md).
 - **Writes only when told.** `Client.write` (WriteProperty, with a priority), `Client.release` and `Client.write_many` (WritePropertyMultiple: a report of what became of each write, exact about where the device stopped) change a device, only when you call them; nothing else in the library changes a value in a device.
 - **Finds devices** on this network, behind routers, and through a BBMD from another subnet.
@@ -159,7 +160,7 @@ fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAdd
 }
 ```
 
-More: [reading](docs/reading.md), [trend logs](docs/trend-logs.md), [change of value](docs/cov.md), [alarms and events](docs/alarms.md), [schedules](docs/schedules.md), [names](docs/names.md), [writing](docs/writing.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
+More: [reading](docs/reading.md), [trend logs](docs/trend-logs.md), [change of value](docs/cov.md), [alarms and events](docs/alarms.md), [schedules](docs/schedules.md), [names](docs/names.md), [writing](docs/writing.md), [setting the time](docs/time.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
 [all features](docs/features.md).
 
 ## Alarms
@@ -246,7 +247,7 @@ you can `match` on them; `error.show()` gives a sentence for a person. The list 
 ## Limits
 
 - **Writing is to one device at a time**: several writes in one request, but no other service that changes a device, no
-  write of a structure (a value with context tags). No SubscribeCOVProperty or event logs yet; schedules and calendars are written only as far as [schedules](docs/schedules.md) says; alarms are read, received and acknowledged, never configured.
+  write of a structure (a value with context tags). No SubscribeCOVProperty yet; schedules and calendars are written only as far as [schedules](docs/schedules.md) says; alarms are read, received and acknowledged, never configured.
 - **No BACnet/SC, MS/TP or IPv6.** Only BACnet/IP over IPv4.
 - **No independent router has answered it yet.** Routers were checked as bytes, in memory, and against a router made of `socat`
   and a shell script; the bacnet-stack 1.8.0 that was tried has no router program.

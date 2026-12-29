@@ -71,3 +71,13 @@ pub const PROPERTY_PRIORITY_ARRAY: u32 = 87
 
 /// The property relinquish-default (the value a commandable point has when its priority array holds nothing (moved here from the simulated device)).
 pub const PROPERTY_RELINQUISH_DEFAULT: u32 = 104
+
+/// The property local-date of a Device object: the date of its clock, which its schedules go by.
+pub const PROPERTY_LOCAL_DATE: u32 = 56
+
+/// The property local-time of a Device object: the time of its clock.
+pub const PROPERTY_LOCAL_TIME: u32 = 57
+
+/// The property utc-offset of a Device object: the minutes between its local standard time and UTC, positive to the west (a clock
+/// in New York, UTC-5, has 300); UTC is the local standard time plus this.
+pub const PROPERTY_UTC_OFFSET: u32 = 119

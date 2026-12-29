@@ -332,6 +332,7 @@ priv fn documents() -> Vec<str> {
         "docs/schedules.md"
         "docs/several-devices.md"
         "docs/testing.md"
+        "docs/time.md"
         "docs/trend-logs.md"
         "docs/writing.md"
     ]
@@ -343,7 +344,7 @@ const PROGRAM_FILE: str = "examples/get_started/app.blood"
 
 test "every Blood block of the README and of the pages of docs is in this file" {
     provide { std.sys.Host } {
-        let source = "${std.sys.Fs.read_text("readme_tests.blood")?}${std.sys.Fs.read_text("readme_names_tests.blood")?}${std.sys.Fs.read_text("readme_schedules_tests.blood")?}${std.sys.Fs.read_text("readme_writing_tests.blood")?}"
+        let source = "${std.sys.Fs.read_text("readme_tests.blood")?}${std.sys.Fs.read_text("readme_names_tests.blood")?}${std.sys.Fs.read_text("readme_schedules_tests.blood")?}${std.sys.Fs.read_text("readme_writing_tests.blood")?}${std.sys.Fs.read_text("readme_time_tests.blood")?}"
         let blocks: u64 = 0
         for document in documents() {
             let text = std.sys.Fs.read_text(document)?

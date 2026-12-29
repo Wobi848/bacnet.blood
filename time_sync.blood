@@ -1,0 +1,38 @@
+/// Setting the clock of one device: `send_local_time` and `send_utc_time`. Nothing is sent unless the caller calls one,
+/// and the time is the one the caller gives, never the clock of this machine.
+namespace bacnet
+
+/// What a TimeSynchronization or UTCTimeSynchronization comes to. These services are unconfirmed: the device sends no answer, not
+/// even a refusal, so the library cannot know whether the clock was set.
+@derive(Copy, Eq)
+pub enum TimeSent {
+    /// The datagram was handed to the network. A device may not have received it, may not have the service, or may ignore it
+    /// (many devices take the time from a trusted source only). Read the clock back with `Client.read_local_time` to know.
+    Unconfirmed
+}
+
+/// Sends the date and time `local` to `device` as TimeSynchronization (clause 16.7): the time of the device's own clock, whatever its
+/// time zone is. A schedule runs by this clock, so a time that is really UTC, sent here, shifts every schedule of the device.
+/// For a UTC time use `send_utc_time`.
+///
+/// `local` has to be a whole date and time that exists, with no field `UNSPECIFIED`; the weekday is worked out when it is
+/// `UNSPECIFIED` and has to be right when given. Otherwise, and for a device whose address is a broadcast, a multicast or an
+/// unspecified one, or whose station is a whole network, the call fails with `Error.OutOfRange`, and for a station address of more than 255 octets with `Error.TooLarge`; nothing is sent. A socket that refuses the address is `Error.Unreachable`. The request goes
+/// in one frame to the one device; it waits for nothing and returns `TimeSent.Unconfirmed`, which is not a success.
+pub fn send_local_time(device: Device, local: DateTime) -> TimeSent needs { Wire } fails { std.sys.IoError, Error } {
+    send_time(device, TIME_SYNCHRONIZATION, local)?
+}
+
+/// Sends the date and time `utc` to `device` as UTCTimeSynchronization (clause 16.8): Coordinated Universal Time, which the device turns
+/// into its local time with its own UTC_Offset and daylight saving rules. Checked, sent and answered as `send_local_time`.
+pub fn send_utc_time(device: Device, utc: DateTime) -> TimeSent needs { Wire } fails { std.sys.IoError, Error } {
+    send_time(device, UTC_TIME_SYNCHRONIZATION, utc)?
+}
+
+priv fn send_time(device: Device, service: u8, moment: DateTime) -> TimeSent needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, device.id)?
+    if has_unsendable_station(device) { fail Error.TooLarge }
+    let frame = time_synchronization_frame(device.station, service, moment)?
+    if send_to_device(device, frame.view_of())? is .Some(refused) { fail refused }
+    TimeSent.Unconfirmed
+}

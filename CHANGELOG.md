@@ -4,6 +4,17 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Setting the time of a device ([time](docs/time.md)); nothing was renamed or removed:
+
+- New: `send_local_time(device, local)` (TimeSynchronization) and `send_utc_time(device, utc)` (UTCTimeSynchronization), to one device, with the time the caller gives
+  as a `DateTime`: it has to be whole and to exist (no `UNSPECIFIED` field, leap years right), the weekday is worked out when `UNSPECIFIED` and has to be right when given
+  (`Error.OutOfRange`, nothing sent; a broadcast, multicast or unspecified address, the wildcard device and a whole network are `Error.OutOfRange` too). The services are unconfirmed:
+  the result is `TimeSent.Unconfirmed`, which says only that the datagram was sent; read the clock back with `Client.read_local_time`. There is no call that sets the clock of many devices
+  at once, and none that takes the time of this machine.
+- New: `PROPERTY_LOCAL_DATE`, `PROPERTY_LOCAL_TIME` and `PROPERTY_UTC_OFFSET` (public; the first two were private to the schedules).
+- `Fake`: a device that has `PROPERTY_LOCAL_DATE` and `PROPERTY_LOCAL_TIME` takes both services as its clock (UTC by its `PROPERTY_UTC_OFFSET`, no daylight saving time).
+- `bacnet_reader clock` shows the clock and, with `--set` or `--set-utc` and `--yes`, sends a time (dry run, before and after as `write`). `tests/clock.sh` sets and reads back the clock of both reference devices.
+
 WritePropertyMultiple ([writing](docs/writing.md#several-writes-in-one-request)); nothing was renamed or removed:
 
 - New: `Client.write_many(device, writes)` with `PropertyWrite` (object, property, index, values, priority; Null at a priority releases) and

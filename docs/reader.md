@@ -22,6 +22,9 @@ bacnet_reader find NAME|TYPE,INSTANCE [--name] [--target IP] [--unicast] [--bind
 # show a BBMD's tables, one line per entry: "bdt" address mask, "fdt" address time-to-live seconds-left
 bacnet_reader bbmd ADDRESS [--bind IP] [--port N]
 
+# show the clock of a device; with --set (the device's own time) or --set-utc and --yes, send it that time (docs/time.md)
+bacnet_reader clock ADDRESS [--set "2026-11-02 06:30" | --set-utc "2026-11-02 05:30"] [--yes] [--bind IP] [--port N]
+
 # list the records of a Trend Log (trend-log,N) or Trend Log Multiple (trend-log-multiple,N), the oldest first:
 # the device's local time, then the values; --last N shows the newest N only
 bacnet_reader trend ADDRESS TYPE,INSTANCE [--last N] [--bind IP] [--port N]
@@ -131,6 +134,9 @@ With `--yes` they write, then print `before`, `accepted` and `after` (the value 
 - The wildcard device (instance 4194303) is refused as the object, and the address is one device, never a broadcast.
 - When the device does not answer, the write is not known to have failed: the command says so, shows what the property
   holds after it, and exits with 1.
+- `clock` shows the clock of a device (its Local_Date and Local_Time). With `--set` (the device's own local time) or `--set-utc` (UTC) it prints `will send` and sends nothing without
+  `--yes`; with it, `before`, `sent` and `after`, the clock read again. TimeSynchronization has no answer, so `after` is the only proof, and a device may ignore the time ([time](time.md)). The time is always given: there is no
+  option that takes it from this machine, and `--set` with `--set-utc`, or a date that does not exist, is refused.
 - `write-many` takes the same care for a list: `analog-output,1=50 analog-value,2/relinquish-default=21.5` (one `--priority` for all of
   them; `null` as the value releases that priority). Every property is read first and typed as for `write`, and nothing is sent when any of them
   does not fit. Without `--yes` it prints a `will write` line for each. With `--yes` it prints `before` for each, then one line for what became of each

@@ -1,0 +1,88 @@
+namespace bacnet
+
+// TimeSynchronization is the unconfirmed service 6 and UTCTimeSynchronization 9 (ASHRAE 135, clauses 16.7 and 16.8): the
+// APDU is 0x10 (unconfirmed request), the service, then a date (application tag 10, four octets: the year minus 1900, the
+// month, the day, the weekday) and a time (application tag 11: hour, minute, second, hundredths).
+
+/// 2026-11-01, a Sunday, 00:15:30.25.
+fn sunday() -> DateTime {
+    DateTime { year: 126, month: 11, day: 1, weekday: 7, hour: 0, minute: 15, second: 30, hundredth: 25 }
+}
+
+test "TimeSynchronization as the octets of the standard" {
+    // BVLC 0x81 0x0a, length 18; NPDU version 1, control 0 (no reply expected); APDU 0x10 0x06; date 0xa4 126 11 1 7; time 0xb4 0 15 30 25
+    let frame = time_synchronization_frame(.None, TIME_SYNCHRONIZATION, sunday())?
+    assert frame.view_of().eq(b"\x81\x0a\x00\x12\x01\x00\x10\x06\xa4\x7e\x0b\x01\x07\xb4\x00\x0f\x1e\x19")
+}
+
+test "UTCTimeSynchronization differs by its service number alone" {
+    let frame = time_synchronization_frame(.None, UTC_TIME_SYNCHRONIZATION, sunday())?
+    assert frame.view_of().eq(b"\x81\x0a\x00\x12\x01\x00\x10\x09\xa4\x7e\x0b\x01\x07\xb4\x00\x0f\x1e\x19")
+}
+
+test "to a device behind a router the NPDU names its network and address and expects no reply" {
+    let station = Station { network: 5, address: [0x0a] }
+    let frame = time_synchronization_frame(.Some(station), TIME_SYNCHRONIZATION, sunday())?
+    // control 0x20: a destination; network 5, one octet of address 0x0a, hop count 255
+    assert frame.view_of().eq(b"\x81\x0a\x00\x17\x01\x20\x00\x05\x01\x0a\xff\x10\x06\xa4\x7e\x0b\x01\x07\xb4\x00\x0f\x1e\x19")
+}
+
+test "a weekday that is not given is worked out, and one that is given has to be right" {
+    let unspecified = sunday()
+    unspecified.weekday = UNSPECIFIED
+    assert time_synchronization_frame(.None, TIME_SYNCHRONIZATION, unspecified)?.view_of().eq(time_synchronization_frame(.None, TIME_SYNCHRONIZATION, sunday())?.view_of())
+    let wrong = sunday()
+    wrong.weekday = 1
+    assert (try time_synchronization_frame(.None, TIME_SYNCHRONIZATION, wrong)) is .Err(Error.OutOfRange)
+    wrong.weekday = 8
+    assert (try time_synchronization_frame(.None, TIME_SYNCHRONIZATION, wrong)) is .Err(Error.OutOfRange)
+}
+
+test "the weekday of a leap day, of the end of a century and of a Monday" {
+    // 2028-02-29 was a Tuesday (2), 2000-02-29 a Tuesday, 2026-11-02 a Monday (1)
+    let leap = DateTime { year: 128, month: 2, day: 29, weekday: UNSPECIFIED, hour: 12, minute: 0, second: 0, hundredth: 0 }
+    assert time_synchronization_frame(.None, TIME_SYNCHRONIZATION, leap)?.view_of().eq(b"\x81\x0a\x00\x12\x01\x00\x10\x06\xa4\x80\x02\x1d\x02\xb4\x0c\x00\x00\x00")
+    let monday = DateTime { year: 126, month: 11, day: 2, weekday: 1, hour: 6, minute: 0, second: 0, hundredth: 0 }
+    assert (try time_synchronization_frame(.None, TIME_SYNCHRONIZATION, monday)).is_ok()
+    let century = DateTime { year: 100, month: 2, day: 29, weekday: 2, hour: 12, minute: 0, second: 0, hundredth: 0 }
+    assert (try time_synchronization_frame(.None, TIME_SYNCHRONIZATION, century)).is_ok()
+    century.year = 200
+    assert (try time_synchronization_frame(.None, TIME_SYNCHRONIZATION, century)) is .Err(Error.OutOfRange)
+}
+
+test "a wildcard in any field is refused, and so is a date or a time that does not exist" {
+    let bad: Vec<DateTime> = []
+    for field in 0..7 {
+        let moment = sunday()
+        match field {
+            0 => moment.year = UNSPECIFIED
+            1 => moment.month = UNSPECIFIED
+            2 => moment.day = UNSPECIFIED
+            3 => moment.hour = UNSPECIFIED
+            4 => moment.minute = UNSPECIFIED
+            5 => moment.second = UNSPECIFIED
+            _ => moment.hundredth = UNSPECIFIED
+        }
+        bad.push(moment)
+    }
+    for change in [(13u8, 1u8), (0u8, 1u8), (14u8, 1u8), (2u8, 30u8), (11u8, 31u8), (11u8, 0u8), (11u8, 32u8), (11u8, 33u8)] {
+        let moment = sunday()
+        moment.month = change.0
+        moment.day = change.1
+        bad.push(moment)
+    }
+    for place in 0..5 {
+        let moment = sunday()
+        match place {
+            0 => moment.hour = 24
+            1 => moment.minute = 60
+            2 => moment.second = 60
+            3 => moment.hundredth = 100
+            _ => moment.hour = 99
+        }
+        bad.push(moment)
+    }
+    for moment in bad {
+        assert (try time_synchronization_frame(.None, TIME_SYNCHRONIZATION, moment)) is .Err(Error.OutOfRange)
+    }
+}
