@@ -1,0 +1,42 @@
+/// Finding the devices of a remote network when only its number is known: which router leads there, then
+/// the Who-Is of that network.
+namespace bacnet
+
+/// The devices of one remote network, or why they were not looked for.
+pub enum RemoteSearch {
+    /// Exactly one router named the network and was asked. The devices are those that answered it, each
+    /// with the router's address and its station set; none when the router passes nothing on.
+    Devices { router: Router, devices: Vec<Device> }
+    /// No router named the network; see `RouterToNetwork.Nobody`. No Who-Is was sent.
+    NoRouter { rejections: Vec<Rejection> }
+    /// Several routers named the network. No Who-Is was sent: the caller chooses one and calls `search_for`
+    /// with a `RemoteNetwork` and that router's address.
+    SeveralRouters(Vec<Router>)
+}
+
+/// The devices of `network` (1 to 65,534; another number fails with `Error.OutOfRange` and nothing is sent) in
+/// one call. First `find_router` asks `target` (as `delivery` says) which router leads there and waits `wait_ns`;
+/// with exactly one, the Who-Is of that network goes to that router, and the devices are heard for another
+/// `wait_ns`. So the call lasts up to twice `wait_ns`.
+///
+/// The Who-Is goes to the router's own address, as a unicast, and not to a broadcast: it is the address that
+/// has just said it reaches the network, it needs no `Wire` that hears broadcasts, and no other host of the
+/// subnet is bothered. The router forwards it as a broadcast of the remote network (the destination of the
+/// frame says which). A device answers through the router, so its `address` is the router's and its `station`
+/// is set; an answer from any other address, or from another network, is not listed (`search_for` lists no
+/// device of another network). Nothing proves that the router is one: see `RouterToNetwork`.
+pub fn search_remote_network(target: std.sys.SocketAddr, delivery: Delivery, network: u16, wait_ns: u64) -> RemoteSearch needs { Wire } fails { std.sys.IoError, Error } {
+    let remote = RemoteNetwork.new(network, DEFAULT_HOPS)?
+    match move find_router(target, delivery, network, wait_ns)? {
+        .Nobody { rejections } => .NoRouter { rejections }
+        .Several(routers) => .SeveralRouters(routers)
+        .One(router) => {
+            let heard = search_for(router.address, .Direct, Query.everyone().in_network(remote), wait_ns)?
+            let devices: Vec<Device> = []
+            for device in heard {
+                if device.address == router.address { devices.push(device.clone()) }
+            }
+            .Devices { router, devices }
+        }
+    }
+}

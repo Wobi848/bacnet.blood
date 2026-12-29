@@ -60,7 +60,8 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `several.blood` | reading from several devices at once |
 | | `entries.blood` | the object list and a line for each object |
 | | `foreign.blood` | `Registration`, `search_through`, the BBMD tables |
-| | `router.blood` | `search_routers` |
+| | `router.blood` | `search_routers`, `find_router`, `RouterToNetwork` |
+| | `remote_search.blood` | `search_remote_network`, `RemoteSearch`: the devices of a network, by its number |
 | | `who_has.blood` | Who-Has and I-Have: `find_object` |
 | | `write_property.blood` | `Client.write`, `Client.release`, `WriteOutcome` |
 | | `read_range.blood` | `Client.read_range` |

@@ -176,3 +176,61 @@ test "frames of another kind do not use up the room for the I-Am-Router that com
         assert found.routers.len() == 1 && found.routers[0].address == address(5)
     }
 }
+
+test "the router of a network is told when exactly one names it" {
+    provide { Wire.Routed(.OneRouter) } {
+        let .One(router) = find_router(address(2), .Direct, 42, WAIT_NS)? else { return assert false }
+        assert router.address == address(2) && router.networks == [7, 42]
+    }
+}
+
+test "two routers to one network are both told, and none is chosen" {
+    provide { Wire.Routed(.TwoRouters) } {
+        let .Several(routers) = find_router(address(255), .Broadcast, 42, WAIT_NS)? else { return assert false }
+        assert routers.len() == 2 && routers[0].address == address(2) && routers[1].address == address(3)
+    }
+}
+
+test "a router that names the network twice is one router" {
+    provide { Wire.Routed(.NamesTwice) } {
+        let .One(router) = find_router(address(255), .Broadcast, 42, WAIT_NS)? else { return assert false }
+        assert router.address == address(2) && router.networks == [42]
+    }
+}
+
+test "without an answer nobody is told, and a rejection with it" {
+    provide { Wire.Routed(.NoRouter) } {
+        let .Nobody { rejections } = find_router(address(255), .Broadcast, 42, WAIT_NS)? else { return assert false }
+        assert rejections.is_empty()
+    }
+    provide { Wire.Routed(.Rejecting) } {
+        let .Nobody { rejections } = find_router(address(255), .Broadcast, 42, WAIT_NS)? else { return assert false }
+        assert rejections.len() == 1 && rejections[0].address == address(4) && rejections[0].network == 42
+    }
+}
+
+test "a router that answers after the wait is not heard" {
+    provide { Wire.Routed(.LateRouter) } {
+        assert find_router(address(255), .Broadcast, 42, WAIT_NS)? is .Nobody { .. }
+        assert find_router(address(255), .Broadcast, 42, LATE_ROUTER_NS + WAIT_NS)? is .One(_)
+    }
+}
+
+test "a router frame for another network does not make a router to this one" {
+    provide { Wire.Routed(.Forger) } {
+        let .One(router) = find_router(address(255), .Broadcast, 42, WAIT_NS)? else { return assert false }
+        assert router.address == address(2)
+    }
+}
+
+test "a network that cannot be asked for sends nothing" {
+    for number in [0u16, 65535] {
+        let log = sent_nothing()
+        provide { Wire.Routed(.OneRouter), Wire.Recorded(log) } {
+            let router: Option<RouterToNetwork> = try find_router(address(2), .Direct, number, WAIT_NS)
+            let remote: Option<RemoteSearch> = try search_remote_network(address(2), .Direct, number, WAIT_NS)
+            assert router.is_none() && remote.is_none()
+        }
+        assert frames_sent(move log).is_empty()
+    }
+}

@@ -1,0 +1,84 @@
+namespace bacnet
+
+priv fn the_plant_behind(router: std.sys.SocketAddr) -> Device {
+    Device { id: object_of(8, 1001), address: router, station: .Some(Station { network: 42, address: [9] }), max_apdu: .None }
+}
+
+test "the devices of a network are found through the one router that names it" {
+    provide { Wire.Routed(.OneRouter) } {
+        let .Devices { router, devices } = search_remote_network(address(2), .Direct, 42, WAIT_NS)? else { return assert false }
+        assert router.address == address(2)
+        assert devices.len() == 1 && devices[0].id.instance() == 1001 && devices[0].address == address(2)
+        assert devices[0].station == .Some(Station { network: 42, address: [9] })
+    }
+}
+
+test "the Who-Is of the network goes to the router, not to a broadcast" {
+    let log = sent_nothing()
+    provide { Wire.Routed(.OneRouter), Wire.Recorded(log) } {
+        let found: Option<RemoteSearch> = try search_remote_network(address(255), .Broadcast, 42, WAIT_NS)
+        assert found is .Some(.Devices { .. })
+    }
+    let frames = frames_sent(move log)
+    assert frames.len() == 2
+    // the question for routers is a broadcast, the Who-Is a unicast to the router with network 42 as destination
+    assert frames[0].view_of().eq(b"\x81\x0b\x00\x09\x01\x80\x00\x00\x2a")
+    assert frames[1].view_of().eq(b"\x81\x0a\x00\x0c\x01\x20\x00\x2a\x00\xff\x10\x08")
+}
+
+test "no router and several routers are told, and no Who-Is is sent" {
+    for routing in [Routing.NoRouter, Routing.TwoRouters, Routing.Rejecting, Routing.LateRouter] {
+        let log = sent_nothing()
+        provide { Wire.Routed(routing), Wire.Recorded(log) } {
+            let found: Option<RemoteSearch> = try search_remote_network(address(255), .Broadcast, 42, WAIT_NS)
+            if routing is .TwoRouters { assert found is .Some(.SeveralRouters(_)) } else { assert found is .Some(.NoRouter { .. }) }
+        }
+        assert frames_sent(move log).len() == 1
+    }
+}
+
+test "a router that names the network and passes nothing on gives no devices" {
+    provide { Wire.Routed(.PassesNothing) } {
+        let .Devices { devices, .. } = search_remote_network(address(2), .Direct, 42, WAIT_NS)? else { return assert false }
+        assert devices.is_empty()
+    }
+}
+
+test "answers that are not the router's, or not from the network, are not listed" {
+    provide { Wire.Routed(.Forger) } {
+        let .Devices { devices, .. } = search_remote_network(address(2), .Direct, 42, WAIT_NS)? else { return assert false }
+        assert devices.len() == 1 && devices[0].id.instance() == 1001
+    }
+    provide { Wire.Routed(.WrongStation) } {
+        let .Devices { devices, .. } = search_remote_network(address(2), .Direct, 42, WAIT_NS)? else { return assert false }
+        assert devices.len() == 1 && devices[0].id.instance() == 1001
+    }
+}
+
+test "a device behind a router is identified by its station" {
+    provide { Wire.Memory(.BehindRouter) } {
+        let client = Client.new()
+        let device = client.identify_behind(address(2), Station { network: 42, address: [9] })?
+        assert device.id.instance() == 1001 && device.address == address(2)
+        assert device.station == .Some(Station { network: 42, address: [9] })
+        assert client.read_name(device, device.id)? == PLANT_NAME
+    }
+}
+
+test "identify behind a router fails for the wrong station and sends nothing for one that cannot be used" {
+    provide { Wire.Memory(.BehindRouter) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let wrong: Option<Device> = try client.identify_behind(address(2), Station { network: 42, address: [8] })
+        assert wrong.is_none()
+    }
+    let log = sent_nothing()
+    provide { Wire.Memory(.BehindRouter), Wire.Recorded(log) } {
+        let client = Client.new()
+        for station in [Station { network: 0, address: [9] }, Station { network: 65535, address: [9] }, Station { network: 42, address: [] }, Station { network: 42, address: [1, 2, 3, 4, 5, 6, 7, 8] }] {
+            let refused: Option<Device> = try client.identify_behind(address(2), station)
+            assert refused.is_none()
+        }
+    }
+    assert frames_sent(move log).is_empty()
+}

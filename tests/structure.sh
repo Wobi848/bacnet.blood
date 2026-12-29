@@ -24,7 +24,7 @@ layers=(
     "device.blood message.blood write_request.blood write_multiple.blood network_message.blood query.blood bvlc.blood multiple.blood segment.blood range_request.blood log_record.blood event_log_record.blood cov_request.blood time_stamp.blood event_types.blood event_information.blood alarm_summary.blood acknowledge_request.blood event_notification.blood event_values.blood time_request.blood calendar_entry.blood schedule_object.blood schedule_now.blood schedule_check.blood schedule_encode.blood property_text.blood"
     "wire.blood fake.blood fake_device.blood fake_request.blood fake_answer.blood fake_service.blood fake_clock.blood"
     "client.blood request.blood cov_inbox.blood"
-    "search.blood read_many.blood names.blood several.blood foreign.blood router.blood who_has.blood entries.blood write_property.blood read_range.blood trend_log.blood event_log.blood cov.blood alarms.blood acknowledge.blood events.blood schedules.blood write_schedules.blood write_many.blood time_sync.blood"
+    "search.blood read_many.blood names.blood several.blood foreign.blood router.blood remote_search.blood who_has.blood entries.blood write_property.blood read_range.blood trend_log.blood event_log.blood cov.blood alarms.blood acknowledge.blood events.blood schedules.blood write_schedules.blood write_many.blood time_sync.blood"
 )
 
 problems=0
