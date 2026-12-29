@@ -50,8 +50,8 @@ the caller names the device.
 - `WriteOutcome.Accepted`: the device answered with a SimpleACK for this request, from its address.
 - `WriteOutcome.Unconfirmed`: nothing came. **The write is not known to have failed**: the request may have arrived and been
   done, and only the answer been lost. Read the property back before you write again.
-- `Error.Device { class, code }`, `Error.Rejected { reason }`, `Error.Aborted { reason }`: the device refused. It did not write.
-- `Error.BadMessage { why }`: an answer for this request that cannot be read. It is not taken for an acceptance.
+- `Error.Device { class, code }`, `Error.Rejected { reason }`, `Error.Aborted { reason }`: the device says it did not write. (An Abort ends the transaction; the standard does not promise for every reason that nothing was done first.)
+- `Error.BadMessage { why }`: an answer for this request that cannot be read. It is not taken for an acceptance, and it does not say that nothing was written.
 
 ```rust
 fn set_and_check(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId, setpoint: f32) -> str needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {

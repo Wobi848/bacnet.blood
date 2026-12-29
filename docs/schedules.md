@@ -115,27 +115,38 @@ What was read is changed and written back: `Client.write_schedule(device, schedu
 and nothing leaves; the error says the property, the element (a day from 1, an exception from 1, a date from 1) and the change
 within it. The faults (`ScheduleFault`): a time with a wildcard (a change happens at one time), a time that does not exist,
 two changes at one time, a priority outside 1 to 16, a date that cannot exist (February 30, a weekday that is not the date's),
-a range that ends before it starts, an exception that names an object that is no Calendar, values of more than one type in
-one schedule (`Null` is allowed everywhere), a week without seven days, more than `MAX_SCHEDULE_ELEMENTS` elements. A
+a range that ends before it starts (the week of the month is 1 to 9: 7 to 9 are newer editions' codes and are written back as read, though `value_at` leaves them undecided), an exception that names an object that is no Calendar, values of more than one type in
+one schedule (`Null` is allowed everywhere; the effective period is written whatever the values elsewhere), a text that holds
+U+FFFD (its octets were no valid UTF-8 when it was read, and writing it back would change it), a week without seven days, more than `MAX_SCHEDULE_ELEMENTS` elements. A
 `Schedule` or `Calendar` whose `complete` is false is refused (`NotComplete`): writing it back would delete what could not
 be read. **Changes out of order are refused, not sorted** (`OutOfOrder`): the program that wrote them in that order meant
 something, and an order that the caller did not choose would be a change that the caller did not ask for. Wildcards in
 dates are written as they are (month 13 and 14, day 32, 33 and 34, any field 255) and read back as they were.
 
 **Arrays and lists.** The week and the exceptions are arrays. Each goes in one request when it fits the largest APDU of
-the device (`Device.max_apdu`, 480 if not known), else **element by element**: the week as seven days, the exceptions after
-their length. The length is set first by writing **array index 0** with the number of exceptions; that is how an array
-grows or shrinks, and not every device allows it. A device that refuses index 0 refuses the write at that point and
-nothing has been written (the report says so). `Day(n)` and `Exception(n)` write one element that exists and never change a
-length. A calendar's `Date_List` is a list, which WriteProperty cannot write in pieces: it goes whole in one request, and
-a list that does not fit is `Error.TooLarge`, never cut. An element that does not fit alone is `TooLarge` too, before anything
-is sent. Segmented requests are not used.
+the device (`Device.max_apdu`, 480 if not known), else **element by element**: the week as seven days, the exceptions in an
+order that never takes away an exception that is to stay. Before it writes the exceptions in pieces the library **reads the
+length that the device has** (ReadProperty of array index 0); if that fails, nothing is sent and the call fails. A longer
+array is given its length first (WriteProperty of **index 0**, only when the length changes; not every device allows it) and
+then its elements from the last to the first, so that an exception that moves to a later place is written there before its
+old place is written over. A shorter array has its elements written from the first, and its length **last**: at no moment is
+an exception that is to stay missing from the device. If the device refuses the length at the end, the last exceptions are
+there twice (the report shows `0: Refused` after all elements `Accepted`); read the property back and write again, or write
+the length by hand with `Client.write`. A write of the whole array in one request is a single request and changes the
+length with it. `Day(n)` and `Exception(n)` write one element that exists and never change a length. A calendar's
+`Date_List` is a list, which WriteProperty cannot write in pieces: it goes whole in one request, and a list that does not fit
+is `Error.TooLarge`, never cut. An element that does not fit alone is `TooLarge` too, before anything is sent. Segmented
+requests are not used.
 
-**What came of it.** `write_schedule` returns a `WriteReport`: one `PieceReport` for each request it was to send, in order,
-with its array `index` (`.None` for the property whole, 0 for the length) and a `PieceState`: `Accepted`, `Unconfirmed` (no
-answer: it may have been written), `Refused(error)` (the device's own error) or `NotSent`. A write in pieces **stops at the
-first piece that is not accepted**, so the report says exactly which elements were written and which were not;
-`report.is_done()` is true when all were accepted. `write_calendar` returns a `WriteOutcome` as `Client.write` does.
+**What came of it.** `write_schedule` returns a `WriteReport`: one `PieceReport` for each request it was to send, in the
+order it sent them, with its array `index` (`.None` for the property whole, 0 for the length) and a `PieceState`: `Accepted`,
+`Unconfirmed` (no answer, a socket that failed, or an answer that could not be read: it may have been written), `Refused(error)`
+(the device's own Error, Reject or Abort; an Abort ends the transaction, and the standard does not promise for every reason that
+nothing was done first) or `NotSent`. A write in pieces **stops at the first piece that is not accepted**, so the report says
+exactly which elements were written and which were not; `report.is_done()` is true when all were accepted. `write_calendar`
+returns a `WriteOutcome` as `Client.write` does. `Schedule.check_write(schedule, part, device)` and
+`Calendar.check_write(calendar, device)` make the checks above, and the size check, without sending anything (the reader's
+dry run uses them); they are the same function that the write runs first.
 
 **Never by itself.** Each request is sent `Options.write_attempts` times, which is once ([writing](writing.md)); a piece without
 an answer is `Unconfirmed` and the library neither sends it again nor reads the property back. Reading back is the caller's, as in
@@ -165,7 +176,9 @@ or `--calendar`), or replace all dates of a calendar, as `write` does: they read
 only with `--yes`, then read again and show `after`. A schedule or calendar that was not read whole is refused. Values take the
 type of the schedule's first value that is not null (`null` lets go), so a schedule with nothing to take a type from only
 takes `null`. The dates `*-12-25`, `*-odd-*` and `*-even-last` work; a week and day, the effective period and the default value
-are written by the library and not by the reader.
+are written by the library and not by the reader. `schedule-exception` without `--position` writes the whole array again: it says so and
+lists the exceptions that are written again unchanged. The dry run makes the same checks as the write (`Schedule.check_write`), and `after` says when the
+schedule or calendar cannot be read whole instead of showing a part.
 
 ## What was checked
 
@@ -180,7 +193,8 @@ the device reports. **No reference device has an exception or a calendar with da
 were checked in memory only; never tried on real equipment.
 
 Writing: in memory (`write_schedules_tests.blood`, `schedule_check_tests.blood`, `schedule_encode_tests.blood`,
-`simulated/schedule_writes_tests.blood`: accepting, refusing, silent and narrow devices, a refusal in the middle of a write
+`simulated/schedule_array_tests.blood` (a device that holds the exceptions and is stopped after each possible piece: every exception that stays is
+there at every moment, for a longer and a shorter array) and `simulated/schedule_writes_tests.blood`: accepting, refusing, silent and narrow devices, a refusal in the middle of a write
 in pieces) and with the frames of the answers changed (`schedule_mutation_tests.blood`). Against the reference devices
 (`tests/schedules.sh`): **both take a new Monday and an exception** from `bacnet_reader`, and bacnetio reads them back. **The
 server of bacnet-stack refuses the dates of its Calendar** (`write-access-denied`) and **bacnetio's plant has no Calendar**,

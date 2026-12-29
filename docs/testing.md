@@ -154,7 +154,7 @@ and a Monday and an exception are accepted by both and read back by bacnetio. **
 not let the dates of its Calendar be written (`write-access-denied`) and the plant has no Calendar. **Not checked against any reference
 device: writing the dates of a calendar, an exception by calendar, range or week and day, a week or exceptions in pieces, the effective
 period, the default value**; they are covered by the device in memory (`write_schedules_tests.blood`, `schedule_encode_tests.blood`,
-`schedule_check_tests.blood`, `simulated/schedule_writes_tests.blood`, with the frames changed in `schedule_mutation_tests.blood`), and
+`schedule_check_tests.blood`, `simulated/schedule_writes_tests.blood`, `simulated/schedule_array_tests.blood` (stopped after each piece), with the frames changed in `schedule_mutation_tests.blood`), and
 the reading by `schedule_now_tests.blood`, `schedules_tests.blood`, `simulated/schedules_tests.blood`.
 
 `tests/subnets.sh` builds three subnets joined by a router (`ip_forward`, which does not forward broadcasts) and runs
