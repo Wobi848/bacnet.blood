@@ -45,6 +45,8 @@ priv enum Request {
     Range { question: Question, parameters: Vec<u8> }
     /// A SubscribeCOV, with the parameters that `subscribe_cov_parameters` made of it.
     Subscribe(Vec<u8>)
+    /// A SubscribeCOVProperty, with the parameters that `subscribe_cov_property_parameters` made of it.
+    SubscribeProperty(Vec<u8>)
     /// A GetEventInformation, with the parameters that `event_information_parameters` made of it.
     EventInformation(Vec<u8>)
     /// A GetAlarmSummary, which has no parameters.
@@ -157,6 +159,7 @@ priv fn request_frame_of(client: Client, pending: Pending) -> std.bytes.Bytes {
         .WriteMany(parameters) => confirmed_request(pending.device.station, pending.invoke, WRITE_PROPERTY_MULTIPLE, parameters.view_of(), client.options.max_apdu)
         .Range { parameters, .. } => confirmed_request(pending.device.station, pending.invoke, READ_RANGE, parameters.view_of(), client.options.max_apdu)
         .Subscribe(parameters) => confirmed_request(pending.device.station, pending.invoke, SUBSCRIBE_COV, parameters.view_of(), client.options.max_apdu)
+        .SubscribeProperty(parameters) => confirmed_request(pending.device.station, pending.invoke, SUBSCRIBE_COV_PROPERTY, parameters.view_of(), client.options.max_apdu)
         .EventInformation(parameters) => confirmed_request(pending.device.station, pending.invoke, GET_EVENT_INFORMATION, parameters.view_of(), client.options.max_apdu)
         .AlarmSummary => confirmed_request(pending.device.station, pending.invoke, GET_ALARM_SUMMARY, [], client.options.max_apdu)
         .Acknowledge(parameters) => confirmed_request(pending.device.station, pending.invoke, ACKNOWLEDGE_ALARM, parameters.view_of(), client.options.max_apdu)
@@ -263,6 +266,7 @@ priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> O
         .SimpleAck { invoke: answered, service } if answered == invoke && service == WRITE_PROPERTY_MULTIPLE && request is .WriteMany(_) => .Some(Reply.Done)
         .WriteMultipleError { invoke: answered, class, code, object, property, index } if answered == invoke && request is .WriteMany(_) => .Some(Reply.Stopped { error: Error.Device { class, code }, at: Question { object, property, index } })
         .SimpleAck { invoke: answered, service } if answered == invoke && service == SUBSCRIBE_COV && request is .Subscribe(_) => .Some(Reply.Done)
+        .SimpleAck { invoke: answered, service } if answered == invoke && service == SUBSCRIBE_COV_PROPERTY && request is .SubscribeProperty(_) => .Some(Reply.Done)
         .SimpleAck { invoke: answered, service } if answered == invoke && service == ACKNOWLEDGE_ALARM && request is .Acknowledge(_) => .Some(Reply.Done)
         .EventInformation { invoke: answered, page } if answered == invoke && request is .EventInformation(_) => .Some(Reply.Events(page))
         .AlarmSummary { invoke: answered, entries } if answered == invoke && request is .AlarmSummary => .Some(Reply.Events(EventPage { entries, more_events: false }))

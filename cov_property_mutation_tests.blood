@@ -1,0 +1,77 @@
+namespace bacnet
+
+// The parts of mutation_tests.blood that belong to SubscribeCOVProperty: the notifications of a property and the
+// answers to its request.
+
+priv fn property_frames() -> Vec<Vec<u8>> {
+    let full = notified_values(.Full)
+    let more = notified_values(.More)
+    [
+        property_notification(1, full.view_of())
+        property_notification(2, more.view_of())
+        to_client(.None, b"\x20\x00\x1c")
+        to_client(.None, b"\x60\x00\x09")
+    ]
+}
+
+test "a notification of a property that is cut off anywhere is not read" {
+    let values = notified_values(.More)
+    let whole = property_notification(1, values.view_of())
+    for length in 10..whole.len() {
+        let cut: Vec<u8> = []
+        for i in 0..length { cut.push(whole[i]) }
+        cut.items.set(3, cut.len().to_u8())
+        assert parsed_notification(cut) is .None
+    }
+    assert parsed_notification(whole) is .Some(_)
+}
+
+test "hostile lengths, numbers and nesting in a notification of a property are not read" {
+    let hostile: Vec<Vec<u8>> = [
+        // a property identifier of five octets, an index of none, a length of 4 GB, a value that is never closed
+        b"\x0d\x05\x01\x00\x00\x00\x55\x2e\x21\x14\x2f".to_vec()
+        b"\x09\x55\x18\x2e\x21\x14\x2f".to_vec()
+        b"\x09\x55\x2e\x25\xff\xff\xff\xff\xff\x2f".to_vec()
+        b"\x09\x55\x2e\x21\x14".to_vec()
+    ]
+    for values in hostile { assert parsed_notification(property_notification(1, values.view_of())) is .None }
+    let deep = std.bytes.Bytes.new()
+    deep.push_bytes(b"\x09\x55\x2e")
+    for _ in 0..200 { deep.push_byte(0x0e) }
+    for _ in 0..200 { deep.push_byte(0x0f) }
+    deep.push_byte(0x2f)
+    assert parsed_notification(property_notification(1, deep.view_of())) is .None
+}
+
+test "changed notifications and answers of a property subscription never crash the parser" {
+    let frames = property_frames()
+    let read: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let frame = mutated(frames[seed % frames.len()].view_of(), mut rng)
+        if (try parse(frame.view_of())) is .Ok(incoming) && incoming.answer is .CovNotification { .. } { read += 1 }
+    }
+    assert read > 0 && read < SEEDS
+}
+
+priv fn operations_of_a_property(behaviour: SimPropertyCov, seed: u64) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    provide { Wire.PropertySubscribed(behaviour), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        let _ = property_word(mut client, .Some(1.0), 300, cov_device(.Confirms), PROPERTY_PRESENT_VALUE)
+        for _ in 0..MAX_WAITING_NOTIFICATIONS {
+            if next_properties(mut client).is_empty() { break }
+        }
+        let _ = cancel_property_word(mut client, PROPERTY_PRESENT_VALUE, .None)
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+test "a client following a property over changed frames does not crash and comes to an end" {
+    for seed in 0..SEEDS / 10 {
+        let operations = operations_of_a_property(if seed % 2 == 0 { .Full } else { .More }, seed)
+        assert operations > 0 && operations <= OPERATION_BUDGET
+    }
+}

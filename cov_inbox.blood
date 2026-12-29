@@ -12,6 +12,8 @@ priv struct CovSubscription {
     priv device: Device
     priv object: ObjectId
     priv process: u32
+    /// The property of a SubscribeCOVProperty; `.None` for the object.
+    priv property: Option<CovProperty>
 }
 
 /// A device whose event notifications are taken, and the process identifier they have to name.
@@ -42,29 +44,38 @@ priv fn empty_cov_inbox() -> CovInbox {
     CovInbox { subscriptions, waiting, event_sources, waiting_events }
 }
 
-priv fn is_same_subscription(subscription: CovSubscription, device: Device, object: ObjectId, process: u32) -> bool {
+/// Whether the subscription is of this device, object and process: all a notification can be matched to.
+priv fn takes_the_same(subscription: CovSubscription, device: Device, object: ObjectId, process: u32) -> bool {
     subscription.device.address == device.address && subscription.device.station == device.station && subscription.device.id == device.id && subscription.object == object && subscription.process == process
 }
 
 /// Takes notifications of this subscription from now on; true when it was not expected before.
-priv fn expect_cov(mut inbox: CovInbox, move device: Device, object: ObjectId, process: u32) -> bool {
+priv fn expect_cov(mut inbox: CovInbox, move device: Device, object: ObjectId, process: u32, property: Option<CovProperty>) -> bool {
     for i in 0..inbox.subscriptions.len() {
-        if is_same_subscription(inbox.subscriptions[i], device, object, process) { return false }
+        if takes_the_same(inbox.subscriptions[i], device, object, process) && inbox.subscriptions[i].property == property { return false }
     }
-    inbox.subscriptions.push(CovSubscription { device, object, process })
+    inbox.subscriptions.push(CovSubscription { device, object, process, property })
     true
 }
 
-/// Takes no more notifications of this subscription, and drops those that wait.
-priv fn forget_cov(mut inbox: CovInbox, device: Device, object: ObjectId, process: u32) {
+/// Forgets this subscription. When no other one takes what the device sends about the object to this process, no
+/// more of it is taken, and what waits is dropped.
+priv fn forget_cov(mut inbox: CovInbox, device: Device, object: ObjectId, process: u32, property: Option<CovProperty>) {
     let subscriptions: Vec<CovSubscription> = []
+    let is_still_taken = false
     for subscription in inbox.subscriptions {
-        if !is_same_subscription(subscription, device, object, process) { subscriptions.push(subscription.clone()) }
+        if takes_the_same(subscription, device, object, process) {
+            if subscription.property == property { continue }
+            is_still_taken = true
+        }
+        subscriptions.push(subscription.clone())
     }
     inbox.subscriptions = subscriptions
+    if is_still_taken { return }
     let waiting: Vec<CovNotification> = []
     for notification in inbox.waiting {
-        if notification.process != process || notification.object != object || notification.device != device.id { waiting.push(notification.clone()) }
+        let is_from_it = device.id == ANY_DEVICE || notification.device == device.id
+        if notification.process != process || notification.object != object || !is_from_it { waiting.push(notification.clone()) }
     }
     inbox.waiting = waiting
 }

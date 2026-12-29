@@ -1,0 +1,35 @@
+/// Change of Value of one property: `Client.subscribe_cov_property` and `Client.cancel_cov_property`. The
+/// notifications come through `Client.next_cov`, as those of a subscription to an object.
+namespace bacnet
+
+/// Asks `device` to report changes of one property of `object` for `lifetime_s` seconds (SubscribeCOVProperty), as
+/// `Client.subscribe_cov` does for the object. `index` names one element of an array. `increment` is how far a
+/// numeric value has to move before the device reports it; without it the device chooses. Calling it again with the
+/// same `device`, `object`, `property`, `index` and `process` renews the subscription.
+///
+/// The rules of `Client.subscribe_cov` hold; `Error.OutOfRange` also when `increment` is not a finite number of 0 or
+/// more. A device without the service refuses with `Error.Rejected`; nothing else is tried.
+pub fn Client.subscribe_cov_property(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>, increment: Option<f32>, process: u32, lifetime_s: u32, confirmed: bool) needs { Wire } fails { std.sys.IoError, Error } {
+    if lifetime_s == 0 { fail Error.OutOfRange }
+    if increment is .Some(step) && !(std.f32.is_finite(step) && step >= 0.0) { fail Error.OutOfRange }
+    check_write_target(device, object)?
+    let reference = CovProperty { property, index }
+    // expected before the request: the first notification may overtake the SimpleACK
+    let is_new = expect_cov(mut client.cov, device.clone(), object, process, .Some(reference))
+    let parameters = subscribe_cov_property_parameters(object, process, .Some(CovTerms { lifetime_s, confirmed }), reference, increment)
+    if send_subscription(mut client, device, Request.SubscribeProperty(parameters))? is .Some(error) {
+        if is_new { forget_cov(mut client.cov, device, object, process, .Some(reference)) }
+        fail error
+    }
+}
+
+/// Ends a subscription of `Client.subscribe_cov_property`, as `Client.cancel_cov` ends one of an object. A
+/// notification does not say which subscription it belongs to: while this client has another one of the same device,
+/// object and `process`, what the device sends is still taken.
+pub fn Client.cancel_cov_property(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>, process: u32) needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, object)?
+    let reference = CovProperty { property, index }
+    forget_cov(mut client.cov, device, object, process, .Some(reference))
+    let parameters = subscribe_cov_property_parameters(object, process, .None, reference, .None)
+    if send_subscription(mut client, device, Request.SubscribeProperty(parameters))? is .Some(error) { fail error }
+}

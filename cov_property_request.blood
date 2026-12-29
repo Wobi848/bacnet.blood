@@ -1,0 +1,35 @@
+/// SubscribeCOVProperty (ASHRAE 135, clause 13.15) as bytes. It knows no network; `Client.subscribe_cov_property`
+/// sends what it builds. The notifications are those of SubscribeCOV (`cov_request.blood`).
+namespace bacnet
+
+priv const SUBSCRIBE_COV_PROPERTY: u8 = 28
+
+/// The property of a subscription: the BACnetPropertyReference.
+@derive(Copy, Eq)
+priv struct CovProperty {
+    priv property: u32
+    priv index: Option<u32>
+}
+
+/// The parameters of a SubscribeCOVProperty; without `terms` the subscription is cancelled, and then there is no
+/// increment either. The caller has checked the increment.
+priv fn subscribe_cov_property_parameters(object: ObjectId, process: u32, terms: Option<CovTerms>, reference: CovProperty, increment: Option<f32>) -> Vec<u8> {
+    let parameters = std.bytes.Bytes.new()
+    push_context_number(mut parameters, 0, process)
+    parameters.push_byte(0x1c)
+    parameters.push_u32_be(object.bits())
+    if terms is .Some(asked) {
+        parameters.push_byte(0x29)
+        parameters.push_byte(if asked.confirmed { 1 } else { 0 })
+        push_context_number(mut parameters, 3, asked.lifetime_s)
+    }
+    parameters.push_byte(0x4e)
+    push_context_number(mut parameters, 0, reference.property)
+    if reference.index is .Some(index) { push_context_number(mut parameters, 1, index) }
+    parameters.push_byte(0x4f)
+    if terms is .Some(_) && increment is .Some(step) {
+        parameters.push_byte(0x5c)
+        parameters.push_u32_be(std.f32.to_bits(step))
+    }
+    std.bytes.Bytes.into_vec(move parameters)
+}

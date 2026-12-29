@@ -1,0 +1,192 @@
+namespace bacnet
+
+fn property_word(mut client: Client, increment: Option<f32>, lifetime_s: u32, device: Device, property: u32) -> str needs { Wire } {
+    try {
+        client.subscribe_cov_property(device, object_of(2, 5), property, .None, increment, 7, lifetime_s, true)?
+        "subscribed"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+fn cancel_property_word(mut client: Client, property: u32, index: Option<u32>) -> str needs { Wire } {
+    try {
+        client.cancel_cov_property(cov_device(.Confirms), object_of(2, 5), property, index, 7)?
+        "cancelled"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+/// The properties of the next notification, or an empty list when none comes.
+fn next_properties(mut client: Client) -> Vec<u32> needs { Wire } {
+    try {
+        match client.next_cov(COV_WAIT_NS)? {
+            .Some(notification) => [value.property for value in notification.values]
+            .None => []
+        }
+    } catch {
+        std.sys.IoError { .. } => [0]
+    }
+}
+
+fn drain(mut client: Client) needs { Wire } {
+    while !next_properties(mut client).is_empty() {}
+}
+
+test "a subscription to a property sends the request once, and its notification is taken and answered" {
+    let log = sent_nothing()
+    let first: Vec<u32> = []
+    provide { Wire.PropertySubscribed(.Full), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert property_word(mut client, .Some(1.0), 60, cov_device(.Confirms), PROPERTY_PRESENT_VALUE) == "subscribed"
+        first = next_properties(mut client)
+        assert next_properties(mut client).is_empty()
+    }
+    assert first == [PROPERTY_PRESENT_VALUE, PROPERTY_STATUS_FLAGS]
+    let frames = frames_sent(move log)
+    assert frames.len() == 2
+    let expected = b"\x81\x0a\x00\x1e\x01\x04\x02\x65\x00\x1c\x09\x07\x1c\x00\x80\x00\x05\x29\x01\x39\x3c\x4e\x09\x55\x4f\x5c\x3f\x80\x00\x00".to_vec()
+    expected.items.set(8, frames[0][8])
+    assert frames[0] == expected
+    assert acknowledgements(frames) == [b"\x81\x0a\x00\x09\x01\x00\x20\x28\x01".to_vec()]
+}
+
+test "a notification with less or more than the property and the status flags is taken" {
+    for behaviour in [SimPropertyCov.Bare, .More] {
+        provide { Wire.PropertySubscribed(behaviour) } {
+            let client = Client.new()
+            assert property_word(mut client, .None, 60, cov_device(.Confirms), PROPERTY_PRESENT_VALUE) == "subscribed"
+            let properties = next_properties(mut client)
+            assert properties.len() == if behaviour == .Bare { 1 } else { 3 }
+        }
+    }
+}
+
+test "a notification that overtakes the SimpleACK of a property subscription is kept" {
+    provide { Wire.PropertySubscribed(.Ahead) } {
+        let client = Client.new()
+        assert property_word(mut client, .None, 60, cov_device(.Confirms), PROPERTY_PRESENT_VALUE) == "subscribed"
+        assert !next_properties(mut client).is_empty()
+    }
+}
+
+test "a device without the service refuses with a reject, nothing else is sent and nothing is taken" {
+    let log = sent_nothing()
+    provide { Wire.PropertySubscribed(.Unknown), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert property_word(mut client, .None, 60, cov_device(.Confirms), PROPERTY_PRESENT_VALUE) == Error.Rejected { reason: 9 }.show()
+        assert next_properties(mut client).is_empty()
+    }
+    assert frames_sent(move log).len() == 1
+}
+
+test "an unanswered property subscription is sent as often as a read" {
+    let log = sent_nothing()
+    provide { Wire.PropertySubscribed(.Mute), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert property_word(mut client, .None, 60, cov_device(.Confirms), PROPERTY_PRESENT_VALUE) == "no answer"
+    }
+    assert frames_sent(move log).len() == 3
+}
+
+test "no end, a broadcast and an increment that is no finite number of 0 or more are refused before anything is sent" {
+    let log = sent_nothing()
+    provide { Wire.PropertySubscribed(.Full), Wire.Recorded(log) } {
+        let client = Client.new()
+        let device = cov_device(.Confirms)
+        let refused = Error.OutOfRange.show()
+        assert property_word(mut client, .None, 0, device, PROPERTY_PRESENT_VALUE) == refused
+        let everyone = Device { id: ANY_DEVICE, address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+        assert property_word(mut client, .None, 60, everyone, PROPERTY_PRESENT_VALUE) == refused
+        for increment in [-1.0f32, std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY] {
+            assert property_word(mut client, .Some(increment), 60, device, PROPERTY_PRESENT_VALUE) == refused
+        }
+    }
+    assert frames_sent(move log).len() == 0
+}
+
+test "an increment of 0 is sent" {
+    let log = sent_nothing()
+    provide { Wire.PropertySubscribed(.Full), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert property_word(mut client, .Some(0.0), 60, cov_device(.Confirms), PROPERTY_PRESENT_VALUE) == "subscribed"
+    }
+    assert frames_sent(move log)[0].len() == 30
+}
+
+/// Whether a notification is still taken after each cancellation of two subscriptions of one object and process.
+fn taken_after_cancelling_both(first_is_object: bool) -> (bool, bool) {
+    let after_one = false
+    let after_both = true
+    provide { Wire.PropertySubscribed(.Full) } {
+        let client = Client.new()
+        let device = cov_device(.Confirms)
+        if first_is_object {
+            assert subscribe_word(mut client, device, 60, true) == "subscribed"
+        } else {
+            assert property_word(mut client, .None, 60, device, PROPERTY_STATUS_FLAGS) == "subscribed"
+        }
+        assert property_word(mut client, .None, 60, device, PROPERTY_PRESENT_VALUE) == "subscribed"
+        drain(mut client)
+        assert cancel_property_word(mut client, PROPERTY_PRESENT_VALUE, .None) == "cancelled"
+        after_one = !next_properties(mut client).is_empty()
+        drain(mut client)
+        if first_is_object {
+            assert cancel_word(mut client) == "cancelled"
+        } else {
+            assert cancel_property_word(mut client, PROPERTY_STATUS_FLAGS, .None) == "cancelled"
+        }
+        after_both = !next_properties(mut client).is_empty()
+    }
+    (after_one, after_both)
+}
+
+test "cancelling a property subscription leaves the object's and another property's, of the same process" {
+    for first_is_object in [true, false] {
+        let (after_one, after_both) = taken_after_cancelling_both(first_is_object)
+        assert after_one && !after_both
+    }
+}
+
+test "cancelling the object leaves a property subscription, and another array index is another subscription" {
+    provide { Wire.PropertySubscribed(.Full) } {
+        let client = Client.new()
+        assert property_word(mut client, .None, 60, cov_device(.Confirms), PROPERTY_PRESENT_VALUE) == "subscribed"
+        assert cancel_word(mut client) == "cancelled"
+        assert !next_properties(mut client).is_empty()
+        drain(mut client)
+        assert cancel_property_word(mut client, PROPERTY_PRESENT_VALUE, .Some(1)) == "cancelled"
+        assert !next_properties(mut client).is_empty()
+    }
+}
+
+test "a cancellation of a property is sent without terms, and nothing is taken after it" {
+    let log = sent_nothing()
+    provide { Wire.PropertySubscribed(.Full), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert property_word(mut client, .Some(1.0), 60, cov_device(.Confirms), PROPERTY_PRESENT_VALUE) == "subscribed"
+        assert cancel_property_word(mut client, PROPERTY_PRESENT_VALUE, .None) == "cancelled"
+        assert next_properties(mut client).is_empty()
+    }
+    let frames = frames_sent(move log)
+    let cancellation = frames[1].clone()
+    let expected = b"\x81\x0a\x00\x15\x01\x04\x02\x65\x00\x1c\x09\x07\x1c\x00\x80\x00\x05\x4e\x09\x55\x4f".to_vec()
+    expected.items.set(8, cancellation[8])
+    assert cancellation == expected
+}
+
+test "a waiting notification stays when another subscription still takes it" {
+    let inbox = empty_cov_inbox()
+    let device = cov_device(.Confirms)
+    let _ = expect_cov(mut inbox, device.clone(), object_of(2, 5), 7, .None)
+    let _ = expect_cov(mut inbox, device.clone(), object_of(2, 5), 7, .Some(CovProperty { property: 85, index: .None }))
+    let values: Vec<CovValue> = []
+    inbox.waiting.push(CovNotification { process: 7, device: device.id, object: object_of(2, 5), time_remaining_s: 1, confirmed: false, values })
+    forget_cov(mut inbox, device, object_of(2, 5), 7, .None)
+    assert inbox.waiting.len() == 1
+    forget_cov(mut inbox, device, object_of(2, 5), 7, .Some(CovProperty { property: 85, index: .None }))
+    assert inbox.waiting.len() == 0
+}

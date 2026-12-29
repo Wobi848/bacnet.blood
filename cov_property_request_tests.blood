@@ -1,0 +1,24 @@
+namespace bacnet
+
+priv fn one_property(property: u32, index: Option<u32>) -> CovProperty { CovProperty { property, index } }
+
+/// The SubscribeCOVProperty of annex F.1 of the standard (invoke ID 15): process 18, analog input 10, confirmed,
+/// 60 seconds, the present value, increment 1.0.
+test "a SubscribeCOVProperty names the process, the object, the terms, the property and the increment" {
+    let terms: Option<CovTerms> = .Some(CovTerms { lifetime_s: 60, confirmed: true })
+    let written = subscribe_cov_property_parameters(object_of(0, 10), 18, terms, one_property(85, .None), .Some(1.0))
+    assert written == b"\x09\x12\x1c\x00\x00\x00\x0a\x29\x01\x39\x3c\x4e\x09\x55\x4f\x5c\x3f\x80\x00\x00".to_vec()
+    let request = confirmed_request(.None, 15, SUBSCRIBE_COV_PROPERTY, written.view_of(), 1476)
+    assert std.bytes.Bytes.into_vec(move request) == b"\x81\x0a\x00\x1e\x01\x04\x02\x65\x0f\x1c\x09\x12\x1c\x00\x00\x00\x0a\x29\x01\x39\x3c\x4e\x09\x55\x4f\x5c\x3f\x80\x00\x00".to_vec()
+}
+
+test "an array index stands in the property reference, and without an increment the request ends with it" {
+    let terms: Option<CovTerms> = .Some(CovTerms { lifetime_s: 300, confirmed: false })
+    let written = subscribe_cov_property_parameters(object_of(2, 5), 7, terms, one_property(512, .Some(3)), .None)
+    assert written == b"\x09\x07\x1c\x00\x80\x00\x05\x29\x00\x3a\x01\x2c\x4e\x0a\x02\x00\x19\x03\x4f".to_vec()
+}
+
+test "a cancellation has the property and neither terms nor an increment" {
+    let written = subscribe_cov_property_parameters(object_of(2, 5), 7, .None, one_property(85, .None), .Some(1.0))
+    assert written == b"\x09\x07\x1c\x00\x80\x00\x05\x4e\x09\x55\x4f".to_vec()
+}

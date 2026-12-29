@@ -15,20 +15,21 @@ pub fn Client.subscribe_cov(mut client: Client, device: Device, object: ObjectId
     if lifetime_s == 0 { fail Error.OutOfRange }
     check_write_target(device, object)?
     // expected before the request: the first notification may overtake the SimpleACK
-    let is_new = expect_cov(mut client.cov, device.clone(), object, process)
+    let is_new = expect_cov(mut client.cov, device.clone(), object, process, .None)
     let parameters = subscribe_cov_parameters(object, process, .Some(CovTerms { lifetime_s, confirmed }))
-    if send_subscription(mut client, device, parameters)? is .Some(error) {
-        if is_new { forget_cov(mut client.cov, device, object, process) }
+    if send_subscription(mut client, device, Request.Subscribe(parameters))? is .Some(error) {
+        if is_new { forget_cov(mut client.cov, device, object, process, .None) }
         fail error
     }
 }
 
 /// Ends a subscription of `Client.subscribe_cov`. Its notifications are not taken from now on, also when the device
-/// does not answer (`Error.NoAnswer`) or refuses; the subscription then ends when its time runs out.
+/// does not answer (`Error.NoAnswer`) or refuses; the subscription then ends when its time runs out. While this
+/// client also has a property of the object subscribed with the same `process`, what the device sends is still taken.
 pub fn Client.cancel_cov(mut client: Client, device: Device, object: ObjectId, process: u32) needs { Wire } fails { std.sys.IoError, Error } {
     check_write_target(device, object)?
-    forget_cov(mut client.cov, device, object, process)
-    if send_subscription(mut client, device, subscribe_cov_parameters(object, process, .None))? is .Some(error) { fail error }
+    forget_cov(mut client.cov, device, object, process, .None)
+    if send_subscription(mut client, device, Request.Subscribe(subscribe_cov_parameters(object, process, .None)))? is .Some(error) { fail error }
 }
 
 /// The next notification of a subscription of this client, or `.None` when `timeout_ns` pass first. Only what comes
@@ -47,9 +48,9 @@ pub fn Client.next_cov(mut client: Client, timeout_ns: u64) -> Option<CovNotific
     }
 }
 
-/// Sends a SubscribeCOV; why the device did not do it, or `.None`.
-priv fn send_subscription(mut client: Client, device: Device, move parameters: Vec<u8>) -> Option<Error> needs { Wire } fails { std.sys.IoError } {
-    match move exchange(mut client, device, Request.Subscribe(parameters))? {
+/// Sends a SubscribeCOV or SubscribeCOVProperty; why the device did not do it, or `.None`.
+priv fn send_subscription(mut client: Client, device: Device, move request: Request) -> Option<Error> needs { Wire } fails { std.sys.IoError } {
+    match move exchange(mut client, device, request)? {
         .Done => .None
         .Failed(error) => .Some(error)
         _ => .Some(unasked_answer())

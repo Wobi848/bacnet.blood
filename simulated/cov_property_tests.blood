@@ -1,0 +1,87 @@
+/// A device in memory that takes SubscribeCOVProperty and SubscribeCOV. After every SimpleACK, also the one of a
+/// cancellation, it sends a notification, as a device with a further subscription of the object would.
+namespace bacnet
+
+priv const SIM_SUBSCRIBE_COV_PROPERTY: u8 = 28
+
+/// What the device does with a subscription to a property.
+@derive(Copy, Eq)
+pub enum SimPropertyCov {
+    /// SimpleACK, then the property and the status flags.
+    Full
+    /// SimpleACK, then the present value alone.
+    Bare
+    /// SimpleACK, then the property at an index, the status flags and one property more.
+    More
+    /// The notification overtakes the SimpleACK.
+    Ahead
+    /// A reject (unrecognized service), and a notification all the same.
+    Unknown
+    /// No answer.
+    Mute
+}
+
+/// A confirmed notification of process 7 about analog output 5 of the plant, with `values` between the tags 4.
+priv fn property_notification(invoke: u8, values: [u8]) -> Vec<u8> {
+    let apdu = std.bytes.Bytes.new()
+    apdu.push_bytes(b"\x00\x05")
+    apdu.push_byte(invoke)
+    apdu.push_bytes(b"\x01\x09\x07\x1c")
+    apdu.push_u32_be(sim_device_id().bits())
+    apdu.push_byte(0x2c)
+    apdu.push_u32_be(sim_object().bits())
+    apdu.push_bytes(b"\x39\x3c\x4e")
+    apdu.push_bytes(values)
+    apdu.push_byte(0x4f)
+    to_client(.None, apdu.view_of())
+}
+
+/// The present value 20 and the status flags; at an index 2, and with a property 512 in addition, for `More`.
+priv fn notified_values(behaviour: SimPropertyCov) -> Vec<u8> {
+    match behaviour {
+        .Bare => b"\x09\x55\x2e\x21\x14\x2f".to_vec()
+        .More => b"\x09\x55\x19\x02\x2e\x21\x14\x2f\x09\x6f\x2e\x82\x04\x00\x2f\x0a\x02\x00\x2e\x0e\x21\x01\x0f\x2f".to_vec()
+        _ => b"\x09\x55\x2e\x21\x14\x2f\x09\x6f\x2e\x82\x04\x00\x2f".to_vec()
+    }
+}
+
+priv fn property_answers(behaviour: SimPropertyCov, frame: [u8]) -> Vec<Datagram> {
+    let invoke = invoke_of(frame)
+    let service = frame[apdu_start(frame) + 3]
+    let accepted: Vec<u8> = [0x20, invoke, service]
+    let ack = from_device(to_client(.None, accepted.view_of()))
+    let values = notified_values(behaviour)
+    let notification = from_device(property_notification(40, values.view_of()))
+    match behaviour {
+        .Full | .Bare | .More => [ack, notification]
+        .Ahead => [notification, ack]
+        .Unknown => {
+            let reject: Vec<u8> = [0x60, invoke, 9]
+            [from_device(to_client(.None, reject.view_of())), notification]
+        }
+        .Mute => []
+    }
+}
+
+/// The network with the one device that takes subscriptions to properties, at the plant's address.
+pub layer Wire.PropertySubscribed(behaviour: SimPropertyCov): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<SubscriberState>> =
+        std.sync.Shared.new_mutex<SubscriberState>(SubscriberState { now: 0, inbox: [], read: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<SubscriberState, ()>(state) { mut memory =>
+            if is_request_for(frame, SIM_SUBSCRIBE_COV_PROPERTY) || is_request_for(frame, 5) {
+                for answer in property_answers(behaviour, frame) { memory.inbox.push(answer.clone()) }
+            }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<SubscriberState, Option<Datagram>>(state) { mut memory =>
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .Some(_) { memory.read += 1 } else { memory.now += timeout_ns }
+            next
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<SubscriberState, u64>(state) { mut memory => memory.now }
+    }
+}
