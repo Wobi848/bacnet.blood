@@ -1,0 +1,76 @@
+namespace bacnet
+
+test "a unit is shown as the text a person reads" {
+    assert unit_symbol(62) == "°C"
+    assert unit_symbol(64) == "°F"
+    assert unit_symbol(19) == "kWh"
+    assert unit_symbol(135) == "m³/h"
+    assert unit_symbol(98) == "%"
+    assert unit_symbol(0) == "m²"
+}
+
+test "a unit without a symbol is shown by the name of the standard" {
+    assert unit_symbol(120) == "delta-degrees-fahrenheit"
+    assert unit_symbol(47822) == "european-brewing-convention"
+}
+
+test "no units has no symbol, so it is shown as nothing, and still has its name" {
+    assert unit_symbol(95) == ""
+    assert unit_name(95) == "no-units"
+}
+
+test "a unit is named by the standard" {
+    assert unit_name(62) == "degrees-celsius"
+    assert unit_name(19) == "kilowatt-hours"
+    assert unit_name(135) == "cubic-meters-per-hour"
+    assert unit_name(98) == "percent"
+    assert unit_name(0) == "square-meters"
+    assert unit_name(47808) == "standard-cubic-feet-per-day"
+}
+
+test "a unit of a vendor or one without a name is shown as its number" {
+    assert unit_name(255) == "255"
+    assert unit_symbol(255) == "255"
+    assert unit_name(256) == "256"
+    assert unit_symbol(50000) == "50000"
+    assert unit_name(47823) == "47823"
+}
+
+test "a unit is read from its name or its number" {
+    assert unit_number("degrees-celsius") == .Some(62)
+    assert unit_number("square-meters") == .Some(0)
+    assert unit_number("european-brewing-convention") == .Some(47822)
+    assert unit_number("62") == .Some(62)
+    assert unit_number("50000") == .Some(50000)
+    assert unit_number("celsius") == .None
+    assert unit_number("") == .None
+}
+
+test "every unit of the standard has a name that is its own, and the symbols are of units that exist" {
+    assert round_trip_of_units(0, 256) + round_trip_of_units(47808, 48000) == 269
+    assert symbols_of_units(0, 256) + symbols_of_units(47808, 48000) == 95
+}
+
+/// How many numbers of `first` up to `end` have a name; every one must be found again by its name or its number.
+priv fn round_trip_of_units(first: u64, end: u64) -> u64 {
+    let named: u64 = 0
+    for units in first..end {
+        let name = unit_name(units)
+        assert unit_number(name) == .Some(units)
+        assert unit_number("$units") == .Some(units)
+        if name != "$units" { named += 1 }
+    }
+    named
+}
+
+/// How many numbers of `first` up to `end` have a symbol that is not the name; they all have a name.
+priv fn symbols_of_units(first: u64, end: u64) -> u64 {
+    let with_symbol: u64 = 0
+    for units in first..end {
+        if unit_symbol(units) != unit_name(units) {
+            assert unit_name(units) != "$units"
+            with_symbol += 1
+        }
+    }
+    with_symbol
+}
