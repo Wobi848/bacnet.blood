@@ -1,6 +1,6 @@
 # First issues
 
-Ideas for people who want to start. Each is something that is open in the code of 0.2.0 (look again before you start). None of
+Ideas for people who want to start. Each is something that is open in the code of 0.3.0 (look again before you start). None of
 them writes to a real device. Each is an issue on GitHub with the same number: say there that you take it before you begin, and read
 [CONTRIBUTING.md](../CONTRIBUTING.md) for the rules.
 
@@ -68,8 +68,8 @@ Issues 1 to 3 need Blood and little or no BACnet. Issue 4 needs a device and no 
 - **What to do:** let `read` accept the router's address and the network and address of the device (or use
   the `Device` that a search found), so that requests go through the router. Settle the form of the options
   in the issue first.
-- **Where:** `examples/reader/main.blood`, the `Read` command; `Client.identify` and `Device.station` in the
-  library.
+- **Where:** `examples/reader/main.blood`, the `Read` command; `Client.identify_behind` and `Device.station` in
+  the library.
 - **How to check:** the unit tests cover answers from behind a router in memory, and `tests/routers.sh` has the
   router program of bacnet-stack ([testing](testing.md)) with a device behind it; say in the pull request what was
   and was not tried.

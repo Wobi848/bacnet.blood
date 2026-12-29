@@ -4,6 +4,14 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.3.0 - finding routers, and following one property
+
+This version finds the router of a network, follows a single property, and lets you test a program that follows values
+without a device. Nothing new in it changes a value in a device.
+Pre-alpha: checked against simulators and bacnet-stack, never on real equipment.
+
 No public name of 0.2.0 was renamed or removed, and no signature changed. A `match` that names every variant of
 `Behaviour` needs an arm for `NoCov`.
 
@@ -35,6 +43,17 @@ No public name of 0.2.0 was renamed or removed, and no signature changed. A `mat
 
 - `routers`, `scan --network` and `find --network` are also tested against the router program of bacnet-stack 1.8.0
   (`tests/routers.sh`, optional).
+- A [trial of MS/TP](docs/mstp.md) in plain Blood, `examples/mstp_trial`, over pseudo-terminals. It is not part of the
+  library, and it must not be put on a trunk in use.
+
+### Known limits
+
+- Never tried on real equipment. Built and tested with Blood 0.0.26 only.
+- Only BACnet/IP over IPv4: no BACnet/SC, MS/TP or IPv6.
+- Only bacnetio could check SubscribeCOVProperty; bacnet-stack does not offer the service.
+- Routers were tried against one independent router; writing and answers in segments through it were not.
+- The COV of `bacnet.Fake` follows the standard and was not compared with the reference devices.
+- The limits of 0.2.0 on writing, alarms and schedules [still hold](docs/features.md#what-it-cannot-do).
 
 ## 0.2.0 - writing, alarms, logs, schedules and a network for your tests
 

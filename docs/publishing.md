@@ -30,11 +30,11 @@ On a clean checkout of `main`.
   ```sh
   git log --format='%an <%ae>%n%cn <%ce>' main | sort -u     # names and mail addresses of authors and committers
   git log -p LAST..main | grep -nE '/home/|/Users/|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[a-z]{2,}'
-  git log -p LAST..main | grep -nE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' | grep -v -E '192\.168\.|192\.0\.2\.|10\.(30|77|88|99)\.|127\.0\.0\.|0\.0\.0\.0|255\.255\.255\.255'
+  git log -p LAST..main | grep -nE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' | grep -v -E '192\.168\.|192\.0\.2\.|10\.(0|30|40|77|88|99)\.|127\.0\.0\.|0\.0\.0\.0|255\.255\.255\.255'
   git grep -n -E '/home/|~/'
   ```
 
-  The `10.x` addresses let pass are the test networks in `tests/`, and `192.0.2.x` is reserved for examples. This page finds
+  The `10.x` addresses let pass are the test networks in `tests/` and in memory, and `192.0.2.x` is reserved for examples. This page finds
   itself, and [testing.md](testing.md) names cache folders that the reader can change.
 - [ ] **No captures, addresses or names of a real site** in `tests/`, in test data or in the docs.
 - [ ] **All checks pass:** `blood check && blood lint && blood test && tests/structure.sh && tests/simulators.sh`.

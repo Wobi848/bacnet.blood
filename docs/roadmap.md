@@ -1,6 +1,6 @@
 # bacnet.blood: concept and roadmap
 
-Status: 0.2.0 is published. The contents of [0.3.0](#030-reach-and-follow) are done and not released yet.
+Status: [0.3.0](#030-reach-and-follow) is the newest version. Next is [0.4.0](#040-mstp).
 
 ## Goal
 
@@ -47,8 +47,8 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 |---|---|---|
 | 0.1.0 | Reading: search, all value types, many properties at once, segments, BBMD, routers, Who-Has, several devices at once | done |
 | 0.2.0 | Writing, COV, alarms, logs, schedules, setting the time, names, `bacnet.Fake` | done |
-| **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done, not released |
-| **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | planned; the [trial](mstp.md) says it can be done |
+| **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done |
+| **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | **next**; the [trial](mstp.md) says it can be done |
 | 0.5.0 Files | reading files, then writing them | planned |
 | 0.6.0 Managing a device | restart, silencing, backup and restore, creating and deleting objects, single list elements | planned |
 | 0.7.0 Being a device | offering values of one's own to the network | planned |
@@ -75,10 +75,8 @@ Nothing in it changes a value in a device. Done:
 Many controllers are only on an RS-485 trunk, so this is needed. The library stays plain Blood, without C. Blood 0.0.26 has no
 call for the speed of a serial port, but it opens a device file and waits on it; `stty` can set the port before.
 
-1. **The trial**, before anything is promised: a small program opens a serial port, reads and writes frames, and measures
-   how late it answers. A master has to answer a poll or a token within 15 ms (T_usage_delay, clause 9.5.6). The answer is yes, no, or
-   up to which speed. When it is no, the ways left are written down here for a decision: a small package of its own with
-   `ffi` beside the library, or a router between the trunk and the IP network, which works today.
+1. **The trial** is done ([MS/TP](mstp.md)): over pseudo-terminals plain Blood answers a poll well within the 15 ms that a
+   master has (T_usage_delay, clause 9.5.6). A real trunk is still to be tried, and so is a station in a thread of its own.
 2. **The frames** (clause 9.3) with both checksums, as bytes, without a port.
 3. **The master node** (clause 9.5): token, poll for master, lost token, a second station with the same address. A mistake here
    disturbs the whole trunk, so the program listens first and joins only when the caller asks.
