@@ -1,7 +1,8 @@
 # Writing to a device
 
 Part of the [README](../README.md). A wrong write moves a valve: this page says what the library does to keep that in
-the caller's hands. Nothing is written unless you call `Client.write`, `Client.write_many` or `Client.release`.
+the caller's hands. Nothing is written unless you call `Client.write`, `Client.write_many` or `Client.release`, or one of the functions
+that [write a file](files.md#writing-a-file) (`Client.write_file` and its neighbours), which follow the same rules.
 
 ```rust
 fn hold_the_valve_at_half(mut client: bacnet.Client, device: bacnet.Device, valve: bacnet.ObjectId) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {

@@ -130,12 +130,13 @@ priv fn send_piece(mut client: Client, device: Device, move parameters: Vec<u8>)
         }
     } catch {
         std.sys.IoError { .. } => PieceState.Unconfirmed
-        error => if is_refusal(error) { PieceState.Refused(error) } else { PieceState.Unconfirmed }
+        error => failed_piece_state(move error)
     }
 }
 
-/// The device said no: an Error, Reject or Abort PDU came. Anything else went wrong after the request was sent and says
-/// nothing about whether it was done.
-priv fn is_refusal(error: Error) -> bool {
-    error is .Device { .. } || error is .Rejected { .. } || error is .Aborted { .. }
+/// The state of a request that failed after it was sent: the device said no only with an Error, Reject or Abort PDU.
+/// Anything else went wrong and says nothing about whether it was done.
+priv fn failed_piece_state(move error: Error) -> PieceState {
+    let refused = error is .Device { .. } || error is .Rejected { .. } || error is .Aborted { .. }
+    if refused { PieceState.Refused(error) } else { PieceState.Unconfirmed }
 }

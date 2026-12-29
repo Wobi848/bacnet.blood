@@ -18,6 +18,44 @@ fn first_octets(mut client: bacnet.Client, device: bacnet.Device, file: bacnet.O
     client.read_file_octets(device, file, 0, 64)?.octets
 }
 
+fn store_a_file(mut client: bacnet.Client, device: bacnet.Device, file: bacnet.ObjectId, content: Vec<u8>) -> bacnet.FileWriteReport needs { bacnet.Wire } fails { bacnet.Error } {
+    client.write_file(device, file, bacnet.FileStart.At(0), content.view_of())?
+}
+
+fn append_a_line(mut client: bacnet.Client, device: bacnet.Device, file: bacnet.ObjectId) -> bacnet.FileWriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.write_file_records(device, file, bacnet.FileStart.Append, [std.bytes.of_str("fan stop;23:00;")])?
+}
+
+fn empty_a_file(mut client: bacnet.Client, device: bacnet.Device, file: bacnet.ObjectId) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.write(device, file, bacnet.PROPERTY_FILE_SIZE, .None, [bacnet.Value.Unsigned(0)], .None)?
+}
+
+test "the file examples write a whole file and append a record" {
+    provide { Wire.Filer(sim_file(10)) } {
+        let client = Client.new()
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(206) }
+        let content: Vec<u8> = [1 for _ in 0..500]
+        assert store_a_file(mut client, device, object_of(10, 1), content)?.written == 500
+    }
+    provide { Wire.Filer(sim_record_file(2)) } {
+        let client = Client.new()
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(206) }
+        assert append_a_line(mut client, device, object_of(10, 1))? is .Written(.Some(2))
+    }
+}
+
+test "emptying a file is a write of its File_Size" {
+    let log = sent_nothing()
+    provide { Wire.Filer(sim_file(1)), Wire.Recorded(log) } {
+        let client = Client.new()
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .None }
+        // the device in memory answers files only
+        let outcome: Option<WriteOutcome> = try empty_a_file(mut client, device, object_of(10, 1))
+        assert outcome == .Some(WriteOutcome.Unconfirmed)
+    }
+    assert frames_sent(move log).len() == 1
+}
+
 test "the file examples read the whole file and a piece of it" {
     provide { Wire.Filer(sim_file(100)) } {
         let client = Client.new()

@@ -5,7 +5,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000
 /// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
 const MAX_WAIT_SECONDS: u64 = 3600
 
-/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception` and `calendar-dates` are told to, and only with `--yes`.
+/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates` and `write-file` are told to, and only with `--yes`.
 @derive(cli.Command)
 pub enum Command {
     /// List the devices that answer a bacnet.search
@@ -312,6 +312,27 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
+    /// Write a local file into the file of a File object (AtomicWriteFile); each line is one record of a record file; writes only with --yes
+    WriteFile {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The object: file,INSTANCE or 10,INSTANCE")
+        object: str
+        @cli.Command(positional: true, help: "The local file whose content is written")
+        input: str
+        @cli.Command(help: "The octet, or for a record file the record, to write from, counting from 0; left out, 0")
+        start: Option<u32>
+        @cli.Command(help: "Write at the end of the file instead")
+        append: bool
+        @cli.Command(help: "The largest local file taken", default: "16777216")
+        max_octets: u64
+        @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
     /// List the objects of the device at an address, with name and present value
     Read {
         @cli.Command(positional: true, help: "IP address of the device")
@@ -326,62 +347,5 @@ pub enum Command {
         one_by_one: bool
         @cli.Command(help: "The largest answer in octets that the device may send in one piece (50, 128, 206, 480, 1024 or 1476; default 1476); a device that has more to say sends it in segments")
         max_apdu: Option<u64>
-    }
-}
-
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Fs } {
-    try {
-        match cli.parse<Command>(std.os.args())? {
-            .Scan { target, unicast, bind, broadcast, port, wait, from, to, network, hops, bbmd, ttl } => {
-                if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
-                let query = query_of(from, to, network, hops)?
-                if bbmd is .Some(address) { scan_through_bbmd(address, bind, port, wait, query, ttl)? } else { scan(search_setup(target, unicast, bind, broadcast, port)?, wait, query)? }
-            }
-            .Routers { target, unicast, bind, broadcast, port, wait, network } => {
-                if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
-                list_routers(search_setup(target, unicast, bind, broadcast, port)?, wait, network)?
-            }
-            .Find { object, name, target, unicast, bind, broadcast, port, wait, from, to, network, hops } => {
-                if wait > MAX_WAIT_SECONDS { return complain("--wait is the number of seconds to wait, at most $MAX_WAIT_SECONDS") }
-                find_object(search_setup(target, unicast, bind, broadcast, port)?, wait, query_of(from, to, network, hops)?, sought_of(object, name))?
-            }
-            .Bbmd { address, bind, port } => return show_bbmd_tables(address, bind, port)?
-            .Write { address, object, value, priority, property, yes, bind, port } => return write_property(address, object, value, .Some(property), priority, yes, bind, port)?
-            .WriteMany { address, writes, priority, yes, bind, port } => return write_several(address, writes, priority, yes, bind, port)?
-            .Release { address, object, priority, yes, bind, port } => return release_property(address, object, priority, yes, bind, port)?
-            .Clock { address, set, set_utc, yes, bind, port } => return show_or_set_clock(address, set, set_utc, yes, bind, port)?
-            .Trend { address, object, last, bind, port } => return show_trend(address, object, last, bind, port)?
-            .Schedule { address, object, at, bind, port } => return show_schedule(address, object, at, bind, port)?
-            .ScheduleDay { address, object, day, changes, yes, bind, port } => return schedule_day(Link { address, bind, port }, object, day, changes, yes)?
-            .ScheduleException { address, object, changes, date, calendar, priority, position, yes, bind, port } => return schedule_exception(Link { address, bind, port }, object, changes, date, calendar, priority, position, yes)?
-            .CalendarDates { address, object, dates, yes, bind, port } => return calendar_dates(Link { address, bind, port }, object, dates, yes)?
-            .Watch { address, object, property, increment, seconds, lifetime, unconfirmed, bind, port } => return watch_object(address, object, property, increment, seconds, lifetime, unconfirmed, bind, port)?
-            .Alarms { address, bind, port } => return show_alarms(address, bind, port)?
-            .Events { address, process, seconds, bind, port } => {
-                let .Some(number) = process else { return complain("--process is the process identifier of the recipient entry in the device; it is never guessed") }
-                return listen_for_events(address, number, seconds, bind, port)?
-            }
-            .Acknowledge { address, object, name, transition, state, yes, bind, port } => return acknowledge_alarm(address, object, name, transition, state, yes, bind, port)?
-            .File { address, object, output, overwrite, max_octets, bind, port } => return read_file(Link { address, bind, port }, object, output, overwrite, max_octets)?
-            .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
-        }
-        0
-    } catch {
-        std.sys.IoError { path, kind } => complain(network_problem(kind, path))
-        std.Malformed { .. } => complain("that is not an IPv4 address")
-        bacnet.Error.NoAnswer => complain("the device does not answer: no reply after ${bacnet.Options.default().attempts} tries; check the address and the port, and that the device can be reached from here")
-        bacnet.Error.Device { class, code } => complain(refusal(bacnet.Error.Device { class, code }))
-        bacnet.Error.Rejected { reason } => complain(refusal(bacnet.Error.Rejected { reason }))
-        bacnet.Error.Aborted { reason } => complain(refusal(bacnet.Error.Aborted { reason }))
-        bacnet.Error.Segmented => complain(refusal(bacnet.Error.Segmented))
-        bacnet.Error.TooLarge => complain(refusal(bacnet.Error.TooLarge))
-        bacnet.Error.OutOfRange => complain("out of range: --from and --to are 0 to 4194303 and --from is not above --to; --network is 1 to 65534; --hops is 1 to 255; --ttl is 1 to 65535; --bbmd needs an IPv4 address and --bind this host's IPv4 address")
-        bacnet.Error.BbmdRefused { code } => complain(bacnet.Error.BbmdRefused { code }.show())
-        bacnet.Error.Expired => complain(bacnet.Error.Expired.show())
-        bacnet.Error.Unreachable => complain(bacnet.Error.Unreachable.show())
-        bacnet.Error.Unwritable { what } => complain(bacnet.Error.Unwritable { what }.show())
-        bacnet.Error.InvalidSchedule { fault, property, element, change } => complain(bacnet.Error.InvalidSchedule { fault, property, element, change }.show())
-        bacnet.Error.BadMessage { why } => complain("the device's answer cannot be used: ${why.clone()}")
-        usage => cli.report(usage)
     }
 }

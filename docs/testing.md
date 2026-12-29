@@ -148,7 +148,8 @@ the first is done, the second comes back with the device's own error and the thi
 
 `tests/files.sh` reads the File object of both (`bacnet_reader file`): the record file of bacnetio's plant, and the
 stream file of 20,000 random octets that the server of bacnet-stack keeps in `files/backup_1.bin`; octet by octet as
-bacnetio's web server exports them, and that no local file is overwritten unasked ([files](files.md)).
+bacnetio's web server exports them, and that no local file is overwritten unasked. It then writes to both with
+`bacnet_reader write-file`, has bacnetio read the result and puts the files back ([files](files.md)).
 
 `tests/logs.sh` reads trend logs: the Trend Log and the Trend Log Multiple of bacnetio's plant (a day of quarter hours) and
 the Trend Log of the server of bacnet-stack, whose buffer of 1000 records is full. `bacnet_reader trend` must list the same

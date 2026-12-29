@@ -30,7 +30,7 @@ pub struct FileRecords {
 /// `Client.read`.
 pub fn Client.read_file_octets(mut client: Client, device: Device, file: ObjectId, start: u32, count: u32) -> FileOctets needs { Wire } fails { std.sys.IoError, Error } {
     match move ask_file(mut client, device, file, .Stream, start, count)? {
-        .FileData(piece) => {
+        .File(.Piece(piece)) => {
             check_piece(piece, start, count)?
             let .Octets(octets) = move piece.content else { fail unasked_answer() }
             FileOctets { octets, end_of_file: piece.end_of_file }
@@ -44,7 +44,7 @@ pub fn Client.read_file_octets(mut client: Client, device: Device, file: ObjectI
 /// `read_file_octets`.
 pub fn Client.read_file_records(mut client: Client, device: Device, file: ObjectId, start: u32, count: u32) -> FileRecords needs { Wire } fails { std.sys.IoError, Error } {
     match move ask_file(mut client, device, file, .Record, start, count)? {
-        .FileData(piece) => {
+        .File(.Piece(piece)) => {
             check_piece(piece, start, count)?
             let .Records(records) = move piece.content else { fail unasked_answer() }
             FileRecords { records, end_of_file: piece.end_of_file }
@@ -96,7 +96,7 @@ priv fn next_piece(mut client: Client, device: Device, file: ObjectId, access: F
     let start = read.to_u32()
     loop {
         match move ask_file(mut client, device, file, access, start, count)? {
-            .FileData(piece) => {
+            .File(.Piece(piece)) => {
                 check_piece(piece, start, count)?
                 return piece
             }

@@ -1,0 +1,66 @@
+/// AtomicWriteFile (ASHRAE 135, clause 14.2) as bytes: a piece of a file, by position in octets or by record. It
+/// knows no network; `Client.write_file` and its neighbours send what it builds.
+namespace bacnet
+
+priv const ATOMIC_WRITE_FILE: u8 = 7
+/// The start position that means "at the end of the file".
+priv const APPEND_POSITION: i64 = -1
+
+/// Where a write into a file begins.
+@derive(Copy, Eq)
+pub enum FileStart {
+    /// At this octet or record, counting from 0.
+    At(u32)
+    /// After the last one (the start position -1 of the service).
+    Append
+}
+
+/// The parameters of an AtomicWriteFile: the file, and between the tags 0 (stream) or 1 (record) the start and the
+/// octets, or the start, the count of records and each record. A start above a signed number of 32 bits, and nothing
+/// to write (no octets, no record), fail with `Error.OutOfRange`.
+priv fn write_file_parameters(file: ObjectId, start: FileStart, content: FileContent) -> Vec<u8> fails { Error } {
+    let position: i64 = match start {
+        .At(number) => number.to_i64()
+        .Append => APPEND_POSITION
+    }
+    if position > std.i32.MAX.to_i64() { fail Error.OutOfRange }
+    let access: FileAccess = match content {
+        .Octets(_) => .Stream
+        .Records(_) => .Record
+    }
+    let parameters = std.bytes.Bytes.new()
+    // the application tag of an object identifier with its 4 octets
+    parameters.push_byte(0xc4)
+    parameters.push_u32_be(file.bits())
+    parameters.push_byte(access_tag(access) << 4 | 0x0e)
+    push_value(mut parameters, Value.Signed(position))?
+    match content {
+        .Octets(octets) => {
+            if octets.is_empty() { fail Error.OutOfRange }
+            push_value(mut parameters, Value.OctetString(octets.clone()))?
+        }
+        .Records(records) => {
+            if records.is_empty() { fail Error.OutOfRange }
+            push_value(mut parameters, Value.Unsigned(records.len()))?
+            for record in records { push_value(mut parameters, Value.OctetString(record.clone()))? }
+        }
+    }
+    parameters.push_byte(access_tag(access) << 4 | 0x0f)
+    std.bytes.Bytes.into_vec(move parameters)
+}
+
+/// The answer of either file service.
+priv fn take_file_ack(invoke: u8, service: u8, data: [u8], mut at: u64) -> Answer fails { BadMessage } {
+    if service == ATOMIC_READ_FILE { take_file_answer(data, mut at, invoke)? } else { take_file_written(data, mut at, invoke)? }
+}
+
+/// The answer of an AtomicWriteFile, from the octets of the service: where it was written, a signed number in the
+/// context tag 0 (octet of a stream) or 1 (record). Nothing may follow.
+priv fn take_file_written(data: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    let tag = take_tag(data, mut at)?
+    let .Content(length) = tag.body else { fail BadMessage { why: "a file answer without its access method" } }
+    if !tag.context || tag.number > 1 { fail BadMessage { why: "a file answer without its access method" } }
+    let start = take_signed(data, mut at, length)?
+    if at != data.len() { fail BadMessage { why: "a file answer with octets after its end" } }
+    .File { invoke, ack: FileAck.Position { by_record: tag.number == 1, start } }
+}

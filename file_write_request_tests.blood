@@ -1,0 +1,61 @@
+namespace bacnet
+
+// The octets of AtomicWriteFile, written out by hand from clause 14.2.
+
+priv fn write_hex(start: FileStart, content: FileContent) -> Vec<u8> fails { Error } {
+    write_file_parameters(object_of(10, 1), start, content)?
+}
+
+test "a write by position names the file, then start and octets between the tags 0" {
+    assert write_hex(.At(0), .Octets(b"abc".to_vec()))? == b"\xc4\x02\x80\x00\x01\x0e\x31\x00\x63abc\x0f".to_vec()
+}
+
+test "an appending write has the start -1" {
+    assert write_hex(.Append, .Octets(b"a".to_vec()))? == b"\xc4\x02\x80\x00\x01\x0e\x31\xff\x61a\x0f".to_vec()
+}
+
+priv fn three_records() -> Vec<Vec<u8>> {
+    let records: Vec<Vec<u8>> = [b"ab".to_vec()]
+    records.push([])
+    records.push(b"c".to_vec())
+    records
+}
+
+test "a write by record has the tags 1, the start, the count and each record" {
+    assert write_hex(.At(200), .Records(three_records()))? == b"\xc4\x02\x80\x00\x01\x1e\x32\x00\xc8\x21\x03\x62ab\x60\x61c\x1f".to_vec()
+}
+
+test "nothing to write and a start beyond a signed number of 32 bits are refused" {
+    assert (try write_hex(.At(0), .Octets([]))) is .Err(Error.OutOfRange)
+    assert (try write_hex(.At(0), .Records([]))) is .Err(Error.OutOfRange)
+    assert (try write_hex(.At(2_147_483_648), .Octets([1]))) is .Err(Error.OutOfRange)
+    assert (try write_hex(.At(2_147_483_647), .Octets([1]))) is .Ok(_)
+    assert (try write_hex(.Append, .Records([[]]))) is .Ok(_)
+}
+
+/// What the octets of an answer's service say, or why they say nothing.
+priv fn written_word(octets: [u8]) -> str {
+    match try take_ack(3, ATOMIC_WRITE_FILE, octets) {
+        .Ok(answer) => {
+            let .File { ack: .Position { by_record, start }, .. } = answer else { return "another answer" }
+            let kind = if by_record { "record" } else { "octet" }
+            "$kind $start"
+        }
+        .Err(bad) => bad.why.clone()
+    }
+}
+
+test "the answer gives the position, under the tag of the access method" {
+    assert written_word(b"\x09\x05") == "octet 5"
+    assert written_word(b"\x1a\x01\x00") == "record 256"
+    assert written_word(b"\x09\xff") == "octet -1"
+}
+
+test "an answer to a write that does not follow the encoding is refused with the reason" {
+    assert written_word(b"\x29\x00") == "a file answer without its access method"
+    assert written_word(b"\x31\x00") == "a file answer without its access method"
+    assert written_word(b"\x0e\x0f") == "a file answer without its access method"
+    assert written_word(b"\x09\x00\x00") == "a file answer with octets after its end"
+    assert written_word(b"\x0a\x00") == "the message ends too early"
+    assert written_word(b"") == "the message ends too early"
+}

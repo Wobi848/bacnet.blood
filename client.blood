@@ -1,5 +1,5 @@
 /// Searches for devices, reads from them and writes to them, over any `Wire`. A request that writes is sent only
-/// when the caller calls `Client.write` or `Client.release`.
+/// when the caller calls a function that writes (`Client.write`, `Client.write_file` and their neighbours).
 namespace bacnet
 
 priv const DEFAULT_TIMEOUT_NS: u64 = NANOS_PER_SECOND
@@ -105,7 +105,7 @@ priv fn Client.read_max_apdu(mut client: Client, device: Device) -> Option<u64> 
         .Values(values) => if values.len() == 1 && values[0] is .Unsigned(octets) { .Some(octets) } else { .None }
         .Many(_) => .None
         .Done => .None
-        .Page(_) | .FileData(_) => .None
+        .Page(_) | .File(_) => .None
         .Events(_) | .Stopped { .. } => .None
         .Failed(_) => .None
     }
@@ -120,7 +120,7 @@ pub fn Client.read(mut client: Client, device: Device, object: ObjectId, propert
         .Failed(error) => fail error
         .Many(_) => fail unasked_answer()
         .Done => fail unasked_answer()
-        .Page(_) | .FileData(_) => fail unasked_answer()
+        .Page(_) | .File(_) => fail unasked_answer()
         .Events(_) | .Stopped { .. } => fail unasked_answer()
     }
 }
