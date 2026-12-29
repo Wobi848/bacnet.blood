@@ -3,8 +3,6 @@
 namespace bacnet
 
 priv const NETWORK_BROADCAST: u16 = 0xffff
-priv const SERVICE_WHO_IS: u64 = 8
-priv const SERVICE_WRITE_PROPERTY: u8 = 15
 
 /// What a request asks.
 priv enum Asked {
@@ -58,7 +56,7 @@ priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
     let kind = first >> 4
     let is_broadcast = function == 0x0b
     if kind == 1 {
-        let asked = if take_number(frame, mut at, 1)? == SERVICE_WHO_IS { take_who_is(frame, mut at)? } else { Asked.Other }
+        let asked = if take_number(frame, mut at, 1)? == WHO_IS.to_u64() { take_who_is(frame, mut at)? } else { Asked.Other }
         return FakeRequest { invoke: 0, takes_segments: false, apdu_octets: frame.len() - start, network, is_broadcast, asked }
     }
     if kind == 4 {
@@ -73,7 +71,7 @@ priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
     let asked: Asked = match service {
         READ_PROPERTY => take_read(frame, mut at)?
         READ_PROPERTY_MULTIPLE => take_read_multiple(frame, mut at)?
-        SERVICE_WRITE_PROPERTY => take_write(frame, mut at)?
+        WRITE_PROPERTY => take_write(frame, mut at)?
         _ => .Other
     }
     FakeRequest { invoke, takes_segments: first & SEGMENTED_ANSWER_ACCEPTED.to_u64() != 0, apdu_octets: frame.len() - start, network, is_broadcast, asked }

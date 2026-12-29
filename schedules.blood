@@ -8,8 +8,6 @@ pub const MAX_SCHEDULE_ELEMENTS: u64 = 256
 
 /// How many list elements one ReadRange asks for; halved when the device cannot send that many.
 priv const ELEMENTS_PER_RANGE: u64 = 16
-/// The error class "object": the device has no such object, so there is nothing to read.
-priv const ERROR_CLASS_OBJECT: u64 = 1
 /// The properties of a Device object that hold its clock.
 priv const PROPERTY_LOCAL_DATE: u32 = 56
 priv const PROPERTY_LOCAL_TIME: u32 = 57

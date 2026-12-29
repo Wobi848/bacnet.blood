@@ -1,6 +1,8 @@
 /// Why a request to a device failed, as values a caller can match on.
 namespace bacnet
 
+/// The error class "object": the device has no such object, so there is nothing to read.
+priv const ERROR_CLASS_OBJECT: u64 = 1
 /// The error class of a device's Error PDU for a property (ASHRAE 135, clause 18).
 priv const ERROR_CLASS_PROPERTY: u64 = 2
 /// The error code that says the object has no such property.

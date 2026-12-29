@@ -67,9 +67,9 @@ priv fn answer_write(mut state: FakeState, place: u64, request: FakeRequest, obj
         .Done => {
             state.devices[place] = changed
             state.written.push(Written { device: device.id.instance(), object: resolved_object(device, object), property, index, values: values.clone(), priority })
-            deliver(mut state, device, simple_ack_frame(request.invoke, SERVICE_WRITE_PROPERTY))
+            deliver(mut state, device, simple_ack_frame(request.invoke, WRITE_PROPERTY))
         }
-        .Denied { class, code } => deliver(mut state, device, error_frame(request.invoke, SERVICE_WRITE_PROPERTY, class, code))
+        .Denied { class, code } => deliver(mut state, device, error_frame(request.invoke, WRITE_PROPERTY, class, code))
     }
 }
 
