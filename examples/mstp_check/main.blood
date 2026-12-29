@@ -1,0 +1,77 @@
+/// The program that tests/mstp.sh runs against other implementations of MS/TP, over pseudo-terminals that the
+/// script has made and set. Nothing for a real trunk.
+///
+///     mstp_check read PORT STATION [echo]        search the trunk, list two points of each device
+///     mstp_check write PORT STATION VALUE        write analog output 1 at priority 8 and read it back
+///     mstp_check release PORT STATION            release that priority and read it
+///     mstp_check pause PORT STATION SECONDS      read, do nothing for a while, read again
+///     mstp_check behind PORT STATION NETWORK     search the devices of a network behind a router on the trunk
+///     mstp_check stay PORT STATION SECONDS       be a station, and say how that ended
+///     mstp_check hub echo|quiet PORT PORT..      join ports into one bus; with echo the first hears itself
+namespace mstp_check
+
+priv const USAGE: str = "usage: mstp_check read|write|release|pause|behind|stay PORT STATION [VALUE|SECONDS|NETWORK|echo], or hub echo|quiet PORT PORT..\n"
+
+pub fn main() -> u8 needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    try {
+        run(std.os.args())?
+    } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("mstp_check: $path: $kind")
+            1
+        }
+        std.Malformed { .. } => complain(USAGE)
+        std.Overflow { .. } => complain(USAGE)
+        std.NotFound { .. } => complain("missing argument, or no device answered\n")
+        bacnet_mstp.BadSettings.Address | bacnet_mstp.BadSettings.Baud | bacnet_mstp.BadSettings.MaxMaster | bacnet_mstp.BadSettings.MaxInfoFrames => complain(USAGE)
+        bacnet.Error.NoAnswer => complain("no answer\n")
+        bacnet.ObjectIdError.TypeTooLarge { .. } | bacnet.ObjectIdError.InstanceTooLarge { .. } => complain(USAGE)
+        e => complain("the answer cannot be used: ${e.show()}\n")
+    }
+}
+
+priv fn complain(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    2
+}
+
+priv fn run(arguments: Vec<str>) -> u8 needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, bacnet.Error, bacnet.ObjectIdError, bacnet_mstp.BadSettings } {
+    let command = arguments.get(0)?
+    if command == "hub" {
+        let echo = arguments.get(1)? == "echo"
+        hub(arguments.view_of()[2..arguments.len()], echo)?
+        return 0
+    }
+    if arguments.len() < 3 { return complain(USAGE) }
+    let station = std.num.parse_u64(arguments[2])?.to_u8()
+    let echo = arguments.len() > 3 && arguments[3] == "echo"
+    let number: u64 = if command == "read" || command == "release" { 0 } else { std.num.parse_u64(arguments.get(3)?)? }
+    let port = std.sys.Fs.open(arguments[1], .ReadWrite)?
+    let monitor = bacnet_mstp.Monitor.new()
+    defer monitor.release()
+    let settings = bacnet_mstp.Settings { address: station, baud: TRUNK_BAUD }
+    let options = bacnet_mstp.StationOptions { echo }
+    provide { bacnet_mstp.Mstp(bacnet_mstp.Port.descriptor(move port), settings, options, monitor) } {
+        let state = monitor.wait_joined(JOIN_WAIT_NS)
+        if state != .Joined && command != "stay" {
+            std.sys.Stdio.eprintln("mstp_check: not in the ring: ${state_word(state)}")
+            return 1
+        }
+        if command == "read" {
+            read_points(monitor)?
+        } else if command == "write" {
+            write_point(number)?
+        } else if command == "release" {
+            release_point()?
+        } else if command == "pause" {
+            pause(monitor, number)?
+        } else if command == "behind" {
+            read_behind(number.to_u16())?
+        } else if command == "stay" {
+            stay(monitor, number)?
+        } else {
+            return complain(USAGE)
+        }
+    }
+    0
+}

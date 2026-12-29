@@ -1,0 +1,42 @@
+/// A bus for the pseudo-terminals of a test: what arrives on one port goes to all others, as on an RS-485 trunk
+/// (without collisions, and without its speed). It ends when a port does.
+namespace mstp_check
+
+priv const LONGEST_WAIT_NS: u64 = 1_000_000_000
+
+/// The ports that get what `from` sent.
+priv fn hearers(count: u64, from: u64, echo_first: bool) -> Vec<u64> {
+    let to: Vec<u64> = []
+    for i in 0..count {
+        if i != from || (echo_first && i == 0) { to.push(i) }
+    }
+    to
+}
+
+priv fn hub(paths: [str], echo_first: bool) needs { std.sys.Fs, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let ports: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    defer close_all(move ports)
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    for i in 0..paths.len() {
+        let port = std.sys.Fs.open(paths[i], .ReadWrite)?
+        let registered = try std.sys.Poll.register_fd(mut poller, port.borrow(), std.sys.Token { raw: i }, std.sys.Interest.of(.Readable))
+        ports.push_linear(move port)
+        registered?
+    }
+    std.sys.Stdio.write_out("ready\n")?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(LONGEST_WAIT_NS))?
+        for event in events {
+            let from = event.token.raw
+            let heard = std.bytes.Bytes.new()
+            if std.sys.Fs.read_some(ports[from], mut heard)? == 0 { return }
+            for to in hearers(ports.len(), from, echo_first) { std.sys.Fs.write_all(ports[to], heard.view_of())? }
+        }
+    }
+}
+
+priv fn close_all(move ports: Vec<std.os.Fd>) needs { std.sys.Fs } {
+    ports.drain_with { move port => std.sys.Fs.close_quiet(move port) }
+}

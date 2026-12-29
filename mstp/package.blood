@@ -2,12 +2,12 @@
 // Blood 0.0.26 and local repositories): a fetched package may not name `bacnet` by path ("external package
 // dependencies must use locked names, not paths") nor by name alone, because the library is the root of the
 // repository and not a subfolder. What works: clone the repository into the user's own workspace, list
-// "DIR" and "DIR/mstp" as members, and depend on `.Path { path: "DIR/mstp" }`. A `.Git` source for `bacnet`
+// "DIR" and "DIR/mstp" as members, and depend on `.Path { path: "DIR/mstp" }` with the caps below. A `.Git` source for `bacnet`
 // here would serve users (with one `Grant`), but this repository's own workspace would then fail, because
 // two packages claim the name `bacnet`; for that, `bacnet_mstp` would need a repository of its own.
 Package {
     name: "bacnet_mstp"
     version: "0.3.0"
-    caps: [.Net, .Clock]
+    caps: [.Fs, .Net, .Clock, .Scheduler]
     deps: [Dep { name: "bacnet", source: .Path { path: ".." }, caps: [.Net, .Clock] }]
 }

@@ -82,7 +82,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `schedule_fault.blood` | `ScheduleFault`, the reason inside `Error.InvalidSchedule` |
 | | `schedules.blood` | `Client.read_schedule`, `Client.read_calendar`, `Client.read_local_time`: by index and by position when a device cannot send a property whole |
 
-`examples/reader` is the command line, `examples/get_started` the program of the README, `examples/mstp_trial` the [trial of MS/TP](mstp.md). Tests sit beside the file they test as `*_tests.blood`; the in-memory
+`examples/reader` is the command line, `examples/get_started` the program of the README, `examples/mstp_check` the program that `tests/mstp.sh` runs as a station of an [MS/TP](mstp.md) trunk. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood`, `fake_cov_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
 `readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`, `readme_cov_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `cov_property_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
@@ -91,10 +91,10 @@ The protocol files know no sockets and no output. The client knows only the `Wir
 
 ## The package bacnet_mstp
 
-The folder `mstp/` is a second package, `bacnet_mstp`, a member of the workspace that depends on `bacnet` by path. It
-holds the pure parts of MS/TP so far, the frames and the master node: no port is opened. It cannot be added as a
-subfolder of the git repository; `mstp/package.blood` says why and what works instead. Its dependencies go one way:
-checksums, times and settings -> frames -> receiver, addresses and the send queue -> the master node.
+The folder `mstp/` is a second package, `bacnet_mstp`, a member of the workspace that depends on `bacnet` by path:
+[MS/TP](mstp.md). It cannot be added as a subfolder of the git repository; `mstp/package.blood` says why and what works
+instead. Its dependencies go one way: checksums, times and settings -> frames -> receiver, addresses, the send queue,
+NPDUs and echo -> the master node -> what feeds it, monitor, port and inbox -> the station's thread -> the `Wire` layer.
 
 | File | What it holds |
 |---|---|
@@ -110,12 +110,20 @@ checksums, times and settings -> frames -> receiver, addresses and the send queu
 | `mstp/on_time.blood` | what passing time does, by state: join, lost token, timeouts |
 | `mstp/with_token.blood` | the holder of the token: USE_TOKEN, DONE_WITH_TOKEN |
 | `mstp/token_ring.blood` | PASS_TOKEN and POLL_FOR_MASTER |
+| `mstp/npdu.blood` | whether an NPDU expects a reply, whether it answers a request |
+| `mstp/echo.blood` | taking the echo of an adapter out of what arrives |
+| `mstp/feed.blood` | what the program sends, on its way into the master node: replies, how long data may wait; whether the station is in the ring |
+| `mstp/monitor.blood` | `Monitor`, `TrunkState`: what a caller can ask about the running station |
+| `mstp/port.blood` | `Port`, the only file that knows what a serial port is: a descriptor, or one in memory for the tests |
+| `mstp/inbox.blood` | the bounded queue of data for the program, the oldest dropped first |
+| `mstp/station_thread.blood` | the body of the station's thread, `StationOptions` |
+| `mstp/wire.blood` | `Mstp`: `bacnet.Wire` over a trunk |
 
 The master node is clause 9.5.6 as a state machine: octets and the time go in; a frame to send, data and the time of
 the next wake-up come out. `mstp/trunk_tests.blood` is a trunk in memory for several of them. What a user of it has to
 know, and where it is more careful than the standard:
 
-- The octets a station sends must not be given back to it (an adapter that echoes has to be handled by the caller):
+- The octets a station sends must not be given back to it (the layer takes out the echo of an adapter when told to):
   a frame with the own address as its source means a second station, and the station then stops for good.
 - A second station with the same address is noticed only when one of the two hears the other. Two that are switched
   on in the same moment and send in step cannot notice it.

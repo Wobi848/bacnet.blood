@@ -1,0 +1,85 @@
+/// The data for the program that the station's thread has received: a bounded queue between the two. The thread
+/// never waits for the program: when the queue is full the OLDEST is dropped, as it is the one that the client has
+/// most likely given up on.
+namespace bacnet_mstp
+
+priv linear struct Inbox {
+    priv waiting: std.sync.Shared<std.sync.Mutex<Vec<bacnet.Datagram>>>
+    /// Rung for each delivery; closed when the delivering end is released.
+    priv bell: std.sync.Channel<u8>
+}
+
+priv linear struct Delivery {
+    priv waiting: std.sync.Shared<std.sync.Mutex<Vec<bacnet.Datagram>>>
+    priv bell: std.sync.Sink<u8>
+    priv capacity: u64
+}
+
+priv linear struct InboxEnds {
+    priv inbox: Inbox
+    priv delivery: Delivery
+}
+
+priv enum Taken {
+    Datagram(bacnet.Datagram)
+    /// Nothing came in the time.
+    Nothing
+    Closed
+}
+
+priv fn new_inbox(capacity: u64) -> InboxEnds {
+    let nothing: Vec<bacnet.Datagram> = []
+    let waiting = std.sync.Shared.new_mutex<Vec<bacnet.Datagram>>(move nothing)
+    let bell: std.sync.Channel<u8> = std.sync.Channel.new(1)
+    let delivery = Delivery { waiting: waiting.share(), bell: bell.sink(), capacity }
+    InboxEnds { inbox: Inbox { waiting: move waiting, bell: move bell }, delivery: move delivery }
+}
+
+/// Puts `datagram` into the queue; true when the oldest had to make room for it.
+priv fn deliver(delivery: Delivery, move datagram: bacnet.Datagram) -> bool {
+    let capacity = delivery.capacity
+    let dropped: bool = std.sync.Shared.with_mutex<Vec<bacnet.Datagram>, bool>(delivery.waiting) { mut waiting =>
+        let full = waiting.len() >= capacity
+        if full {
+            let _ = (try waiting.remove(0)).ok()
+        }
+        waiting.push(datagram.clone())
+        full
+    }
+    // a bell that already rings needs no second ring
+    let _ = delivery.bell.try_send(0)
+    dropped
+}
+
+priv fn take_waiting(inbox: Inbox) -> Option<bacnet.Datagram> {
+    std.sync.Shared.with_mutex<Vec<bacnet.Datagram>, Option<bacnet.Datagram>>(inbox.waiting) { mut waiting => (try waiting.remove(0)).ok() }
+}
+
+/// The oldest datagram, or the next one within `timeout_ns`.
+priv fn next_datagram(inbox: Inbox, timeout_ns: u64) -> Taken needs { std.sys.Clock } {
+    let end = std.sys.Clock.now().saturating_add(timeout_ns)
+    loop {
+        if take_waiting(inbox) is .Some(datagram) { return .Datagram(datagram.clone()) }
+        match inbox.bell.recv_timeout(end.saturating_sub(std.sys.Clock.now())) {
+            .Ok(_) => {}
+            .Err(.Timeout) => return .Nothing
+            .Err(.Closed) => {
+                // delivered between the look and the close
+                if take_waiting(inbox) is .Some(datagram) { return .Datagram(datagram.clone()) }
+                return .Closed
+            }
+        }
+    }
+}
+
+priv fn release_inbox(move inbox: Inbox) {
+    let Inbox { waiting, bell } = move inbox
+    std.sync.Shared.release_mutex<Vec<bacnet.Datagram>>(move waiting)
+    std.sync.Channel.release(move bell)
+}
+
+priv fn release_delivery(move delivery: Delivery) {
+    let Delivery { waiting, bell, capacity } = move delivery
+    std.sync.Shared.release_mutex<Vec<bacnet.Datagram>>(move waiting)
+    std.sync.Sink.release(move bell)
+}

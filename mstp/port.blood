@@ -1,0 +1,106 @@
+/// The serial port as the station's thread sees it: read what arrived within a time, write, close. This is the
+/// only file that knows what a port is, so another kind of port (the planned package `serial`) goes in here.
+/// Today: a descriptor that is already open and set, and a port in memory for the tests.
+namespace bacnet_mstp
+
+priv const PORT_TOKEN: u64 = 1
+
+pub linear enum Port {
+    Descriptor(std.os.Fd)
+    Memory { incoming: std.sync.Channel<Vec<u8>>, outgoing: std.sync.Sink<Vec<u8>> }
+}
+
+/// The other end of a port in memory: the line as a test sees it.
+priv linear struct PortPeer {
+    priv from_station: std.sync.Channel<Vec<u8>>
+    priv to_station: std.sync.Sink<Vec<u8>>
+}
+
+priv linear struct PortPair {
+    priv port: Port
+    priv peer: PortPeer
+}
+
+/// A serial device that the caller has opened for reading and writing and set to its speed, raw mode and
+/// `clocal`. The station makes it non-blocking and closes it.
+pub fn Port.descriptor(move fd: std.os.Fd) -> Port {
+    Port.Descriptor(move fd)
+}
+
+/// A port in memory. The line takes `capacity` writes that the peer has not read; then a write fails like one to a
+/// line that takes nothing.
+priv fn memory_port(capacity: u64) -> PortPair {
+    let to_station: std.sync.Channel<Vec<u8>> = std.sync.Channel.unbounded()
+    let from_station: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(capacity)
+    let sink = from_station.sink()
+    let feeder = to_station.sink()
+    PortPair { port: Port.Memory { incoming: move to_station, outgoing: move sink }, peer: PortPeer { from_station: move from_station, to_station: move feeder } }
+}
+
+priv fn release_peer(move peer: PortPeer) {
+    let PortPeer { from_station, to_station } = move peer
+    std.sync.Sink.release(move to_station)
+    std.sync.Channel.release(move from_station)
+}
+
+/// Makes the port ready for a station that must never wait for it.
+priv fn port_prepare(port: Port) needs { std.sys.Net } fails { std.sys.IoError } {
+    match port {
+        .Descriptor(fd) => std.sys.Net.set_nonblocking(fd, true)?
+        .Memory { .. } => {}
+    }
+}
+
+/// Appends what arrived to `into`; false when nothing arrives for `timeout_ns`. Fails when the line is gone.
+priv fn port_read(port: Port, mut into: std.bytes.Bytes, timeout_ns: u64) -> bool needs { std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    match port {
+        .Descriptor(fd) => read_descriptor(fd, mut into, timeout_ns)?
+        .Memory { incoming, .. } => read_memory(incoming, mut into, timeout_ns)?
+    }
+}
+
+priv fn read_descriptor(fd: std.os.Fd, mut into: std.bytes.Bytes, timeout_ns: u64) -> bool needs { std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: PORT_TOKEN }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut poller, mut events, .Some(timeout_ns))? == 0 { return false }
+    if std.sys.Fs.read_some(fd, mut into)? == 0 {
+        fail std.sys.IoError { path: "the serial port was closed", kind: .UnexpectedEof }
+    }
+    true
+}
+
+priv fn read_memory(incoming: std.sync.Channel<Vec<u8>>, mut into: std.bytes.Bytes, timeout_ns: u64) -> bool fails { std.sys.IoError } {
+    match incoming.recv_timeout(timeout_ns) {
+        .Ok(octets) => {
+            into.push_bytes(octets.view_of())
+            true
+        }
+        .Err(.Timeout) => false
+        .Err(.Closed) => fail std.sys.IoError { path: "the serial port was closed", kind: .UnexpectedEof }
+    }
+}
+
+/// Writes all of `octets` at once, or fails: a line that takes nothing must not hold the station. A part of a
+/// frame may have gone out then.
+priv fn port_write(port: Port, octets: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match port {
+        .Descriptor(fd) => std.sys.Fs.write_all(fd, octets)?
+        .Memory { outgoing, .. } => match outgoing.try_send(octets.to_vec()) {
+            .Ok(_) => {}
+            .Err(.Full { .. }) => fail std.sys.IoError { path: "the serial port takes nothing", kind: .WouldBlock }
+            .Err(.Closed { .. }) => fail std.sys.IoError { path: "the serial port was closed", kind: .BrokenPipe }
+        }
+    }
+}
+
+priv fn port_close(move port: Port) needs { std.sys.Fs } {
+    match move port {
+        .Descriptor(fd) => std.sys.Fs.close_quiet(move fd)
+        .Memory { incoming, outgoing } => {
+            std.sync.Sink.release(move outgoing)
+            std.sync.Channel.release(move incoming)
+        }
+    }
+}

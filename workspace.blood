@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "mstp", "examples/get_started", "examples/mstp_trial", "examples/reader"]
+    members: [".", "mstp", "examples/get_started", "examples/mstp_check", "examples/reader"]
     toolchain: "0.0.26"
 }

@@ -1,0 +1,8 @@
+namespace mstp_check
+
+test "what a port sends goes to all others, and back to the first one when it echoes" {
+    assert hearers(3, 1, false).view_of() == [0, 2]
+    assert hearers(3, 0, false).view_of() == [1, 2]
+    assert hearers(3, 0, true).view_of() == [0, 1, 2]
+    assert hearers(3, 1, true).view_of() == [0, 2]
+}

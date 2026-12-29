@@ -1,0 +1,78 @@
+/// The life of the station's thread: its start, its end and the faults of its port, through the layer that starts it.
+namespace bacnet_mstp
+
+priv fn start_refusal(move port: Port, settings: Settings) -> str needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let monitor = Monitor.new()
+    defer monitor.release()
+    try {
+        provide { Mstp(move port, settings, StationOptions {}, monitor) } {}
+        "started"
+    } catch {
+        std.sys.IoError { .. } => "port"
+        BadSettings.Address | BadSettings.Baud | BadSettings.MaxMaster | BadSettings.MaxInfoFrames => "settings"
+    }
+}
+
+test "a port that fails, and settings out of range, fail the start" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let null = std.sys.Fs.open("/dev/null", .ReadWrite)?
+        assert start_refusal(Port.descriptor(move null), station_settings()) == "port"
+        let PortPair { port, peer: line } = memory_port(1)
+        release_peer(move line)
+        assert start_refusal(move port, station_settings()) == "port"
+        let PortPair { port: other, peer: its_line } = memory_port(1)
+        assert start_refusal(move other, Settings { address: 9, baud: 38400, max_master: 3 }) == "settings"
+        release_peer(move its_line)
+    }
+}
+
+priv fn release_plugged(move plugged: Option<PortPeer>) {
+    match move plugged {
+        .Some(line) => release_peer(move line)
+        .None => {}
+    }
+}
+
+test "a port that is unplugged is told by receive and send" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let monitor = Monitor.new()
+        defer monitor.release()
+        let PortPair { port, peer: line } = memory_port(64)
+        let plugged: Option<PortPeer> = .Some(move line)
+        defer release_plugged(move plugged)
+        provide { Mstp(move port, station_settings(), StationOptions {}, monitor) } {
+            release_plugged(std.mem.take(mut plugged))
+            let refused = receive_refusal(PATIENCE_NS)
+            assert refused == .Some(.UnexpectedEof) || refused == .Some(.BrokenPipe)
+            assert send_refusal().is_some()
+        }
+    }
+}
+
+test "a line that takes nothing ends the station with an error, and the layer ends" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        // nobody reads: the second frame of the station finds no room
+        let PortPair { port, peer: line } = memory_port(1)
+        defer release_peer(move line)
+        let monitor = Monitor.new()
+        defer monitor.release()
+        provide { Mstp(move port, station_settings(), StationOptions {}, monitor) } {
+            assert receive_refusal(PATIENCE_NS) == .Some(.WouldBlock)
+        }
+    }
+}
+
+test "the end of the layer sends what waits" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let PortPair { port, peer: line } = memory_port(1024)
+        defer release_peer(move line)
+        let monitor = Monitor.new()
+        defer monitor.release()
+        provide { Mstp(move port, station_settings(), StationOptions {}, monitor) } {
+            bacnet.Wire.send(address_of(PEER), datagram(0x00, [0x10]).view_of())?
+        }
+        let peer = new_peer(PEER)?
+        while line.from_station.try_recv() is .Ok(octets) { note_frames(mut peer, octets.view_of()) }
+        assert peer.seen.view_of() == ["data:16"]
+    }
+}

@@ -89,6 +89,8 @@ pub struct Master {
     /// PS: the last address polled.
     priv poll_station: u8
     priv token_count: u64
+    /// Tokens received from others since the start.
+    priv token_count_received: u64
     priv retry_count: u64
     priv frame_count: u64
     /// EventCount: octets heard since the last frame sent.
@@ -120,6 +122,7 @@ pub fn Master.new(move settings: Settings, now_ns: u64) -> Master fails { BadSet
         next_station: address,
         poll_station: address,
         token_count: N_POLL,
+        token_count_received: 0,
         retry_count: 0,
         frame_count: 0,
         event_count: 0,

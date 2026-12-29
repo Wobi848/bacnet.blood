@@ -1,0 +1,65 @@
+/// The echo of an adapter that hears what it sends itself: the octets of the frames sent are taken out of what
+/// arrives, whole frames and in order. What only begins like one is passed on. A frame that does not come back in
+/// time is given up. Pure.
+namespace bacnet_mstp
+
+/// How many frames can be on their way back.
+priv const MAX_ECHOES: u64 = 4
+
+priv struct SentFrame {
+    priv octets: Vec<u8>
+    priv until_ns: u64
+}
+
+priv struct Echo {
+    priv frames: Vec<SentFrame>
+    /// How many octets of the first frame have come back and are held back.
+    priv matched: u64
+}
+
+priv fn new_echo() -> Echo {
+    let frames: Vec<SentFrame> = []
+    Echo { frames, matched: 0 }
+}
+
+/// Expects `octets` back until `until_ns`.
+priv fn echo_sent(mut echo: Echo, octets: [u8], until_ns: u64) {
+    echo.frames.push(SentFrame { octets: octets.to_vec(), until_ns })
+    if echo.frames.len() > MAX_ECHOES { give_up_first(mut echo) }
+}
+
+priv fn give_up_first(mut echo: Echo) {
+    let _ = (try echo.frames.remove(0)).ok()
+    echo.matched = 0
+}
+
+/// What is left of `octets`, which arrived at `now_ns`, without the echo.
+priv fn echo_filter(mut echo: Echo, octets: [u8], now_ns: u64) -> Vec<u8> {
+    let passed: Vec<u8> = []
+    while !echo.frames.is_empty() && echo.frames[0].until_ns < now_ns {
+        release_held(echo, mut passed)
+        give_up_first(mut echo)
+    }
+    for octet in octets {
+        if echo.frames.is_empty() {
+            passed.push(octet)
+            continue
+        }
+        if echo.matched > 0 && octet != echo.frames[0].octets[echo.matched] {
+            release_held(echo, mut passed)
+            echo.matched = 0
+        }
+        if octet != echo.frames[0].octets[echo.matched] {
+            passed.push(octet)
+            continue
+        }
+        echo.matched += 1
+        if echo.matched == echo.frames[0].octets.len() { give_up_first(mut echo) }
+    }
+    passed
+}
+
+/// The octets held back were no echo after all.
+priv fn release_held(echo: Echo, mut passed: Vec<u8>) {
+    for i in 0..echo.matched { passed.push(echo.frames[0].octets[i]) }
+}

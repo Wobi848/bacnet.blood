@@ -1,147 +1,113 @@
-# MS/TP: the trial
+# MS/TP
 
-Part of the [README](../README.md). The library has no MS/TP yet. This page is the answer of the trial the
-[roadmap](roadmap.md) puts first: can a program in plain Blood 0.0.26, without `ffi` and without C, be a station on a
-BACnet MS/TP trunk? The program is in `examples/mstp_trial`.
+Part of the [README](../README.md). MS/TP is BACnet over an RS-485 trunk. The package `bacnet_mstp` (folder `mstp/`)
+makes the program a master station of such a trunk, in plain Blood without `ffi` and without C, and gives the client
+of the library a `bacnet.Wire` over it, so that search, read and write are called as over IP.
 
-## Answer
+> **Do not try it on a plant.** It has only been run over pseudo-terminals, against simulators and other programs,
+> never on a real trunk. A station that gets the timing wrong disturbs every station of the trunk. It was also written
+> without the text of the standard at hand.
 
-**Yes, as far as software can show it.** A program in plain Blood opened a serial device, joined the token ring of
-`simulated_mstp` of [bacnetio](https://github.com/Wobi848/bacnetio) as station 6, found the device (Who-Is, I-Am),
-and read the name and present value of an analog input through `bacnet.Client`. It answered far within the 15 ms a
-master has (T_usage_delay).
+## Using it
 
-**And the station can run in an OS thread of its own**, so that it keeps its place in the ring while the program does
-something else ([below](#the-station-in-a-thread-of-its-own)).
+The package depends on `bacnet` by path, so it cannot be added from the git repository: clone the repository into your
+workspace, list both folders as members, and depend on `.Path { path: "DIR/mstp" }` with the caps
+`[.Fs, .Net, .Clock, .Scheduler]` ([mstp/package.blood](../mstp/package.blood) says why).
 
-**Not shown: a real line.** Everything was measured over pseudo-terminals. They have no baud rate, no USB adapter and
-no RS-485 direction switch. Which speeds work on a trunk is known only after a test with an adapter.
+The serial device must be **set before** to its speed and to raw mode with `clocal`: Blood 0.0.26 has no call for that
+and this repository has no `ffi`. The planned package `serial` will do it. Until then it is for you to set.
 
-## Numbers
-
-Linux x86-64, 20 cores, two `socat` pseudo-terminals. The time is from the writing of a Poll For Master to the first
-octet of the Reply To Poll For Master, taken at the asking end, so it holds both ways through `socat` and is more than
-the station itself needs. The load was 10 busy loops (half of the cores) beside the little that ran anyway.
-
-| 5,000 polls | median | 99.9 % | maximum | over 15 ms |
-|---|---|---|---|---|
-| idle | 0.28 ms | 0.93 ms | 1.06 ms | 0 |
-| 10 cores busy | 0.04 ms | 0.28 ms | 0.43 ms | 0 |
-
-No answer was missing or wrong. How late a wait on a silent port ended (idle; under load it was less):
-
-| Wait | times | median late | maximum late | what it is for |
-|---|---|---|---|---|
-| 1 ms | 1,000 | 0.24 ms | 0.51 ms | T_turnaround, and silences inside a frame (T_frame_abort) |
-| 10 ms | 200 | 0.26 ms | 0.39 ms | T_slot |
-| 500 ms | 10 | 0.73 ms | 0.82 ms | T_no_token |
-
-With `simulated_mstp` and 10 cores busy, the simulator passed the station the token 2,254 times in 12 s, and the
-station passed it back every time.
-
-## The station in a thread of its own
-
-`mstp_thread.blood` is a second `bacnet.Wire` layer, beside the one that works only while `receive` waits. A thread
-from `std.sys.Thread` opens the port and runs the station; it waits with one `std.sys.Poll` for octets and for a
-`std.sys.Waker`. `send` puts the datagram into a queue (4) and wakes the thread, `receive` waits on a queue (16).
-When a queue is full, **the newest is dropped** and counted. The end of the layer closes the outgoing queue, wakes and
-joins the thread, which closes the port. An error of the port ends the thread; `receive` and `send` then fail with it.
-
-The same machine, 5,000 polls per line, while the main thread did its work for the whole time. "Loaded" is 9 busy
-loops of other processes beside it, so at most half of the cores were busy with the test.
-
-| main thread | other load | median | 99.9 % | maximum | over 15 ms | unanswered |
-|---|---|---|---|---|---|---|
-| sleeps | none | 0.14 ms | 0.81 ms | 1.08 ms | 0 | 0 |
-| computes | none | 0.13 ms | 0.64 ms | 0.75 ms | 0 | 0 |
-| computes and allocates (up to 2 MB) | none | 0.18 ms | 0.64 ms | 0.69 ms | 0 | 0 |
-| sleeps | 9 loops | 0.04 ms | 0.28 ms | 2.28 ms | 0 | 0 |
-| computes | 9 loops | 0.04 ms | 0.32 ms | 4.20 ms | 0 | 0 |
-| computes and allocates | 9 loops | 0.05 ms | 0.66 ms | 1.38 ms | 0 | 0 |
-
-**Nothing in Blood's runtime was seen to stop the station**: neither a main thread that never waits nor one that takes
-and frees memory without a pause made it late. This is a measurement of seconds on a lightly loaded and a half loaded machine,
-not a guarantee; on a machine with every core busy, or without any scheduling priority for the station, it was not
-tried.
-
-Against `simulated_mstp` the program read a value, slept 5 s and read it again. In the pause the station received 929
-tokens and no Poll For Master: it never left the ring. When the pseudo-terminal was taken away, a waiting `receive`
-failed and the program ended at once.
-
-## What a pseudo-terminal does not show
-
-- **The baud rate.** Octets arrive at once. At 9600 baud a frame of 500 octets takes over half a second on the line,
-  and `write_all` returns before it has left.
-- **The latency timer of USB adapters.** An adapter may hold received octets back before it passes them on. FTDI
-  chips wait 16 ms by default, which alone is more than T_usage_delay; Linux offers the timer as a file in `/sys`
-  that root can set. Other chips differ. None was measured.
-- **The direction switch of RS-485.** An adapter has to switch between sending and receiving by itself (`std` has no
-  call for the kernel's RS-485 mode), and some echo what they send.
-- **T_turnaround.** A station must not send before 40 bit times have passed after the last octet it received (4.2 ms at
-  9600). The trial answers at once, which the simulator accepts and a real line need not.
-
-## What Blood 0.0.26 offers, and what is missing
-
-`std.sys.Fs.open(port, .ReadWrite)`, `std.sys.Poll` on the descriptor with a timeout in nanoseconds,
-`std.sys.Fs.read_some` and `write_all` work on a serial device, and `std.sys.Thread`, `Waker` and `std.sync.Channel`
-work together as the thread needs them. The thread's function states its services with `needs` (it cannot provide
-`std.sys.Host`), and a layer holds what it has to end in one `let` with its `defer`. Missing:
-
-- **Speed and raw mode** (termios). `std` has no call for them, but a program in Blood can make the system call itself:
-  an `extern service` with the one symbol `ioctl` (`TCSETS2` with `BOTHER`, which takes any speed as a number). Tried on
-  Linux x86-64 on a pseudo-terminal with 8 data bits, no parity and 1 stop bit, which is what MS/TP uses: 1200, 9600, 19200, 38400,
-  **76800**, 115200 and 250000 baud were set and read back. A pseudo-terminal has no real speed, so this shows that the
-  kernel takes the setting, not that an adapter keeps it. It needs `ffi` in the package that does it. The trial below still
-  uses `stty`, which refuses 76800.
-- **`O_NOCTTY`.** `OpenHow` has no such choice. A program that leads its session and has no terminal (a service) takes
-  the port as its controlling terminal; when the line hangs up, SIGHUP ends it. Seen: under `setsid` the port became
-  the controlling terminal, and closing the other end ended the program with status 129. A program that is not the
-  session leader is not affected; one that is can watch SIGHUP with `std.sys.Signals` (not tried).
-- **Non-blocking reads.** The only non-blocking `OpenHow` reads only. `std.os.set_nonblocking` needs `std.os.Libc`,
-  which means `ffi`. It is not needed: the trial reads only after the poller saw octets, and a read of a raw terminal
-  then returns what is there.
-
-## Recommended design for 0.4.0
-
-- **A package of its own** in this repository (`bacnet_mstp`) that depends on `bacnet`. `bacnet.Wire`, `Datagram` and
-  `Client` are public, and the trial used them from outside the library without a change to it. The library keeps its
-  `caps`; only those who use MS/TP grant `.Fs`.
-- **The frames and the master node are pure code**, tested without a port, as `frame.blood` and `station.blood` of the
-  trial begin it.
-- **The station runs in a thread of its own**, as `mstp_thread.blood` does: the thread owns the port and the station,
-  two bounded queues and a waker join it to the `Wire` layer, atomics count what it does. Still to decide or to add:
-  - the program's grant of `.Scheduler` for the thread;
-  - an open that fails should fail when the layer starts; in the trial the first `receive` reports it;
-  - what is still queued when the layer ends is discarded; the real layer should send it first, within a time limit;
-  - the end of the layer waits for the thread, so it hangs if the thread hangs in `open` (a port without `clocal`
-    waits for a carrier) or in `write_all` (a pseudo-terminal whose other end stops reading). Neither was tried.
-- **The package `serial` opens and sets the port**, in Blood, without `stty` and without C code. `bacnet_mstp` uses it, and
-  other libraries can. It has `ffi` with the symbol `ioctl`, so whoever adds `bacnet_mstp` allows that; `bacnet` itself stays
-  without `ffi`. The station gets the speed too: it needs it for T_turnaround and for the time its own frames take
-  (the wait for a reply starts after the last octet has left).
-- **Listen first, join when asked**, as the roadmap says.
-
-## What the trial's station leaves out
-
-It is not a master node of clause 9.5: it makes no lost token, polls for no other master, passes the token back to the
-station it came from (right for a ring of two only), has no retry of a token, no detection of a second station with its
-address, no extended frames, and leaves a request from another station unanswered. It must not be put on a trunk that
-is in use.
-
-## Running it
-
-Only against the simulator, inside a network namespace (`unshare -Urn`).
-
-```sh
-blood build mstp_trial.main -o mstp_trial
-# in the folder of bacnetio; it prints the name of its pseudo-terminal
-cargo run --example simulated_mstp -- 5
-stty -F /dev/pts/N raw -echo 38400 clocal
-./mstp_trial read /dev/pts/N 6
+```rust
+/// The names of the devices on the trunk, read as station `station` through the serial device `path`.
+fn names_on_the_trunk(path: str, station: u8) -> Vec<str> needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error, bacnet_mstp.BadSettings } {
+    let settings = bacnet_mstp.Settings { address: station, baud: 38400 }
+    let port = bacnet_mstp.Port.descriptor(std.sys.Fs.open(path, .ReadWrite)?)
+    let monitor = bacnet_mstp.Monitor.new()
+    defer monitor.release()
+    let names: Vec<str> = []
+    provide { bacnet_mstp.Mstp(move port, settings, bacnet_mstp.StationOptions {}, monitor) } {
+        if monitor.wait_joined(10_000_000_000) == .Joined {
+            let client = bacnet.Client.new()
+            client.options.max_apdu = 480
+            let everyone = bacnet_mstp.address_of(bacnet_mstp.BROADCAST)
+            for device in bacnet.search(everyone, .Broadcast, 3_000_000_000)? {
+                names.push(client.read_name(device, device.id)?)
+            }
+        }
+    }
+    names
+}
 ```
 
-For the times, `socat pty,raw,echo=0,link=a pty,raw,echo=0,link=b` makes a pair; `mstp_trial answer b 5 60` is the
-station, `mstp_trial ask a 5 5000` and `mstp_trial timer a` measure.
+- **Settings:** the address of the station (0 to `max_master`), the speed (9600 to 115200) and `max_master`, the
+  highest address that is polled for new masters (127 if not said).
+- **Options:** `listen_only` never joins the ring and sends nothing (`send` fails). `echo` takes out what an adapter
+  gives back of the station's own frames; without it such an adapter looks like a second station with the address.
+- **A station of the trunk as an address:** `address_of(station)`, and `address_of(BROADCAST)` for all of them.
+- **APDU size:** an MS/TP frame carries at most 480 octets of APDU, so set `client.options.max_apdu` to 480.
 
-With the thread: `mstp_trial pause /dev/pts/N 6 5` against the simulator, and `mstp_trial hold b 5 12 compute` (or
-`sleep`, `allocate`, `receive`) as the station that `ask` polls.
+## What a program has to know
+
+**Wait until the station is in the ring** (`Monitor.wait_joined`). It first listens for half a second, is then polled
+by another master, and has to poll the addresses upwards from its own until it finds the next one. Each address that
+nobody has costs some 30 ms, so this can take 5 s or more. What is sent before waits for the token and is **dropped
+after 2 s**, so that a write that the client gave up on long ago does not reach a device later.
+
+The same holds when a station leaves the trunk: the others poll for a new next one, and nothing moves for seconds. A
+low `max_master`, the highest address in use, makes both shorter.
+
+The station runs in an OS thread of its own and keeps its place in the ring while the program does anything else. An
+NPDU that expects a reply goes as "data expecting reply", any other as "data not expecting reply". An answer of the
+client to a request of another station (the SimpleACK of a confirmed notification) goes as the reply when it is in
+time (230 ms), else with the next token. Both queues between the program and the thread hold 16 NPDUs; a full one
+drops the newest on the way out and the **oldest** on the way in. `Monitor.dropped` counts them.
+
+| What happens | How it is told |
+|---|---|
+| settings out of range, a port that cannot be used | the layer fails at the start |
+| the port fails, is unplugged or takes nothing | `send` and `receive` fail with `std.sys.IoError` |
+| another station has the address | the station stops; `send` and `receive` fail with the kind `.Other { code: std.os.EADDRINUSE }`, `Monitor.trunk` is `.AddressInUse` |
+| no other station has been heard for 2 s since the start | `Monitor.trunk` is `.NoOtherStation`: wrong speed or wiring, or an empty trunk |
+| nobody answers | the client's `NoAnswer`, a search that finds nothing |
+
+The end of the layer sends what waits and passes the token on, within a second, then closes the port and ends the
+thread. It does not hang on a line that takes nothing: the port is made non-blocking, and a write that finds no room is
+an error of the port.
+
+## The port
+
+`Port.descriptor` takes a serial device that is already open and set; `mstp/port.blood` is the only file that knows
+what a port is. Over an adapter, three things matter that a pseudo-terminal does not have:
+
+- **The latency timer of USB adapters.** An adapter may hold received octets back before it passes them on. FTDI
+  chips wait 16 ms by default, which alone is more than the 15 ms a master has to use the token (T_usage_delay).
+  Linux offers the timer as a file in `/sys` that root can set. Set it to 1 ms. Other chips differ; none was measured.
+- **The direction switch of RS-485.** The adapter has to switch between sending and receiving by itself (`std` has no
+  call for the kernel's RS-485 mode). Some echo what they send: use `echo`.
+- **The controlling terminal.** `std` cannot open with `O_NOCTTY`, so a program that leads its session and has no
+  terminal (a service) takes the port as its controlling terminal, and SIGHUP ends it when the line hangs up.
+
+The speed and raw mode need the system call `ioctl` (`TCSETS2` with `BOTHER`, which takes any speed). The trial made
+it from Blood on Linux x86-64 with 8 data bits, no parity and 1 stop bit: 1200, 9600, 19200, 38400, **76800**, 115200
+and 250000 baud were set on a pseudo-terminal and read back. It needs `ffi`, so it belongs in `serial`.
+
+## What was tried
+
+`tests/mstp.sh` ([testing](testing.md)) runs `examples/mstp_check`, all over pseudo-terminals at 38400 baud:
+
+- against `simulated_mstp` of [bacnetio](https://github.com/Wobi848/bacnetio): search and read, compared with what
+  `bacnetio` reads over the same trunk; a write, read back by `bacnetio`, and its release; 4 s in which the program
+  did nothing, with the station still in the ring;
+- an echoing line, and a port that goes away;
+- when they are built, with the MS/TP programs of bacnet-stack 1.8.0: `router-mstp` as a second master with a device
+  behind it, and `mstpcap` recording the trunk of three stations: it counts **no invalid frame**, and at most 1 ms
+  from a Poll For Master to this station's reply.
+
+Neither of the other programs was seen to do something that the master node does not expect. Both take their time
+after a station leaves: the simulator polls address after address for about 5 s before the token moves again, as the
+standard has it.
+
+**Not tried:** a real trunk, a USB adapter, any speed but 38400, COV and event notifications over MS/TP against another
+implementation (the reply to them is tested in memory only), segmented answers over MS/TP. The speed of a line, the
+collisions of two stations and T_turnaround (40 bit times after the last octet heard, which the station keeps) do not
+show on a pseudo-terminal.

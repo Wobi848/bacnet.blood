@@ -1,0 +1,52 @@
+namespace bacnet_mstp
+
+test "what the peer sends is read, and nothing within the time is no error" {
+    provide { std.sys.Host } {
+        let PortPair { port, peer } = memory_port(1)
+        defer port_close(move port)
+        defer release_peer(move peer)
+        let into = std.bytes.Bytes.new()
+        assert !port_read(port, mut into, 0)?
+        let _ = peer.to_station.try_send([1, 2])
+        assert port_read(port, mut into, 0)?
+        assert into.view_of() == [1, 2]
+    }
+}
+
+priv fn write_refusal(port: Port) -> Option<std.sys.IoKind> needs { std.sys.Fs } {
+    try {
+        port_write(port, [1])?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind)
+    }
+}
+
+test "a line that takes nothing is an error and not a wait" {
+    provide { std.sys.Host } {
+        let PortPair { port, peer } = memory_port(1)
+        defer port_close(move port)
+        defer release_peer(move peer)
+        assert write_refusal(port).is_none()
+        assert write_refusal(port) == .Some(.WouldBlock)
+    }
+}
+
+priv fn read_fails(port: Port) -> bool needs { std.sys.Fs, std.sys.Poll } {
+    let into = std.bytes.Bytes.new()
+    try {
+        let _ = port_read(port, mut into, 0)?
+        false
+    } catch {
+        std.sys.IoError { .. } => true
+    }
+}
+
+test "a line that is gone is an error" {
+    provide { std.sys.Host } {
+        let PortPair { port, peer } = memory_port(1)
+        defer port_close(move port)
+        release_peer(move peer)
+        assert read_fails(port)
+    }
+}
