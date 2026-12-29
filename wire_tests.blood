@@ -1,0 +1,159 @@
+/// `Wire.Udp` with real sockets on loopback: datagrams that are longer than what is received.
+namespace bacnet
+
+priv const LOOPBACK: std.sys.Ipv4Addr = std.sys.Ipv4Addr { addr: 0x7f00_0001 }
+/// The broadcast address of loopback, which the subnet listener of a layer on `LOOPBACK` hears.
+priv const LOOPBACK_BROADCAST: std.sys.Ipv4Addr = std.sys.Ipv4Addr { addr: 0x7fff_ffff }
+priv const MILLISECOND: u64 = 1_000_000
+priv const RECEIVE_NS: u64 = 1_000_000_000
+// ports of their own: tests run at the same time
+priv const ORDER_PORT: u16 = 47_941
+priv const ONLY_LONG_PORT: u16 = 47_942
+priv const FLOOD_PORT: u16 = 47_943
+priv const SUBNET_PORT: u16 = 47_944
+priv const TABLE_PORT: u16 = 47_945
+priv const BBMD_PORT: u16 = 47_946
+
+/// A socket of the test on loopback, on a port the system chooses.
+priv fn peer_socket(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let socket = std.sys.Net.socket(.V4, .Datagram)?
+    errdefer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_broadcast(socket, true)?
+    std.sys.Net.bind(socket, std.sys.SocketAddr.v4(LOOPBACK, port))?
+    socket
+}
+
+/// A datagram of `length` octets, all `octet`.
+priv fn octets(length: u64, octet: u8) -> Vec<u8> {
+    let frame: Vec<u8> = []
+    for _ in 0..length { frame.push(octet) }
+    frame
+}
+
+/// The length of the next datagram, 0 when there is none within `timeout_ns`.
+priv fn next_length(timeout_ns: u64) -> u64 needs { Wire } fails { std.sys.IoError } {
+    let .Some(datagram) = Wire.receive(timeout_ns)? else { return 0 }
+    datagram.frame.len()
+}
+
+/// As `next_length`, `.None` for an error of the socket.
+priv fn length_or_refused(timeout_ns: u64) -> Option<u64> needs { Wire } {
+    try {
+        .Some(next_length(timeout_ns)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+test "a datagram that is too long is skipped, and the one behind it arrives" {
+    provide { std.sys.Host } {
+        let peer = peer_socket(0)?
+        defer std.sys.Net.close_quiet(move peer)
+        let to = std.sys.SocketAddr.v4(LOOPBACK, ORDER_PORT)
+        provide { Wire.Udp(LOOPBACK, ORDER_PORT, .Unheard) } {
+            for length in [1501u64, 9000, 65_507, 1500] {
+                let _ = std.sys.Net.send_to(peer, to, octets(length, 0x81).view_of())?
+            }
+            assert next_length(RECEIVE_NS)? == 1500
+        }
+    }
+}
+
+test "only datagrams that are too long end at the timeout, not with an error" {
+    provide { std.sys.Host } {
+        let peer = peer_socket(0)?
+        defer std.sys.Net.close_quiet(move peer)
+        let to = std.sys.SocketAddr.v4(LOOPBACK, ONLY_LONG_PORT)
+        provide { Wire.Udp(LOOPBACK, ONLY_LONG_PORT, .Unheard) } {
+            for _ in 0..3 { let _ = std.sys.Net.send_to(peer, to, octets(1501, 0).view_of())? }
+            let before = Wire.now()
+            assert next_length(100 * MILLISECOND)? == 0
+            assert Wire.now() - before >= 100 * MILLISECOND
+            let _ = std.sys.Net.send_to(peer, to, octets(1501, 0).view_of())?
+            assert next_length(0)? == 0
+        }
+    }
+}
+
+priv linear struct Flood {
+    priv socket: std.os.Fd
+}
+
+/// Sends datagrams that are too long to `port` for 600 ms.
+priv fn flood(move job: Flood, port: u16) needs { std.sys.Net, std.sys.Clock } {
+    let Flood { socket } = move job
+    let frame = octets(1501, 0)
+    let end = std.sys.Clock.now() + 600 * MILLISECOND
+    while std.sys.Clock.now() < end {
+        let _ = try std.sys.Net.send_to(socket, std.sys.SocketAddr.v4(LOOPBACK, port), frame.view_of())
+    }
+    std.sys.Net.close_quiet(move socket)
+}
+
+test "a flood of datagrams that are too long does not outlast the timeout" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        provide { Wire.Udp(LOOPBACK, FLOOD_PORT, .Unheard) } {
+            let job = Flood { socket: peer_socket(0)? }
+            let thread: std.sys.Thread<()> = match std.sys.Thread.spawn(move job, { move j => flood(move j, FLOOD_PORT) }) {
+                .Ok(started) => move started
+                .Err(refused) => {
+                    let Flood { socket } = move refused.arg
+                    std.sys.Net.close_quiet(move socket)
+                    fail refused.error.clone()
+                }
+            }
+            let before = Wire.now()
+            let length = length_or_refused(100 * MILLISECOND)
+            let took = Wire.now() - before
+            std.sys.Thread.join(move thread)
+            assert length == .Some(0)
+            assert took < 400 * MILLISECOND
+        }
+    }
+}
+
+test "the listener of the subnet broadcast skips a datagram that is too long too" {
+    provide { std.sys.Host } {
+        let peer = peer_socket(0)?
+        defer std.sys.Net.close_quiet(move peer)
+        let to = std.sys.SocketAddr.v4(LOOPBACK_BROADCAST, SUBNET_PORT)
+        provide { Wire.Udp(LOOPBACK, SUBNET_PORT, .Subnet(LOOPBACK_BROADCAST)) } {
+            let _ = std.sys.Net.send_to(peer, to, octets(1501, 0).view_of())?
+            let _ = std.sys.Net.send_to(peer, to, octets(7, 0).view_of())?
+            assert next_length(RECEIVE_NS)? == 7
+        }
+    }
+}
+
+test "a table of a BBMD that does not fit what is received is TooLarge over real sockets" {
+    provide { std.sys.Host } {
+        let peer = peer_socket(BBMD_PORT)?
+        defer std.sys.Net.close_quiet(move peer)
+        let to = std.sys.SocketAddr.v4(LOOPBACK, TABLE_PORT)
+        let bbmd = std.sys.SocketAddr.v4(LOOPBACK, BBMD_PORT)
+        // Read-Foreign-Device-Table-Ack of 1504 octets
+        let table = octets(1504, 0)
+        table[0] = 0x81
+        table[1] = 0x07
+        table[2] = 0x05
+        table[3] = 0xe0
+        provide { Wire.Udp(LOOPBACK, TABLE_PORT, .Unheard) } {
+            // waits in the socket until the client has asked
+            let _ = std.sys.Net.send_to(peer, to, table.view_of())?
+            let client = Client.new()
+            client.options = Options { timeout_ns: 200 * MILLISECOND }
+            assert table_refusal(mut client, bbmd)? == "too large"
+        }
+    }
+}
+
+priv fn table_refusal(mut client: Client, bbmd: std.sys.SocketAddr) -> str needs { Wire } fails { Error } {
+    try {
+        let _ = client.read_foreign_table(bbmd)?
+        "answered"
+    } catch {
+        std.sys.IoError { .. } => "socket error"
+        Error.TooLarge => "too large"
+        _ => ?
+    }
+}

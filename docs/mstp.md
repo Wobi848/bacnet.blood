@@ -52,6 +52,7 @@ fn names_on_the_trunk(path: str, station: u8) -> Vec<str> needs { serial.System,
 - **Options:** `listen_only` never joins the ring and sends nothing (`send` fails). `echo` takes out what an adapter
   gives back of the station's own frames; without it such an adapter looks like a second station with the address.
 - **A station of the trunk as an address:** `address_of(station)`, and `address_of(BROADCAST)` for all of them.
+  Sending to any other address (IPv6, the address of a host, `LIMITED_BROADCAST`) fails with the kind `.Invalid`.
 - **APDU size:** an MS/TP frame carries at most 480 octets of APDU, so set `client.options.max_apdu` to 480.
 
 ## What a program has to know

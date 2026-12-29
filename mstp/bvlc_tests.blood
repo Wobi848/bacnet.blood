@@ -30,3 +30,12 @@ test "a station of the trunk is an address the client can name and read back" {
     assert station_of(address_of(5)) == 5
     assert station_of(address_of(127)) == 127
 }
+
+test "only an address of address_of names a station" {
+    assert station_at(address_of(0)) == .Some(0)
+    assert station_at(address_of(127)) == .Some(127)
+    assert station_at(address_of(BROADCAST)) == .Some(BROADCAST)
+    assert station_at(std.sys.SocketAddr.v6(std.sys.Ipv6Addr.LOCALHOST, 47808)).is_none()
+    assert station_at(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 256 }, 47808)).is_none()
+    assert station_at(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 5 }, 47809)).is_none()
+}

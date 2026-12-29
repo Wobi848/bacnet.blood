@@ -1,6 +1,6 @@
 # bacnet.blood: concept and roadmap
 
-Status: [0.4.0](#040-mstp-files-managing-a-device) is the newest version. Next is [0.5.0](#050-being-a-device).
+Status: 0.4.1 is the newest version, [0.4.0](#040-mstp-files-managing-a-device) with two faults fixed. Next is [0.5.0](#050-being-a-device).
 
 ## Goal
 
