@@ -35,8 +35,8 @@ fn christmas_event() -> SpecialEvent {
 }
 
 fn write_steps_of(schedule: Schedule, part: SchedulePart, limit: u64) -> Vec<Step> {
-    match try schedule_steps(schedule, part, limit) {
-        .Ok(steps) => steps
+    match try schedule_plan(schedule, part, limit) {
+        .Ok(plan) => ordered_steps(plan, 0)
         .Err(_) => []
     }
 }
@@ -62,7 +62,7 @@ fn only_step(schedule: Schedule, part: SchedulePart) -> Vec<u8> {
 }
 
 fn refused(schedule: Schedule, part: SchedulePart) -> Option<Error> {
-    match try schedule_steps(schedule, part, 480) {
+    match try schedule_plan(schedule, part, 480) {
         .Ok(_) => .None
         .Err(error) => .Some(error)
     }
@@ -97,7 +97,7 @@ test "a week that does not fit one request is written day by day, never cut" {
 }
 
 test "a day that does not fit even alone is not sent at all" {
-    assert (try schedule_steps(working_schedule(), .Week, 20)) is .Err(Error.TooLarge)
+    assert (try schedule_plan(working_schedule(), .Week, 20)) is .Err(Error.TooLarge)
 }
 
 test "an exception by date is its period between the tags 0, its changes between the tags 2 and its priority" {
@@ -137,9 +137,26 @@ test "all the exceptions in one request, and the length first when they do not f
     // one exception with its parameters is 32 octets, and the request has 4 more: a limit of 60 takes one of them but not three
     let pieces = write_steps_of(schedule, .Exceptions, 60)
     assert pieces.len() == 4
-    // the length is the element 0 and an unsigned number: it comes first, so that the array has the length before it is filled
+    // the length is the element 0 and an unsigned number: for a longer array it comes first, so that the array has the length
+    // before it is filled, and the elements follow from the last
     assert pieces[0].index == .Some(0) && pieces[0].parameters == b"\x0c\x04\x40\x00\x01\x19\x26\x29\x00\x3e\x21\x03\x3f".to_vec()
-    assert pieces[1].index == .Some(1) && pieces[3].index == .Some(3)
+    assert pieces[1].index == .Some(3) && pieces[3].index == .Some(1)
+}
+
+fn indexes_of(steps: Vec<Step>) -> Vec<Option<u32>> {
+    [step.index for step in steps]
+}
+
+test "the length of the array is written first when it grows, last when it shrinks, and not at all when it stays" {
+    let schedule = working_schedule()
+    schedule.exceptions = [christmas_event(), christmas_event(), christmas_event()]
+    let plan = match try schedule_plan(schedule, .Exceptions, 60) {
+        .Ok(found) => found
+        .Err(_) => Plan { steps: [], length: .None }
+    }
+    assert indexes_of(ordered_steps(plan.clone(), 1)) == [.Some(0), .Some(3), .Some(2), .Some(1)]
+    assert indexes_of(ordered_steps(plan.clone(), 3)) == [.Some(1), .Some(2), .Some(3)]
+    assert indexes_of(ordered_steps(plan, 5)) == [.Some(1), .Some(2), .Some(3), .Some(0)]
 }
 
 test "no exceptions at all is an empty array, which empties it" {

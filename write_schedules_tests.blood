@@ -13,9 +13,11 @@ fn schedule_written(behaviour: SimWriter, device: Device, schedule: Schedule, pa
     let word = ""
     provide { Wire.ScheduleWriter(behaviour), Wire.Recorded(log) } {
         let client = Client.new()
-        word = match try client.write_schedule(device, schedule, part) {
-            .Ok(report) => report_text(report)
-            .Err(error) => error.show()
+        word = try {
+            report_text(client.write_schedule(device, schedule, part)?)
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
         }
     }
     (word, frames_sent(move log))
@@ -80,20 +82,54 @@ test "a piece that is not answered is unconfirmed, is not repeated, and stops th
     assert frames.len() == 3
 }
 
-test "exceptions that do not fit one request get their length first, then each element" {
+fn schedule_with_exceptions(count: u64) -> Schedule {
     let schedule = working_schedule()
-    schedule.exceptions = [christmas_event(), christmas_event(), christmas_event()]
-    let (word, frames) = schedule_written(.Accepts, narrow_device(), schedule, .Exceptions)
-    assert word == "0: accepted, 1: accepted, 2: accepted, 3: accepted"
-    assert frames.len() == 4
-    assert parameters_of_frame(frames[0].clone()) == b"\x0c\x04\x40\x00\x01\x19\x26\x29\x00\x3e\x21\x03\x3f".to_vec()
+    for _ in 0..count { schedule.exceptions.push(christmas_event()) }
+    schedule
 }
 
-test "a device that does not take the length of the array refuses at the first piece, with nothing written" {
-    let schedule = working_schedule()
-    schedule.exceptions = [christmas_event(), christmas_event(), christmas_event()]
-    let (word, frames) = schedule_written(.RefusesIndex(0), narrow_device(), schedule, .Exceptions)
-    assert word == "0: refused (error class property, code write-access-denied), 1: not sent, 2: not sent, 3: not sent"
+// the device of these tests holds three exceptions
+
+test "exceptions that grow get their length first, then each element from the last" {
+    let (word, frames) = schedule_written(.Accepts, narrow_device(), schedule_with_exceptions(4), .Exceptions)
+    assert word == "0: accepted, 4: accepted, 3: accepted, 2: accepted, 1: accepted"
+    // the first request is the read of the length, then the five writes
+    assert frames.len() == 6
+    assert parameters_of_frame(frames[1].clone()) == b"\x0c\x04\x40\x00\x01\x19\x26\x29\x00\x3e\x21\x04\x3f".to_vec()
+}
+
+test "exceptions that stay as many get their elements and no length" {
+    let (word, _) = schedule_written(.Accepts, narrow_device(), schedule_with_exceptions(3), .Exceptions)
+    assert word == "1: accepted, 2: accepted, 3: accepted"
+}
+
+test "exceptions that shrink get their elements first and the length last" {
+    let (word, frames) = schedule_written(.Accepts, narrow_device(), schedule_with_exceptions(2), .Exceptions)
+    assert word == "1: accepted, 2: accepted, 0: accepted"
+    assert parameters_of_frame(frames[3].clone()) == b"\x0c\x04\x40\x00\x01\x19\x26\x29\x00\x3e\x21\x02\x3f".to_vec()
+}
+
+test "a device that refuses the length at the end is told: the elements were written, the last ones are there twice" {
+    let (word, _) = schedule_written(.RefusesIndex(0), narrow_device(), schedule_with_exceptions(2), .Exceptions)
+    assert word == "1: accepted, 2: accepted, 0: refused (error class property, code write-access-denied)"
+}
+
+test "a device that refuses the length of a longer array has nothing written" {
+    let (word, frames) = schedule_written(.RefusesIndex(0), narrow_device(), schedule_with_exceptions(4), .Exceptions)
+    assert word == "0: refused (error class property, code write-access-denied), 4: not sent, 3: not sent, 2: not sent, 1: not sent"
+    // the read of the length and the one refused write
+    assert frames.len() == 2
+}
+
+test "when the length of the array cannot be had nothing is written and the call fails" {
+    let (word, frames) = schedule_written(.Unreadable, narrow_device(), schedule_with_exceptions(2), .Exceptions)
+    assert word == Error.NoAnswer.show()
+    for frame in frames { assert !is_write_property(frame.view_of()) }
+}
+
+test "an answer that cannot be read is not a refusal: the piece may have been written" {
+    let (word, frames) = schedule_written(.Garbled, narrow_device(), working_schedule(), .Week)
+    assert word == "1: unconfirmed, 2: not sent, 3: not sent, 4: not sent, 5: not sent, 6: not sent, 7: not sent"
     assert frames.len() == 1
 }
 

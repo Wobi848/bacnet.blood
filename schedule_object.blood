@@ -1,6 +1,6 @@
 /// The Schedule and Calendar objects as typed values (ASHRAE 135, clauses 12.9 and 12.24, BACnetDailySchedule,
 /// BACnetSpecialEvent, BACnetTimeValue and BACnetDeviceObjectPropertyReference of clause 21), read from the values a device
-/// sends. It knows no network; `Client.read_schedule` and `Client.read_calendar` fill them. Nothing of it is written.
+/// sends. It knows no network; `Client.read_schedule` and `Client.read_calendar` fill them, and `Client.write_schedule` and `Client.write_calendar` write them back.
 namespace bacnet
 
 /// The object type numbers and the properties of the two objects.

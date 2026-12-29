@@ -93,7 +93,10 @@ test "a range that ends before it starts, and a week and day that do not exist, 
     let open = ExceptionPeriod.Dates(.Range(DateRange { start: CalendarDate { year: 126, month: 12, day: 25, weekday: 255 }, end: CalendarDate { year: 255, month: 255, day: 255, weekday: 255 } }))
     assert refused(event_with(open, 3), .Exceptions) == .None
     assert refused(event_with(.Dates(.WeekAndDay(WeekAndDay { month: 13, week_of_month: 6, weekday: 7 })), 3), .Exceptions) == .None
-    assert refused(event_with(.Dates(.WeekAndDay(WeekAndDay { month: 255, week_of_month: 7, weekday: 1 })), 3), .Exceptions) == Some_fault(.DateDoesNotExist)
+    // the codes 7 to 9 are the seven days before the last seven and so on: valid to write back what was read
+    for week in 7..=9 { assert refused(event_with(.Dates(.WeekAndDay(WeekAndDay { month: 255, week_of_month: week.to_u8(), weekday: 1 })), 3), .Exceptions) == .None }
+    assert refused(event_with(.Dates(.WeekAndDay(WeekAndDay { month: 255, week_of_month: 10, weekday: 1 })), 3), .Exceptions) == Some_fault(.DateDoesNotExist)
+    assert refused(event_with(.Dates(.WeekAndDay(WeekAndDay { month: 255, week_of_month: 0, weekday: 1 })), 3), .Exceptions) == Some_fault(.DateDoesNotExist)
     assert refused(event_with(.Dates(.WeekAndDay(WeekAndDay { month: 255, week_of_month: 1, weekday: 0 })), 3), .Exceptions) == Some_fault(.DateDoesNotExist)
 }
 
@@ -195,4 +198,25 @@ test "the error says where the fault is, in words" {
     assert fault_at(23, .Some(1), .None, .DateDoesNotExist).show() == "date-list, element 1: a date that cannot exist"
     assert fault_at(123, .None, .None, .NotSevenDays).show() == "weekly-schedule: a week has seven days"
     assert fault_at(123, .None, .None, .NotComplete).show() == "weekly-schedule: not read whole, so writing it back would delete what could not be read"
+}
+
+test "the effective period is written whatever the types of the values elsewhere, a part that holds values is not" {
+    let schedule = working_schedule()
+    schedule.effective_period = .Some(DateRange { start: christmas(), end: christmas() })
+    schedule.weekly[2] = [change_at(6, 0, Value.Unsigned(1))]
+    assert refused(schedule, .EffectivePeriod) == .None
+    for part in [SchedulePart.Week, SchedulePart.Day(1), SchedulePart.Exceptions] {
+        assert refused(schedule, part) is .Some(Error.InvalidSchedule { fault: ScheduleFault.MixedTypes, .. })
+    }
+}
+
+test "a text that holds the replacement character is not written back, wherever it stands" {
+    let schedule = working_schedule()
+    schedule.weekly = [[change_at(6, 0, Value.Text("ok"))], [change_at(6, 0, Value.Text("a\u{fffd}b"))], [], [], [], [], []]
+    assert refused(schedule, .Day(1)) == .None
+    assert refused(schedule, .Day(2)) == .Some(fault_at(123, .Some(2), .Some(1), .TextWasReplaced))
+    schedule.weekly[1] = []
+    schedule.default_value = .Some(Value.Text("\u{fffd}"))
+    assert refused(schedule, .DefaultValue) == .Some(fault_at(174, .None, .None, .TextWasReplaced))
+    assert Error.InvalidSchedule { fault: .TextWasReplaced, property: 174, element: .None, change: .None }.show().len() > 20
 }

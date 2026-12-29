@@ -2,7 +2,9 @@
 /// found before anything is sent and named by their place (`Error.InvalidSchedule`). It knows no network.
 namespace bacnet
 
-priv const LAST_WEEK_OF_MONTH: u8 = 6
+/// The week-of-month codes of clause 21: 1 to 5 the numbered weeks, 6 the last seven days, and in newer editions 7 to 9 the
+/// seven days before them and so on. `Schedule.value_at` leaves 7 to 9 undecided; they are valid to write back what was read.
+priv const LAST_WEEK_OF_MONTH: u8 = 9
 priv const LAST_MONTH_OF_YEAR: u8 = 12
 priv const LAST_DAY_OF_MONTH: u8 = 31
 /// A year in which February has 29 days, for a date that does not say its year.
@@ -25,6 +27,7 @@ priv fn spot_error(spot: Spot, fault: ScheduleFault) -> Error {
 
 /// The octets of a value of a change or a default, or the fault that it cannot be written.
 priv fn change_value_octets(value: Value, spot: Spot) -> Vec<u8> fails { Error } {
+    if value is .Text(text) && std.text.contains(text, "\u{fffd}") { fail spot_error(spot, .TextWasReplaced) }
     let octets = std.bytes.Bytes.new()
     match try push_value(mut octets, value) {
         .Ok(_) => {}

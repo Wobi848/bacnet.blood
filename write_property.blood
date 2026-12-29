@@ -23,7 +23,9 @@ pub enum WriteOutcome {
 /// a write is never segmented), or when the device is the address of a broadcast or of a whole network
 /// (`Error.OutOfRange`). The request is always one frame to one device, never a broadcast.
 ///
-/// A device that refuses fails as `Error.Device`, `Error.Rejected` or `Error.Aborted`. A device that does not
+/// A device that refuses fails as `Error.Device`, `Error.Rejected` or `Error.Aborted`: it says it did not write (an Abort ends
+/// the transaction, and the standard does not promise for every reason that nothing was done first). An answer that cannot be
+/// read fails as another `Error` and says nothing of whether it was written. A device that does not
 /// answer is `WriteOutcome.Unconfirmed`, not an error: the write may have been done. A write is sent
 /// `Options.write_attempts` times, once unless the caller says more, always with the same invoke ID; see there
 /// for why. Only a SimpleACK from the device's address with that invoke ID counts as `Accepted`.

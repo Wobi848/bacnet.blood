@@ -1,5 +1,5 @@
-/// Reading Schedule and Calendar objects: `Client.read_schedule` and `Client.read_calendar`. They only read; nothing of a
-/// schedule is written (see docs/schedules.md).
+/// Reading Schedule and Calendar objects: `Client.read_schedule` and `Client.read_calendar`. They only read; writing is in
+/// `write_schedules.blood` (see docs/schedules.md).
 namespace bacnet
 
 /// How many list elements one ReadRange asks for; halved when the device cannot send that many.

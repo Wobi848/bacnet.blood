@@ -1,7 +1,11 @@
 /// A device in memory that answers the WriteProperty requests of a schedule or a calendar, the way the test says, and reads
-/// as `Wire.Scheduled(.Whole)` does. It keeps nothing: what is written is read from the frames that `Wire.Recorded` notes,
+/// as `Wire.Scheduled(.Bare)` does, except that it says its Exception_Schedule has three elements (the length of an array is
+/// read before it is written in pieces). It keeps nothing: what is written is read from the frames that `Wire.Recorded` notes,
 /// and a read after a write gives what it gave before.
 namespace bacnet
+
+/// How many exceptions the device says it holds.
+const HELD_EXCEPTIONS: u64 = 3
 
 /// What the device does with a write.
 @derive(Copy, Eq)
@@ -16,12 +20,17 @@ pub enum SimWriter {
     SilentAtIndex(u32)
     /// Answers no write at all.
     Silent
+    /// Answers every write with a SimpleACK for another service: an answer that cannot be used.
+    Garbled
+    /// Accepts every write and answers no read: the length of an array cannot be had.
+    Unreadable
 }
 
 /// The array index that a WriteProperty names (the context tag 2 after the property), when there is one. The properties
 /// written here have numbers of one octet.
 priv fn sim_written_index(frame: [u8]) -> Option<u32> {
     let start = apdu_start(frame)
+    if frame.len() <= start + 12 { return .None }
     let tag = frame[start + 11]
     if tag & 0xf8 != 0x28 { return .None }
     .Some(number_at(frame, start + 12, (tag & 7).to_u64()).to_u32())
@@ -36,6 +45,8 @@ priv fn sim_write_answer(behaviour: SimWriter, frame: [u8]) -> Option<Vec<u8>> {
         .RefusesIndex(refused) => if index == .Some(refused) { .Some(write_error(invoke, 2, 40)) } else { .Some(simple_ack(invoke, 15)) }
         .SilentAtIndex(silent) => if index == .Some(silent) { .None } else { .Some(simple_ack(invoke, 15)) }
         .Silent => .None
+        .Garbled => .Some(simple_ack(invoke, 12))
+        .Unreadable => .Some(simple_ack(invoke, 15))
     }
 }
 
@@ -53,7 +64,10 @@ pub layer Wire.ScheduleWriter(behaviour: SimWriter): Wire {
         std.sync.Shared.with_mutex<WriterState, ()>(state) { mut memory =>
             if is_write_property(frame) && to == plant_address() {
                 if sim_write_answer(behaviour, frame) is .Some(answer) { memory.inbox.push(Datagram { from: to, frame: answer.clone() }) }
-            } else if sim_schedule_answers(.Bare, frame, mut memory.date_reads) is .Some(answer) {
+            } else if is_read_property(frame) && behaviour != .Unreadable && frame[apdu_start(frame) + 10] == 38 && sim_written_index(frame) == .Some(0) {
+                let object = ObjectId.from_bits(number_at(frame, apdu_start(frame) + 5, 4).to_u32())
+                memory.inbox.push(Datagram { from: to, frame: complex_ack(invoke_of(frame), object, 38, .Some(0), sim_unsigned(HELD_EXCEPTIONS).view_of(), .None) })
+            } else if behaviour != .Unreadable && sim_schedule_answers(.Bare, frame, mut memory.date_reads) is .Some(answer) {
                 memory.inbox.push(Datagram { from: to, frame: answer.clone() })
             }
         }

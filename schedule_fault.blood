@@ -27,6 +27,9 @@ pub enum ScheduleFault {
     MixedTypes
     /// A value that cannot be written (`Unwritable` says why).
     Value(Unwritable)
+    /// A text that holds U+FFFD, the character that stands for octets that were no valid UTF-8 when the text was read: writing
+    /// it would put the replacement character in the device in place of the octets that were there.
+    TextWasReplaced
     /// The week does not have seven days.
     NotSevenDays
     /// A day that is not 1 (Monday) to 7 (Sunday).
@@ -54,6 +57,7 @@ pub fn ScheduleFault.show(fault: ScheduleFault) -> str {
         .RangeEndsBeforeItStarts => "a range of dates that ends before it starts"
         .MixedTypes => "values of more than one type in one schedule"
         .Value(what) => "a value that cannot be written: ${what.show()}"
+        .TextWasReplaced => "a text that holds U+FFFD: its octets were no valid UTF-8 when it was read, and writing it back would change it"
         .NotSevenDays => "a week has seven days"
         .NoSuchDay => "a day of the week is 1 (Monday) to 7 (Sunday)"
         .NoSuchException => "the schedule has no such exception to replace"
