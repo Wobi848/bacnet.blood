@@ -1,0 +1,35 @@
+/// The `events` command: listens for the event notifications that one device sends, for a time, and writes a line for each.
+/// It does not make the device send them: the device sends only to the recipients in its own configuration (docs/alarms.md).
+namespace bacnet_reader
+
+/// The time stamp, the object, the event type, the states, the priority, the notify type, whether it needs an
+/// acknowledgement, the message and the event values.
+priv fn event_row(event: bacnet.EventNotification) -> Vec<str> {
+    let from = if event.from_state is .Some(state) { state.show() } else { "unknown" }
+    let acknowledgement = if event.ack_required is .Some(needed) { if needed { "acknowledgement required" } else { "no acknowledgement" } } else { "" }
+    [event.time_stamp.show(), event.object.show(), bacnet.event_type_name(event.event_type), "$from -> ${event.to_state.show()}", "priority ${event.priority}", event.notify_type.show(), acknowledgement, (event.message ?? "").clone(), event.values.show()]
+}
+
+/// Listens for `seconds`, for the notifications of `process` from the device at `address`.
+priv fn listen_for_events(address: str, process: u32, seconds: u64, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    if seconds == 0 || seconds > MAX_WAIT_SECONDS { return complain("--seconds is 1 to $MAX_WAIT_SECONDS") }
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        client.accept_events(device, process)
+        let end = std.sys.Clock.now().saturating_add(seconds * NANOS_PER_SECOND)
+        let heard: u64 = 0
+        loop {
+            let now = std.sys.Clock.now()
+            if now >= end { break }
+            if client.next_event(end - now)? is .Some(event) {
+                write_row(event_row(event))?
+                heard += 1
+            }
+        }
+        std.sys.Stdio.eprintln("$heard event notification(s) in $seconds seconds")
+        0
+    }
+}

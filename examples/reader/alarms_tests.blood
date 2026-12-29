@@ -1,0 +1,36 @@
+namespace bacnet_reader
+
+fn sample_alarm(state: bacnet.EventState, acknowledged: bacnet.TransitionFlags) -> bacnet.EventSummary {
+    let times = bacnet.TransitionTimes { to_off_normal: bacnet.TimeStamp.Sequence(1), to_fault: bacnet.TimeStamp.Sequence(2), to_normal: bacnet.TimeStamp.Sequence(3) }
+    bacnet.EventSummary { object: bacnet.ObjectId.from_bits(5), state, acknowledged, time_stamps: .Some(times), notify_type: .None, enabled: .None, priorities: .None }
+}
+
+priv fn flags(to_off_normal: bool, to_fault: bool, to_normal: bool) -> bacnet.TransitionFlags {
+    bacnet.TransitionFlags { to_off_normal, to_fault, to_normal }
+}
+
+test "a row names the object, the state, since when, the acknowledgement and the name" {
+    let row = alarm_row(sample_alarm(.HighLimit, flags(false, true, true)), "Zone 1")
+    assert row == ["analog-input 5", "high-limit", "#1", "unacknowledged: to-off-normal", "Zone 1"]
+}
+
+test "the time is that of the transition into the state the object is in" {
+    assert since_of(sample_alarm(.Fault, flags(true, true, true))) == "#2"
+    assert since_of(sample_alarm(.Normal, flags(true, true, true))) == "#3"
+    assert since_of(sample_alarm(.OffNormal, flags(true, true, true))) == "#1"
+    assert since_of(sample_alarm(.Other { number: 9 }, flags(true, true, true))) == ""
+}
+
+test "an alarm from GetAlarmSummary has no time, and says so by leaving it empty" {
+    let alarm = bacnet.EventSummary { object: bacnet.ObjectId.from_bits(5), state: .OffNormal, acknowledged: flags(true, true, true), time_stamps: .None, notify_type: .None, enabled: .None, priorities: .None }
+    assert alarm_row(alarm, "")[2] == "" && alarm_row(alarm, "")[3] == "acknowledged"
+}
+
+test "the transition to acknowledge is the one named or the only one that is open, never a choice between several" {
+    let one = sample_alarm(.HighLimit, flags(false, true, true))
+    assert (try transition_to_acknowledge(one, .None)) is .Ok(bacnet.Transition.ToOffNormal)
+    assert (try transition_to_acknowledge(one, .Some("to-fault"))) is .Ok(bacnet.Transition.ToFault)
+    assert (try transition_to_acknowledge(one, .Some("fault"))) is .Err(_)
+    assert (try transition_to_acknowledge(sample_alarm(.HighLimit, flags(false, false, true)), .None)) is .Err(_)
+    assert (try transition_to_acknowledge(sample_alarm(.HighLimit, flags(true, true, true)), .None)) is .Err(_)
+}

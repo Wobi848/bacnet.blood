@@ -5,7 +5,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000
 /// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
 const MAX_WAIT_SECONDS: u64 = 3600
 
-/// Finds BACnet/IP devices and reads their objects. It writes only what `write` and `release` are told to, and only with `--yes`.
+/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `release` and `acknowledge` are told to, and only with `--yes`.
 @derive(cli.Command)
 pub enum Command {
     /// List the devices that answer a bacnet.search
@@ -152,6 +152,45 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
+    /// List the objects of a device that are in an alarm or have an alarm to acknowledge: state, since when, acknowledged or not, name
+    Alarms {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Listen for the event notifications that a device sends to this address, for --seconds. The device has to have this address in its recipient list: this does not put it there
+    Events {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(help: "The process identifier of the device's recipient entry for this address")
+        process: Option<u32>
+        @cli.Command(help: "How long to listen, at most 3600", default: "60")
+        seconds: u64
+        @cli.Command(help: "Own address to send from, which is the address in the device's recipient list", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Acknowledge a transition of an alarm, in the name given with --name; sends only with --yes
+    Acknowledge {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The object: TYPE,INSTANCE with the type as a name (analog-input,1) or a number (0,1)")
+        object: str
+        @cli.Command(help: "Who acknowledges: the name of a person or a program, which the device keeps")
+        name: Option<str>
+        @cli.Command(help: "Which transition: to-off-normal, to-fault or to-normal; left out, the only one that is not acknowledged")
+        transition: Option<str>
+        @cli.Command(help: "Really acknowledge. Without it nothing is sent: the command reads and says what it would send")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
     /// List the objects of the device at an address, with name and present value
     Read {
         @cli.Command(positional: true, help: "IP address of the device")
@@ -190,6 +229,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             .Release { address, object, priority, yes, bind, port } => return release_property(address, object, priority, yes, bind, port)?
             .Trend { address, object, last, bind, port } => return show_trend(address, object, last, bind, port)?
             .Watch { address, object, seconds, lifetime, unconfirmed, bind, port } => return watch_object(address, object, seconds, lifetime, unconfirmed, bind, port)?
+            .Alarms { address, bind, port } => return show_alarms(address, bind, port)?
+            .Events { address, process, seconds, bind, port } => {
+                let .Some(number) = process else { return complain("--process is the process identifier of the recipient entry in the device; it is never guessed") }
+                return listen_for_events(address, number, seconds, bind, port)?
+            }
+            .Acknowledge { address, object, name, transition, yes, bind, port } => return acknowledge_alarm(address, object, name, transition, yes, bind, port)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
         }
         0
