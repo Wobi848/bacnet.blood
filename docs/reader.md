@@ -34,6 +34,10 @@ bacnet_reader trend ADDRESS TYPE,INSTANCE [--last N] [--bind IP] [--port N]
 # --overwrite; a longer file than --max-octets is refused (docs/files.md)
 bacnet_reader file ADDRESS file,N [--output FILE] [--overwrite] [--max-octets N] [--bind IP] [--port N]
 
+# write a local file into a File object, from --start (default 0) or at the end with --append; writes only with --yes. For a
+# record file each line is one record. A write that stops in the middle leaves a mixed file (docs/files.md)
+bacnet_reader write-file ADDRESS file,N INPUT [--start N | --append] [--max-octets N] [--yes] [--bind IP] [--port N]
+
 # follow one object (SubscribeCOV): a line for each notification, "property=value" with the name of the property and its value in words; ends after --seconds or at Ctrl-C
 # and cancels the subscription, which it renews at half of --lifetime (seconds, default 300); --property (a name or a number) follows only that
 # property (SubscribeCOVProperty), --increment says how far its value has to move; a device without that service refuses (docs/cov.md)
@@ -126,7 +130,7 @@ bacnet_reader write-many ADDRESS WRITE... [--priority N] [--yes] [--bind IP] [--
 
 ## Writing
 
-`write` and `release` change a device, so they ask first. Without `--yes` they read the property, print one line
+`write` and `release` change a device, so they ask first (as `write-file` does, [files](files.md#from-the-command-line)). Without `--yes` they read the property, print one line
 `will write`, the object, the property, the value and the priority, say on stderr that nothing was written, and stop.
 With `--yes` they write, then print `before`, `accepted` and `after` (the value read again after the write), one line each.
 

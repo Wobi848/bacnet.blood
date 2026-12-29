@@ -33,6 +33,8 @@ pub struct SimFile {
     lost_after: u64
     /// Writes after so many are refused.
     refused_after: u64
+    /// It answers an appending write with the start it was asked, -1, as the server of bacnet-stack does.
+    echoes_append: bool
 }
 
 /// A file of `length` octets with stream access.
@@ -40,7 +42,7 @@ pub fn sim_file(length: u64) -> SimFile {
     let octets: Vec<u8> = []
     for i in 0..length { octets.push((i % 251).to_u8()) }
     let records: Vec<Vec<u8>> = []
-    SimFile { octets, records, by_record: false, page: 1_000_000, abort_above: 1_000_000, endless: false, empty: false, shifted: 0, extra: 0, swapped: false, refuses: false, silent: false, segments: 0, lost_after: 1_000_000, refused_after: 1_000_000 }
+    SimFile { octets, records, by_record: false, page: 1_000_000, abort_above: 1_000_000, endless: false, empty: false, shifted: 0, extra: 0, swapped: false, refuses: false, silent: false, segments: 0, lost_after: 1_000_000, refused_after: 1_000_000, echoes_append: false }
 }
 
 /// A file of `count` records with record access: record `i` is `i % 7` octets of the value `i`.

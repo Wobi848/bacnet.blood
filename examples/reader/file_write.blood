@@ -1,0 +1,99 @@
+/// The `write-file` command: a local file into the file of a File object, only with `--yes`. Without it the command
+/// reads how the file is accessed and how large it is, says what it would write and writes nothing.
+namespace bacnet_reader
+
+/// The `write-file` command; returns the exit code: 1 unless the whole content was accepted.
+priv fn write_file(link: Link, object: str, input: str, start: Option<u32>, append: bool, max_octets: u64, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    try {
+        let .Some(file) = bacnet.ObjectId.parse(object) else { fail Refusal { reason: NOT_AN_OBJECT } }
+        if file.kind() != FILE_OBJECT_TYPE { fail Refusal { reason: NOT_A_FILE } }
+        let from = start_of(start, append)?
+        let content = local_content(input, max_octets)?
+        send_content(link, file, from, content, yes)?
+    } catch {
+        Refusal { reason } => complain(reason)
+        _ => ?
+    }
+}
+
+/// Where the write begins, by `--start` and `--append`.
+priv fn start_of(start: Option<u32>, append: bool) -> bacnet.FileStart fails { Refusal } {
+    if !append { return bacnet.FileStart.At(start ?? 0) }
+    if start is .Some(_) { fail Refusal { reason: "--start and --append both say where to write; give one of them" } }
+    bacnet.FileStart.Append
+}
+
+/// The octets of the local file, of which there has to be at least one and at most `max_octets`.
+priv fn local_content(path: str, max_octets: u64) -> Vec<u8> needs { std.sys.Fs } fails { Refusal } {
+    try {
+        let content = std.sys.Fs.read_regular_bounded(path, max_octets)?.view_of().to_vec()
+        if content.is_empty() { fail Refusal { reason: "$path is empty: there is nothing to write" } }
+        content
+    } catch {
+        std.sys.IoError { kind, .. } => fail Refusal { reason: "cannot read $path (--max-octets is $max_octets): $kind" }
+        _ => ?
+    }
+}
+
+/// The lines of `content`, each without its line break: the records of a record file.
+priv fn records_of(content: [u8]) -> Vec<Vec<u8>> {
+    let records: Vec<Vec<u8>> = []
+    let first: u64 = 0
+    for at in 0..content.len() {
+        if content[at] != LINE_BREAK { continue }
+        records.push(content[first..at].to_vec())
+        first = at + 1
+    }
+    if first < content.len() { records.push(content[first..content.len()].to_vec()) }
+    records
+}
+
+/// Says what would be written, writes it when `yes`, and says how far it came.
+priv fn send_content(link: Link, file: bacnet.ObjectId, from: bacnet.FileStart, content: Vec<u8>, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
+    let own = std.sys.Ipv4Addr.parse(link.bind)?
+    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let by_record = is_record_file(mut client, device, file)?
+        let records: Vec<Vec<u8>> = if by_record { records_of(content.view_of()) } else { [] }
+        let total = if by_record { records.len() } else { content.len() }
+        let unit = if by_record { "records" } else { "octets" }
+        let place = if from is .At(position) { "from $position" } else { "at the end" }
+        write_row(["will write", file.show(), "$total $unit", place])?
+        write_row(["before", "file-size", file_size(mut client, device, file)])?
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
+            return 0
+        }
+        let report = if by_record { client.write_record_file(device, file, from, records)? } else { client.write_file(device, file, from, content.view_of())? }
+        write_row(report_fields(report, total, unit))?
+        write_row(["after", "file-size", file_size(mut client, device, file)])?
+        if report.state == bacnet.PieceState.Accepted { return 0 }
+        std.sys.Stdio.eprintln("bacnet_reader: the write stopped: the file in the device may now hold a part of the new content and a part of the old")
+        1
+    }
+}
+
+/// The File_Size of the file in words, or why it could not be read: it is shown, never relied on.
+priv fn file_size(mut client: bacnet.Client, device: bacnet.Device, file: bacnet.ObjectId) -> str needs { bacnet.Wire } {
+    try {
+        bacnet.Value.show_list(client.read(device, file, bacnet.PROPERTY_FILE_SIZE, .None)?)
+    } catch {
+        std.sys.IoError { .. } => "(network error)"
+        error => "(cannot be read: ${error.show()})"
+    }
+}
+
+/// The line that says how far a write of `total` octets or records came.
+priv fn report_fields(report: bacnet.FileWriteReport, total: u64, unit: str) -> Vec<str> {
+    let fields: Vec<str> = ["written", "${report.written} of $total $unit"]
+    if report.position is .Some(position) { fields.push("from $position") }
+    match report.state {
+        .Accepted => {}
+        .Unconfirmed => fields.push("${report.unsettled} $unit not known: the write may or may not have been done")
+        .Refused(error) => fields.push("${report.unsettled} $unit refused: ${error.show()}")
+        .NotSent => fields.push("${report.unsettled} $unit not sent")
+    }
+    fields
+}

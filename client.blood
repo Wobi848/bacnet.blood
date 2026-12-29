@@ -1,5 +1,5 @@
 /// Searches for devices, reads from them and writes to them, over any `Wire`. A request that writes is sent only
-/// when the caller calls `Client.write` or `Client.release`.
+/// when the caller calls a function that writes (`Client.write`, `Client.write_file` and their neighbours).
 namespace bacnet
 
 priv const DEFAULT_TIMEOUT_NS: u64 = NANOS_PER_SECOND

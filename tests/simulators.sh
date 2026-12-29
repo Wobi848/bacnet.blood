@@ -18,8 +18,8 @@
 #                      exceptions, the value now, a Saturday that bacnetio writes to its plant
 #   tests/clock.sh     setting the clock of both reference devices (TimeSynchronization and UTCTimeSynchronization), read back by
 #                      bacnetio
-#   tests/files.sh     reading the file of both reference devices (AtomicReadFile), compared octet by octet with what
-#                      bacnetio reads
+#   tests/files.sh     reading and writing the file of both reference devices (AtomicReadFile, AtomicWriteFile),
+#                      compared octet by octet with what bacnetio reads; the files are put back
 #   tests/cov.sh       subscriptions (SubscribeCOV) with both reference devices: changes are reported, the
 #                      subscription is renewed and cancelled; one property (SubscribeCOVProperty) at the plant, and the
 #                      refusal of bacnet-stack

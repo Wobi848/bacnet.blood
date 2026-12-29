@@ -8,10 +8,21 @@ priv const FILE_OBJECT_TYPE: u32 = 10
 priv const RECORD_ACCESS: u64 = 0
 priv const STREAM_ACCESS: u64 = 1
 priv const LINE_BREAK: u8 = 0x0a
+priv const NOT_AN_OBJECT: str = "the object is TYPE,INSTANCE, for example file,1 or 10,1"
+priv const NOT_A_FILE: str = "that is no File object: the object is file,INSTANCE"
+
+/// Whether the File object `file` is read and written by record; else it is by position in octets.
+priv fn is_record_file(mut client: bacnet.Client, device: bacnet.Device, file: bacnet.ObjectId) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error, Refusal } {
+    let method = client.read(device, file, bacnet.PROPERTY_FILE_ACCESS_METHOD, .None)?
+    if method.len() != 1 || !(method[0] is .Enumerated(_)) { fail Refusal { reason: "the device does not say how the file is accessed" } }
+    if method[0] is .Enumerated(number) && number == RECORD_ACCESS { return true }
+    if method[0] is .Enumerated(number) && number == STREAM_ACCESS { return false }
+    fail Refusal { reason: "the device names a way of access that is neither record nor stream" }
+}
 
 priv fn read_file(link: Link, object: str, output: Option<str>, overwrite: bool, max_octets: u64) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let .Some(file) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example file,1 or 10,1") }
-    if file.kind() != FILE_OBJECT_TYPE { return complain("that is no File object: the object is file,INSTANCE") }
+    let .Some(file) = bacnet.ObjectId.parse(object) else { return complain(NOT_AN_OBJECT) }
+    if file.kind() != FILE_OBJECT_TYPE { return complain(NOT_A_FILE) }
     // before anything is asked of the device
     if output is .Some(path) && !overwrite && is_there(path) { return complain("$path is there already; --overwrite replaces it") }
     let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
@@ -19,10 +30,13 @@ priv fn read_file(link: Link, object: str, output: Option<str>, overwrite: bool,
     provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
         let client = bacnet.Client.new()
         let device = client.identify(target)?
-        let method = client.read(device, file, bacnet.PROPERTY_FILE_ACCESS_METHOD, .None)?
-        if method.len() != 1 || !(method[0] is .Enumerated(_)) { return complain("the device does not say how the file is accessed") }
-        let by_record = method[0] is .Enumerated(number) && number == RECORD_ACCESS
-        if !by_record && !(method[0] is .Enumerated(number) && number == STREAM_ACCESS) { return complain("the device names a way of access that is neither record nor stream") }
+        let by_record = false
+        try {
+            by_record = is_record_file(mut client, device, file)?
+        } catch {
+            Refusal { reason } => return complain(reason)
+            _ => ?
+        }
         let content: Vec<u8> = []
         let records: u64 = 0
         let fits = try {

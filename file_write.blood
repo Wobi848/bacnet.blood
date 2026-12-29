@@ -11,8 +11,9 @@ priv const RECORD_OVERHEAD: u64 = 4
 /// What a write of one piece came to when the device could be asked; a device that refused it is an `Error`.
 @derive(Copy, Eq)
 pub enum FileWriteOutcome {
-    /// The device did it, and says it wrote at this octet or record, counting from 0.
-    Written(u64)
+    /// The device did it, and says it wrote at this octet or record, counting from 0; `.None` when it appended and
+    /// answered with the start -1 of the request instead of a position (the server of bacnet-stack does).
+    Written(Option<u64>)
     /// Every attempt went unanswered. The write is NOT known to have failed: read the file before writing again.
     Unconfirmed
 }
@@ -23,7 +24,7 @@ pub enum FileWriteOutcome {
 pub struct FileWriteReport {
     /// How many octets (records) of the content, from its beginning, the device said it wrote.
     pub written: u64
-    /// Where the device put the first piece; `.None` when it accepted none.
+    /// Where the device put the first piece; `.None` when it accepted none or did not say where.
     pub position: Option<u64>
     /// `Accepted`: all of it is written. `Unconfirmed` or `Refused`: what became of the piece after `written`; nothing
     /// after it was sent. `NotSent` does not occur.
@@ -126,14 +127,15 @@ priv fn file_piece(device: Device, file: ObjectId, start: FileStart, content: Fi
 }
 
 /// Sends one piece. What the device says is not trusted: the answer must be of the same access method and name the
-/// position asked for, or any position that exists when the piece was appended.
+/// position asked for; for a piece that was appended any position, or -1 for none.
 priv fn send_file_piece(mut client: Client, device: Device, piece: FileWritePiece) -> FileWriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
     let request = Request.FileWrite { parameters: piece.parameters.clone(), append: piece.start == FileStart.Append }
     match move exchange(mut client, device, request)? {
         .File(.Position { by_record, start }) => {
-            let asked = if piece.start is .At(position) { start == position.to_i64() } else { start >= 0 }
+            let asked = if piece.start is .At(position) { start == position.to_i64() } else { start >= APPEND_POSITION }
             if by_record != piece.by_record || !asked { fail Error.BadMessage { why: "the device names another place than the one written to" } }
-            FileWriteOutcome.Written(start.cast_unsigned())
+            let position: Option<u64> = if start == APPEND_POSITION { .None } else { .Some(start.cast_unsigned()) }
+            FileWriteOutcome.Written(position)
         }
         .Failed(Error.NoAnswer) => FileWriteOutcome.Unconfirmed
         .Failed(error) => fail error
@@ -149,7 +151,7 @@ priv fn send_file_pieces(mut client: Client, device: Device, pieces: Vec<FileWri
         let state = try {
             match send_file_piece(mut client, device, piece)? {
                 .Written(at) => {
-                    position = .Some(at)
+                    position = at
                     PieceState.Accepted
                 }
                 .Unconfirmed => PieceState.Unconfirmed

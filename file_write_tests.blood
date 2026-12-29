@@ -24,7 +24,8 @@ priv fn report_word(report: FileWriteReport) -> str {
 
 priv fn outcome_word(outcome: FileWriteOutcome) -> str {
     match outcome {
-        .Written(position) => "written at $position"
+        .Written(.Some(position)) => "written at $position"
+        .Written(.None) => "written"
         .Unconfirmed => "unconfirmed"
     }
 }
@@ -131,6 +132,20 @@ test "one piece is written where it was asked to, and at the end with Append" {
         assert held_octets(mut client) == b"\x00\x01\x02\x03abc\x07\x08\x09xy".to_vec()
     }
     assert write_frames(move log).len() == 2
+}
+
+test "a device that answers an append with the start -1 has written it, and names no position" {
+    let file = sim_file(3)
+    file.echoes_append = true
+    provide { Wire.Filer(file) } {
+        let client = Client.new()
+        let device = file_device(.Some(206))
+        assert piece_of(mut client, device, file_object(), .Append, b"a") == "written"
+        assert whole_report(mut client, device, .Append, patterned(300).view_of()) == "300 written, accepted 0"
+        assert held_octets(mut client).len() == 304
+        // for a write at a position, -1 is another place
+        assert piece_of(mut client, device, file_object(), .At(1), b"a") == "written at 1"
+    }
 }
 
 test "records are written by record, one piece or whole" {

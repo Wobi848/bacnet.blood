@@ -52,7 +52,7 @@ priv fn apply_write(mut file: SimFile, frame: [u8]) -> Vec<u8> {
     }
     let out = std.bytes.Bytes.new()
     out.push_byte(if by_record != file.swapped { 0x1c } else { 0x0c })
-    out.push_u32_be((start + file.shifted).to_u32())
+    out.push_u32_be(if asked < 0 && file.echoes_append { std.u32.MAX } else { (start + file.shifted).to_u32() })
     std.bytes.Bytes.into_vec(move out)
 }
 
