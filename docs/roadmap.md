@@ -60,6 +60,35 @@ server built, so the reader's `routers` is checked against a router made of `soc
 standard's bytes in the unit tests. Building the router program of bacnet-stack (run only, its source not read)
 is a task for whoever has the build.
 
+## After these milestones
+
+In this order, after the milestones of the table above:
+
+1. **Names instead of numbers**: the properties most objects have (description, units, status flags and so on),
+   engineering units and the states of the standard, so that a program shows `°C` and not `62`.
+2. **Writing schedules** and calendars.
+3. **WritePropertyMultiple**: several values in one request.
+4. **Setting the time** of devices (TimeSynchronization, UTCTimeSynchronization).
+5. **Event logs**, read like trend logs.
+
+A try with **real devices** on a test setup comes as soon as there is one, whatever is being built then: so far
+everything has been checked against simulators only.
+
+Later, in no order yet:
+
+- restarting a device and silencing it (ReinitializeDevice, DeviceCommunicationControl)
+- creating and deleting objects
+- reading and writing files (AtomicReadFile, AtomicWriteFile), which the backup of a controller needs
+- COV of a single property (SubscribeCOVProperty)
+- reaching a device behind a router without naming the router
+- IPv6
+
+Big pieces, each with a plan of its own first:
+
+- **Being a device**: offering values of one's own to the network (a server). `bacnet.Fake` is a start for it.
+- **MS/TP** over a serial port: whether plain Blood is exact enough in time has to be tried first.
+- **BACnet/SC**: waits until Blood's TLS takes client certificates. The library stays plain Blood, without C.
+
 ## Tests
 
 - Unit tests with byte sequences from the standard, cut-off, hostile and random input. A frame from
