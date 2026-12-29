@@ -75,8 +75,7 @@ pub fn Fake.add_device(fake: Fake, instance: u32, name: str) -> Device fails { E
     }?
 }
 
-/// The handle's own kind of mistake: the device is not one of this fake (or was never added), or the object is
-/// there already, or a value cannot be written. Nothing is changed.
+/// Where the device is among the devices of the fake, or `.None` when it is not one of them (or was never added).
 priv fn device_place(state: FakeState, device: Device) -> Option<u64> {
     for place in 0..state.devices.len() {
         if state.devices[place].id == device.id { return .Some(place) }
@@ -90,13 +89,11 @@ priv fn check_writable(values: Vec<Value>) fails { Error } {
     for value in values { push_value(mut scratch, value)? }
 }
 
+/// Applies `change` to the device in place: a change that fails has to fail before it changes anything.
 priv fn add_to_device(fake: Fake, device: Device, change: |mut FakeDevice| -> Result<(), Error>) fails { Error } {
     std.sync.Shared.with_mutex<FakeState, Result<(), Error>>(fake.state) { mut state =>
         let .Some(place) = device_place(state, device) else { return .Err(Error.OutOfRange) }
-        let working = state.devices[place].clone()
-        let outcome = change(mut working)
-        if outcome is .Ok(_) { state.devices[place] = working }
-        outcome
+        change(mut state.devices[place])
     }?
 }
 

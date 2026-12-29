@@ -1,0 +1,71 @@
+/// Requests that are cut, repeated, flipped or random, sent to the devices of `Fake`: nothing may trap or hang, the fake
+/// keeps answering, and the identity of a device stays what it was. The seeds are fixed, so a failure can be run again.
+namespace bacnet
+
+const MUTATED_REQUEST_SEEDS: u64 = 1500
+
+/// A fake with a plant, a device with a small APDU and thirty sensors, a slow one and a silent one.
+fn busy_network(fake: Fake) -> Vec<Device> fails { Error } {
+    let plant = fake.add_device(1001, "AHU-01")?
+    fake.add_commandable(plant, object_of(1, 1), "Heating valve", Value.Real(10.0))?
+    fake.add_object(plant, object_of(2, 4), "Setpoint", Value.Real(20.0))?
+    fake.set_property(plant, object_of(2, 4), 99, [Value.Date { year: 126, month: 12, day: 28, weekday: 1 }])?
+    fake.add_object(plant, object_of(13, 1), "Mode", Value.Unsigned(1))?
+    fake.set_property(plant, object_of(13, 1), PROPERTY_STATE_TEXT, [Value.Text("Off"), Value.Text("On")])?
+    let small = device_with_sensors(fake, 30)?
+    fake.set_behaviour(small, .SmallApdu(50))?
+    let slow = fake.add_device(22, "Slow")?
+    fake.set_behaviour(slow, .Late(2_000_000_000))?
+    let quiet = fake.add_device(23, "Quiet")?
+    fake.set_behaviour(quiet, .Silent)?
+    [plant, small, slow, quiet]
+}
+
+/// The requests of a client and of hand-built ones that write, acknowledge a segment, ask for an unknown service and a search with limits.
+fn valid_requests(device: Device) -> Vec<Vec<u8>> {
+    let both: Vec<PropertyRef> = [PropertyRef { property: PROPERTY_OBJECT_NAME, index: .None }, PropertyRef { property: PROPERTY_PRESENT_VALUE, index: .None }]
+    let multiple: Option<std.bytes.Bytes> = try read_property_multiple(.None, 6, [ReadSpec { object: object_of(1, 1), properties: both }, ReadSpec { object: device.id, properties: [PropertyRef { property: PROPERTY_OBJECT_LIST, index: .Some(0) }] }])
+    [
+        request_frame(0x0b, b"\x10\x08")
+        request_frame(0x0b, b"\x10\x08\x0b\x00\x00\x00\x0b\x01\x1b\x00\x00\x03\xe9")
+        read_property(.None, 3, device.id, PROPERTY_OBJECT_LIST, .Some(1)).view_of().to_vec()
+        read_property(.None, 4, device.id, PROPERTY_OBJECT_LIST, .None).view_of().to_vec()
+        read_property(.None, 5, object_of(13, 1), PROPERTY_STATE_TEXT, .Some(2)).view_of().to_vec()
+        read_property(.None, 12, object_of(2, 4), 99, .None).view_of().to_vec()
+        read_property(.None, 13, object_of(2, 4), PROPERTY_OBJECT_NAME, .None).view_of().to_vec()
+        (multiple ?? std.bytes.Bytes.new()).view_of().to_vec()
+        request_frame(0x0a, b"\x00\x05\x07\x0f\x0c\x00\x40\x00\x01\x19\x55\x3e\x44\x41\xf0\x00\x00\x3f\x49\x08")
+        request_frame(0x0a, b"\x00\x05\x08\x0f\x0c\x00\x40\x00\x01\x19\x55\x3e\x00\x3f\x49\x08")
+        request_frame(0x0a, b"\x00\x05\x09\x0f\x0c\x00\x80\x00\x04\x19\x63\x3e\xa4\x7e\x0c\x1c\x05\x3f")
+        request_frame(0x0a, b"\x00\x05\x0a\x0f\x0c\x00\x80\x00\x04\x19\x4d\x3e\x75\x03\x00\x41\x42\x3f")
+        request_frame(0x0a, b"\x00\x05\x0b\x14\x09\x00")
+        request_frame(0x0a, b"\x40\x03\x00\x01")
+    ]
+}
+
+test "requests that are cut, repeated, flipped or random never crash the devices of the fake" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let devices = busy_network(fake)?
+    let requests = valid_requests(devices[0])
+    let answered: u64 = 0
+    provide { Wire.Fake(fake) } {
+        for seed in 0..MUTATED_REQUEST_SEEDS {
+            let rng = std.rand.seeded(seed)
+            let target = devices[rng.below(devices.len())].address
+            let changed = if rng.below(4) == 0 { random_request(mut rng) } else { mutated(requests[rng.below(requests.len())].view_of(), mut rng) }
+            Wire.send(if rng.below(5) == 0 { broadcast_address() } else { target }, changed.view_of())?
+            while Wire.receive(1_000_000_000)? is .Some(_) { answered += 1 }
+        }
+        assert answered > 0
+        let client = Client.new()
+        assert Value.show_list(client.read(devices[0], devices[0].id, PROPERTY_OBJECT_IDENTIFIER, .None)?) == "device 1001"
+    }
+}
+
+/// Octets after a header that is right, as a client's frame starts.
+fn random_request(mut rng: std.rand.Rng) -> Vec<u8> {
+    let apdu: Vec<u8> = []
+    for _ in 0..1 + rng.below(40) { apdu.push(rng.below(256).to_u8()) }
+    request_frame(if rng.below(2) == 0 { 0x0a } else { 0x0b }, apdu.view_of())
+}
