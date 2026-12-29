@@ -4,7 +4,12 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
-Nothing yet.
+### New
+
+- **A program can be a BACnet device** that others find and read ([being a device](docs/device.md)): `Server`, `ServerOptions` and
+  `ServerObject` (Analog and Binary Input, Output and Value) answer Who-Is, Who-Has, ReadProperty and ReadPropertyMultiple, with
+  bounds against floods. Nothing can be written or subscribed yet. `Wire.Serving` puts the server beside a client of the same
+  program. `examples/device` is a small program around it.
 
 ## 0.4.1 - two faults of receiving and sending
 
