@@ -1,0 +1,65 @@
+/// A device in memory that is restarted and silenced. It remembers nothing of what it is told: what was sent is read
+/// from the frames (`Wire.Recorded`).
+namespace bacnet
+
+/// What the device does with a ReinitializeDevice or a DeviceCommunicationControl.
+@derive(Copy)
+pub enum SimManaged {
+    Accepts
+    /// Error: security, password-failure.
+    Refuses
+    Rejects
+    Aborts
+    Silent
+    /// Only answers that are not the answer: another invoke ID, address or service, and a ComplexACK.
+    Strays
+    /// The SimpleACK without its service.
+    Cut
+}
+
+pub struct ManagedState {
+    pub queue: Vec<Datagram>
+    pub read: u64
+    pub now: u64
+}
+
+priv fn managed_from(from: std.sys.SocketAddr, move frame: Vec<u8>) -> Datagram { Datagram { from, frame } }
+
+priv fn managed_answers(behaviour: SimManaged, to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    let invoke = invoke_of(frame)
+    let service = frame[9]
+    match behaviour {
+        .Accepts => [managed_from(to, managed_apdu([0x20, invoke, service]))]
+        .Refuses => [managed_from(to, managed_apdu([0x50, invoke, service, 0x91, 4, 0x91, 26]))]
+        .Rejects => [managed_from(to, managed_apdu([0x60, invoke, 9]))]
+        .Aborts => [managed_from(to, managed_apdu([0x70, invoke, 4]))]
+        .Silent => []
+        .Strays => [
+            managed_from(to, managed_apdu([0x20, invoke.wrapping_add(1), service]))
+            Datagram { from: address(66), frame: managed_apdu([0x20, invoke, service]) }
+            managed_from(to, managed_apdu([0x20, invoke, 15]))
+            managed_from(to, managed_apdu([0x30, invoke, service]))
+        ]
+        .Cut => [managed_from(to, managed_apdu([0x20, invoke]))]
+    }
+}
+
+priv fn managed_apdu(apdu: Vec<u8>) -> Vec<u8> { to_client(.None, apdu.view_of()) }
+
+pub layer Wire.Managed(behaviour: SimManaged): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<ManagedState>> = std.sync.Shared.new_mutex<ManagedState>(ManagedState { queue: [], read: 0, now: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let answers = managed_answers(behaviour, to, frame)
+        std.sync.Shared.with_mutex<ManagedState, ()>(state) { mut memory => for answer in answers { memory.queue.push(answer.clone()) } }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<ManagedState, Option<Datagram>>(state) { mut memory =>
+            let next = memory.queue.get_cloned(memory.read)
+            if next is .Some(_) { memory.read += 1 } else { memory.now += timeout_ns }
+            next
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<ManagedState, u64>(state) { mut memory => memory.now }
+    }
+}

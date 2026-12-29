@@ -1,0 +1,19 @@
+/// Restarting a device, and the states of its backup and restore: `Client.reinitialize_device`. Nothing is sent unless the
+/// caller calls it.
+namespace bacnet
+
+/// Tells `device` to reinitialize itself (ReinitializeDevice, clause 16.4): `state` says how. `password` is what the device
+/// asks for, if it asks for one: 1 to 20 characters, sent as it is (not encrypted) and kept nowhere.
+///
+/// Nothing is sent, and the call fails, when the password is empty or too long or when the device is the wildcard device,
+/// the address of a broadcast or of a whole network (`Error.OutOfRange`), or when the request does not fit its APDU
+/// (`Error.TooLarge`). The request is one frame to the one device, never in segments, sent `Options.write_attempts` times,
+/// once unless the caller says more.
+///
+/// A SimpleACK is `WriteOutcome.Accepted`: the device says it will do it, not that it has done it. Silence is
+/// `WriteOutcome.Unconfirmed`, not a failure: the device may be restarting. A device that refuses, a wrong password
+/// included, fails as `Error.Device`, `Error.Rejected` or `Error.Aborted`.
+pub fn Client.reinitialize_device(mut client: Client, device: Device, state: ReinitializedState, password: Option<str>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    let parameters = reinitialize_parameters(state, password)?
+    send_to_one_device(mut client, device, REINITIALIZE_DEVICE, move parameters)?
+}

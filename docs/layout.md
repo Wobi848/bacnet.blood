@@ -39,6 +39,9 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `event_notification.blood` | the confirmed and unconfirmed event notifications, `EventNotification` |
 | | `event_values.blood` | `EventValues`, the typed event values of a notification |
 | | `time_request.blood` | TimeSynchronization and UTCTimeSynchronization: the checked date and time in an unconfirmed request |
+| | `password.blood` | the password of ReinitializeDevice and DeviceCommunicationControl, checked and encoded |
+| | `reinitialize_request.blood` | ReinitializeDevice: `ReinitializedState`, its parameters |
+| | `communication_request.blood` | DeviceCommunicationControl: its parameters |
 | | `calendar_entry.blood` | `CalendarDate`, `TimeOfDay`, `DateRange`, `WeekAndDay`, `CalendarEntry`: dates with their wildcards |
 | | `schedule_object.blood` | `Schedule`, `Calendar`, `SpecialEvent`, `TimeValue`, `PropertyReference`: their properties as typed values |
 | | `schedule_now.blood` | `Schedule.value_at`: the value of a schedule at a moment (clause 12.24), a pure function |
@@ -79,6 +82,8 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `acknowledge.blood` | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` |
 | | `events.blood` | `Client.accept_events`, `ignore_events`, `next_event` |
 | | `time_sync.blood` | `send_local_time`, `send_utc_time`, `TimeSent`: one device, no answer |
+| | `reinitialize.blood` | `Client.reinitialize_device` |
+| | `communication.blood` | `Client.disable_communication`, `disable_initiation`, `enable_communication` |
 | | `write_many.blood` | `Client.write_many`: what became of each write of a list |
 | | `write_schedules.blood` | `Client.write_schedule`, `Client.write_calendar`, `WriteReport`: one request after the other, stopping at the first that is not accepted |
 | | `schedule_encode.blood` | the octets of clause 21 of a week, an exception, a date list; the steps of a write (whole, or by index, the length first or last as the array grows or shrinks) |
@@ -88,7 +93,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 
 `examples/reader` is the command line, `examples/get_started` the program of the README, `examples/mstp_check` the program that `tests/mstp.sh` runs as a station of an [MS/TP](mstp.md) trunk. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood`, `fake_cov_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
-`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`, `readme_cov_tests.blood`, `readme_files_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `cov_property_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood` and `schedule_mutation_tests.blood` and `file_mutation_tests.blood` the changed frames,
+`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`, `readme_cov_tests.blood`, `readme_files_tests.blood`, `readme_managing_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `cov_property_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood`, `managing_mutation_tests.blood` and `schedule_mutation_tests.blood` and `file_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.

@@ -117,14 +117,14 @@ priv fn array_length(mut client: Client, device: Device, object: ObjectId, prope
 pub fn Client.write_calendar(mut client: Client, device: Device, calendar: Calendar) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
     check_write_target(device, calendar.object)?
     let parameters = calendar_parameters(calendar, request_limit(device))?
-    send_write(mut client, device, move parameters)?
+    send_write(mut client, device, Request.Write(parameters))?
 }
 
 /// One request of a write in pieces, as a state: only the device's own refusal is a piece that was not done; a socket that
 /// fails or an answer that cannot be read is a piece that may have been done.
 priv fn send_piece(mut client: Client, device: Device, move parameters: Vec<u8>) -> PieceState needs { Wire } {
     try {
-        match send_write(mut client, device, move parameters)? {
+        match send_write(mut client, device, Request.Write(parameters))? {
             .Accepted => PieceState.Accepted
             .Unconfirmed => PieceState.Unconfirmed
         }

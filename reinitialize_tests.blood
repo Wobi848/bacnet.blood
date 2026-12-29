@@ -1,0 +1,79 @@
+namespace bacnet
+
+/// The device of the test layer `Wire.Managed`.
+fn managed_device() -> Device {
+    Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .None }
+}
+
+/// What a restart comes to, in words, and the frames sent.
+fn restart_of(behaviour: SimManaged, device: Device, password: Option<str>, attempts: u64) -> (str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Managed(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.write_attempts = attempts
+        word = try {
+            match client.reinitialize_device(device, .Warmstart, password)? {
+                .Accepted => "accepted"
+                .Unconfirmed => "unconfirmed"
+            }
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    (word, frames_sent(move log))
+}
+
+test "an accepted restart sends one confirmed request of service 20 to the device" {
+    let (word, frames) = restart_of(.Accepts, managed_device(), .Some("secret"), 1)
+    assert word == "accepted" && frames.len() == 1
+    let expected = b"\x81\x0a\x00\x13\x01\x04\x02\x05\x00\x14\x09\x01\x1d\x07\x00secret".to_vec()
+    expected.items.set(3, expected.len().to_u8())
+    expected.items.set(7, frames[0][7])
+    expected.items.set(8, frames[0][8])
+    assert frames[0] == expected
+}
+
+test "a restart that the device does not take fails with what it said, and no error names the password" {
+    let words = [Error.Device { class: 4, code: 26 }.show(), Error.Rejected { reason: 9 }.show(), Error.Aborted { reason: 4 }.show()]
+    for i in 0..words.len() {
+        let behaviour: SimManaged = if i == 0 { .Refuses } else if i == 1 { .Rejects } else { .Aborts }
+        let (word, frames) = restart_of(behaviour, managed_device(), .Some("secret"), 1)
+        assert word == words[i] && frames.len() == 1
+        assert !std.text.contains(word, "secret")
+    }
+}
+
+test "a device that does not answer is unconfirmed after one attempt, more when the caller says more" {
+    let (word, frames) = restart_of(.Silent, managed_device(), .None, 1)
+    assert word == "unconfirmed" && frames.len() == 1
+    let (again, repeated) = restart_of(.Silent, managed_device(), .None, 3)
+    assert again == "unconfirmed" && repeated.len() == 3 && repeated[0] == repeated[2]
+}
+
+test "an answer of another invoke ID, address or service is not taken for the answer" {
+    let (word, frames) = restart_of(.Strays, managed_device(), .None, 1)
+    assert word == "unconfirmed" && frames.len() == 1
+}
+
+test "a cut answer is not an acceptance" {
+    let (word, _) = restart_of(.Cut, managed_device(), .None, 1)
+    assert word != "accepted" && word != "network"
+}
+
+test "nothing is sent to the wildcard device, a broadcast or a whole network, with a bad password or without room" {
+    let wildcard = Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }
+    let everyone = Device { id: object_of(8, 1), address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+    let network = Device { id: object_of(8, 1), address: plant_address(), station: .Some(Station { network: 5, address: [] }), max_apdu: .None }
+    // no request with a password of ordinary letters is longer than the smallest APDU there is
+    let small = Device { id: object_of(8, 1), address: plant_address(), station: .None, max_apdu: .Some(8) }
+    for device in [wildcard, everyone, network] {
+        let (word, frames) = restart_of(.Accepts, device, .None, 1)
+        assert word == Error.OutOfRange.show() && frames.len() == 0
+    }
+    let (long, sent) = restart_of(.Accepts, managed_device(), .Some(std.text.repeat("x", 21)), 1)
+    assert long == Error.OutOfRange.show() && sent.len() == 0
+    let (large, none) = restart_of(.Accepts, small, .Some(std.text.repeat("€", 20)), 1)
+    assert large == Error.TooLarge.show() && none.len() == 0
+}

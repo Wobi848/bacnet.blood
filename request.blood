@@ -60,6 +60,8 @@ priv enum Request {
     AlarmSummary
     /// An AcknowledgeAlarm, with the parameters that `acknowledge_parameters` made of it.
     Acknowledge(Vec<u8>)
+    /// A service that acts on the device as a whole (ReinitializeDevice, DeviceCommunicationControl), with its parameters.
+    Manage { service: u8, parameters: Vec<u8> }
 }
 
 /// What `reply` says about one property: its values, or why there are none.
@@ -147,11 +149,11 @@ priv fn attempts_of(client: Client) -> u64 {
     at_least_one(client.options.attempts)
 }
 
-/// `attempts_of`, except that a write and an acknowledgement have a number of their own (`Options.write_attempts`), and
+/// `attempts_of`, except that a write, an acknowledgement and what acts on a whole device have a number of their own (`Options.write_attempts`), and
 /// that what is appended to a file is sent once: every repeat that arrived would append it again.
 priv fn attempts_for(client: Client, request: Request) -> u64 {
     if request is .FileWrite { append, .. } && append { return 1 }
-    if request is .Write(_) || request is .WriteMany(_) || request is .Acknowledge(_) || request is .FileWrite { .. } { at_least_one(client.options.write_attempts) } else { attempts_of(client) }
+    if request is .Write(_) || request is .WriteMany(_) || request is .Acknowledge(_) || request is .FileWrite { .. } || request is .Manage { .. } { at_least_one(client.options.write_attempts) } else { attempts_of(client) }
 }
 
 priv fn take_invoke(mut client: Client) -> u8 {
@@ -174,6 +176,7 @@ priv fn request_frame_of(client: Client, pending: Pending) -> std.bytes.Bytes {
         .EventInformation(parameters) => confirmed_request(pending.device.station, pending.invoke, GET_EVENT_INFORMATION, parameters.view_of(), client.options.max_apdu)
         .AlarmSummary => confirmed_request(pending.device.station, pending.invoke, GET_ALARM_SUMMARY, [], client.options.max_apdu)
         .Acknowledge(parameters) => confirmed_request(pending.device.station, pending.invoke, ACKNOWLEDGE_ALARM, parameters.view_of(), client.options.max_apdu)
+        .Manage { service, parameters } => confirmed_request(pending.device.station, pending.invoke, service, parameters.view_of(), client.options.max_apdu)
     }
 }
 
@@ -279,6 +282,7 @@ priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> O
         .SimpleAck { invoke: answered, service } if answered == invoke && service == SUBSCRIBE_COV && request is .Subscribe(_) => .Some(Reply.Done)
         .SimpleAck { invoke: answered, service } if answered == invoke && service == SUBSCRIBE_COV_PROPERTY && request is .SubscribeProperty(_) => .Some(Reply.Done)
         .SimpleAck { invoke: answered, service } if answered == invoke && service == ACKNOWLEDGE_ALARM && request is .Acknowledge(_) => .Some(Reply.Done)
+        .SimpleAck { invoke: answered, service } if answered == invoke && request is .Manage { service: asked, .. } && service == asked => .Some(Reply.Done)
         .EventInformation { invoke: answered, page } if answered == invoke && request is .EventInformation(_) => .Some(Reply.Events(page))
         .AlarmSummary { invoke: answered, entries } if answered == invoke && request is .AlarmSummary => .Some(Reply.Events(EventPage { entries, more_events: false }))
         .Range { invoke: answered, object, property, index, page } if answered == invoke && request.asks_range(object, property, index) => .Some(Reply.Page(page))
