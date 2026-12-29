@@ -1,0 +1,33 @@
+namespace bacnet_reader
+
+test "an object to create is a type, or a type and an instance" {
+    let five: Option<bacnet.ObjectId> = bacnet.ObjectId.parse("analog-value,5")
+    assert new_object_of("analog-value") == .Some(bacnet.NewObject.OfType(2))
+    assert new_object_of("2") == .Some(bacnet.NewObject.OfType(2))
+    assert new_object_of("analog-value,5") == .Some(bacnet.NewObject.Identified(five ?? bacnet.ANY_DEVICE))
+    assert new_object_of("no-such-type") is .None && new_object_of("") is .None && new_object_of("analog-value,x") is .None
+}
+
+/// A value as text with its kind, since a `Value` cannot be compared here.
+priv fn kind_and_text(text: str) -> str {
+    let .Some(value) = typed_value(text) else { return "none" }
+    "${kind_of(value)}: ${value.show()}"
+}
+
+test "an initial value says its kind, and only a whole and fitting one is taken" {
+    assert kind_and_text("real:21.5") == "a real number: 21.5"
+    assert kind_and_text("unsigned:3") == "an unsigned number: 3"
+    assert kind_and_text("signed:-3") == "a signed number: -3"
+    assert kind_and_text("enum:1") == "an enumeration: 1"
+    assert kind_and_text("bool:true") == "a boolean: true"
+    assert kind_and_text("text:a:b") == "a text: a:b"
+    assert kind_and_text("null") == "null: null"
+    for wrong in ["21.5", "real:x", "real:inf", "unsigned:-1", "bool:yes", "colour:1", ""] { assert kind_and_text(wrong) == "none" }
+}
+
+test "an initial value of the command line is PROPERTY=KIND:VALUE" {
+    let item = initial_of("object-name=text:Setpoint=1")
+    assert item is .Some(value) && value.property == bacnet.PROPERTY_OBJECT_NAME && value.values.len() == 1 && value.values[0].show() == "Setpoint=1"
+    assert initial_of("present-value=real:1") is .Some(_)
+    for wrong in ["present-value", "no-such=real:1", "present-value=1", "=real:1"] { assert initial_of(wrong) is .None }
+}

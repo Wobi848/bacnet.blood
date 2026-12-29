@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The checks of restarting and silencing a device against both reference devices: bacnetio's simulated plant (device 1001,
+# The checks of managing a device (restart, silence, create and delete objects) against both reference devices: bacnetio's simulated plant (device 1001,
 # port 47808) and the server of bacnet-stack 1.8.0 (device 3001, port 47811).
 #
 # Whether a device is silent shows at a subscription: it takes one (SubscribeCOV) and reports the value at once, and a
@@ -12,11 +12,16 @@
 #   - a silencing that is not ended runs out by itself after its minute;
 #   - `silence --all` (the withdrawn disable) is refused by both devices, which go on reporting;
 #   - bacnet-stack takes a warmstart and a coldstart, the warmstart ends a silencing; it refuses a wrong password, which
-#     appears in no output; bacnetio's plant refuses every restart.
-# The devices are left as they were: talking.
+#     appears in no output; bacnetio's plant refuses every restart;
+#   - `object create` and `object delete` without --yes change nothing; bacnet-stack makes an object by type and by
+#     identifier with its initial values, which `bacnetio read` shows, refuses a taken identifier and names the initial
+#     value that does not fit (making no object), and deletes them again, so its objects are as before; bacnetio's plant
+#     makes an analog input, refuses its identifier a second time and a type it does not create (analog value), and
+#     deletes it again. Only objects the test made are deleted.
+# The devices are left as they were: talking, with the objects they had.
 #
 # Everything runs in a network namespace of its own (`unshare -Urn`), in two: see tests/devices.sh. Only the simulators
-# are restarted and silenced; there is no other device on this network.
+# are restarted, silenced and changed; there is no other device on this network.
 #
 # Usage: tests/managing.sh   (the variables of tests/devices.sh say where the simulators are)
 set -eu
@@ -55,9 +60,9 @@ ip addr add "$outer_ip/24" dev veth0
 ip link set veth0 up
 nsenter -t "$holder" -n sh -c "ip link set lo up; ip addr add $inner_ip/24 dev veth1; ip link set veth1 up"
 
-nsenter -t "$holder" -n timeout 150 "$simulators/examples/simulated_plant" "$inner_ip" 47808 >"$work/plant.log" 2>&1 &
+nsenter -t "$holder" -n timeout 200 "$simulators/examples/simulated_plant" "$inner_ip" 47808 >"$work/plant.log" 2>&1 &
 remember_pid "$!"
-nsenter -t "$holder" -n env BACNET_IP_PORT=47811 BACNET_IFACE=veth1 timeout 150 "$stack_server" 3001 Stack-3001 >"$work/stack.log" 2>&1 &
+nsenter -t "$holder" -n env BACNET_IP_PORT=47811 BACNET_IFACE=veth1 timeout 200 "$stack_server" 3001 Stack-3001 >"$work/stack.log" 2>&1 &
 remember_pid "$!"
 for _ in $(seq 50); do
     grep -q "Simulated device" "$work/plant.log" && nsenter -t "$holder" -n ss -uln | grep -q ":47811 " && break
@@ -155,6 +160,87 @@ reports 47811 || fail "device 3001 reports nothing after a warmstart, which ends
 order 47811 "device 3001: coldstart" restart coldstart
 answers_bacnetio 3001 47811 "device 3001 after a coldstart"
 reports 47811 || fail "device 3001 reports nothing after a coldstart"
+
+# --- creating and deleting objects ----------------------------------------------------------------
+# objects FILE: the objects of bacnet-stack as bacnetio reads them, with names and values
+objects() {
+    timeout 30 "$simulators/bacnetio" read 3001 --address "$inner_ip" --port 47811 --interface "$outer_ip" \
+        --data-dir "$work/data-3001" >"$1" 2>&1 && grep -q "Device 3001 " "$1" || fail "bacnetio cannot list device 3001: $(cat "$1")"
+}
+
+# run_object PORT create|delete ARGS...: as run_reader, the address after the second word
+run_object() {
+    local port=$1 action=$2
+    shift 2
+    code=0
+    timeout 30 "$reader" object "$action" "$inner_ip" "$@" --bind "$outer_ip" --port "$port" >"$work/out" 2>"$work/err" || code=$?
+}
+
+# object PORT WHAT ARGS...: `object ARGS --yes` succeeds
+object() {
+    local port=$1 what=$2
+    shift 2
+    run_object "$port" "$@" --yes
+    [ "$code" -eq 0 ] || fail "$what: $(cat "$work/out" "$work/err")"
+}
+
+# object_refused PORT WHAT ERROR ARGS...: the device refuses `object ARGS --yes` with ERROR
+object_refused() {
+    local port=$1 what=$2 error=$3
+    shift 3
+    run_object "$port" "$@" --yes
+    [ "$code" -ne 0 ] && grep -q "$error" "$work/err" || fail "$what: not refused with $error: $(cat "$work/out" "$work/err")"
+}
+
+objects "$work/before"
+for words in "create analog-value,77" "delete analog-input,1"; do
+    # shellcheck disable=SC2086
+    run_object 47811 ${words%% *} ${words#* }
+    [ "$code" -eq 0 ] && grep -q "nothing was sent" "$work/err" || fail "device 3001: the dry run of $words: $(cat "$work/out" "$work/err")"
+done
+objects "$work/dry"
+cmp -s "$work/before" "$work/dry" || fail "device 3001: a dry run changed its objects: $(diff "$work/before" "$work/dry")"
+
+object 47811 "device 3001: create by identifier" create analog-value,77 object-name=text:Made present-value=real:5
+grep -q "^created.analog-value 77$" "$work/out" || fail "device 3001: the identifier did not come back: $(cat "$work/out")"
+object 47811 "device 3001: create by type" create analog-value
+by_type=$(sed -n 's/^created.analog-value \([0-9]*\)$/\1/p' "$work/out")
+[ -n "$by_type" ] || fail "device 3001: no identifier came back for a creation by type: $(cat "$work/out")"
+objects "$work/made"
+grep -q "Analog value 77 *Made *5 " "$work/made" || fail "device 3001: bacnetio does not see the object with its initial values: $(cat "$work/made")"
+grep -q "Analog value $by_type " "$work/made" || fail "device 3001: bacnetio does not see analog-value $by_type: $(cat "$work/made")"
+
+object_refused 47811 "device 3001: a taken identifier" object-identifier-already-exists create analog-value,77
+object_refused 47811 "device 3001: a value of the wrong type" "invalid-data-type, at the initial value 2" create analog-value,78 object-name=text:Never present-value=text:no
+objects "$work/refused"
+cmp -s "$work/made" "$work/refused" || fail "device 3001: a refused creation changed its objects: $(diff "$work/made" "$work/refused")"
+
+object 47811 "device 3001: delete the first" delete analog-value,77
+object 47811 "device 3001: delete the second" delete "analog-value,$by_type"
+object_refused 47811 "device 3001: delete it again" unknown-object delete analog-value,77
+objects "$work/after"
+cmp -s "$work/before" "$work/after" || fail "device 3001: its objects are not as before: $(diff "$work/before" "$work/after")"
+echo "device 3001: objects created by identifier and by type, seen by bacnetio, deleted; refusals named; as before"
+
+# The plant creates inputs, outputs and multi-state values, not analog values. It keeps a new object out of its object
+# list, so bacnetio does not see it there: that it exists shows at the refusal of its identifier.
+plant_objects() {
+    timeout 30 "$simulators/bacnetio" read 1001 --address "$inner_ip" --port 47808 --interface "$outer_ip" \
+        --data-dir "$work/data-1001" >"$1" 2>&1 && grep -q "Device 1001 " "$1" || fail "bacnetio cannot list device 1001: $(cat "$1")"
+}
+plant_objects "$work/plant-before"
+object 47808 "device 1001: create" create analog-input,900 object-name=text:Made
+grep -q "^created.analog-input 900$" "$work/out" || fail "device 1001: the identifier did not come back: $(cat "$work/out")"
+object_refused 47808 "device 1001: a taken identifier" object-identifier-already-exists create analog-input,900
+object_refused 47808 "device 1001: a type it does not create" unsupported-object-type create analog-value
+object 47808 "device 1001: delete" delete analog-input,900
+object_refused 47808 "device 1001: delete it again" unknown-object delete analog-input,900
+plant_objects "$work/plant-after"
+# the values of the plant move, so the objects and their names are compared, not the values
+names() { sed -n 's/^  \([A-Z][A-Za-z -]* [0-9]*\)  .*/\1/p' "$1"; }
+[ "$(names "$work/plant-before")" = "$(names "$work/plant-after")" ] ||
+    fail "device 1001: its objects are not as before: $(diff "$work/plant-before" "$work/plant-after")"
+echo "device 1001: an object created and deleted; refusals named; its objects as before"
 
 ! grep -q -e "$password" -e not-the-password "$work/all" || fail "a password was printed"
 echo "device 3001: warmstart and coldstart taken, a wrong password refused, no password printed"

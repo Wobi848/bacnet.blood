@@ -10,6 +10,26 @@ fn wake_and_restart(mut client: bacnet.Client, device: bacnet.Device, password: 
     client.reinitialize_device(device, bacnet.ReinitializedState.Warmstart, .Some(password.clone()))?
 }
 
+fn add_a_setpoint(mut client: bacnet.Client, device: bacnet.Device) -> bacnet.CreateOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let name = bacnet.InitialValue { property: bacnet.PROPERTY_OBJECT_NAME, index: .None, values: [bacnet.Value.Text("Setpoint")], priority: .None }
+    client.create_object(device, bacnet.NewObject.OfType(2), [name])?
+}
+
+fn remove(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.delete_object(device, object)?
+}
+
+test "the managing examples create an object and delete it" {
+    provide { Wire.Creating(.Makes { bits: object_of(2, 4).bits() }) } {
+        let client = Client.new()
+        assert add_a_setpoint(mut client, managed_device())? == .Created(object_of(2, 4))
+    }
+    provide { Wire.Managed(.Accepts) } {
+        let client = Client.new()
+        assert remove(mut client, managed_device(), object_of(2, 4))? == .Accepted
+    }
+}
+
 test "the managing example silences a device, wakes it and restarts it" {
     provide { Wire.Managed(.Accepts) } {
         let client = Client.new()

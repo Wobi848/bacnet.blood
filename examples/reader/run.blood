@@ -39,6 +39,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             .Restart { address, kind, password, yes, bind, port } => return restart_device(Link { address, bind, port }, kind, password, yes)?
             .Silence { address, minutes, all, password, yes, bind, port } => return silence_device(Link { address, bind, port }, minutes, all, password, yes)?
             .Wake { address, password, yes, bind, port } => return carry_out_order(.Wake, Link { address, bind, port }, password, yes)?
+            .Object(.Create { address, object, values, yes, bind, port }) => return create_object_command(Link { address, bind, port }, object, values, yes)?
+            .Object(.Delete { address, object, yes, bind, port }) => return delete_object_command(Link { address, bind, port }, object, yes)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
         }
         0
