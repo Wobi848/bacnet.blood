@@ -57,18 +57,32 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   ReadPropertyMultiple or have a small APDU; it needs no capability and is no BACnet device ([fake](fake.md)).
 - Report failures as values you can match on (`Error`), never as texts.
 
+## What changes a device
+
+Only these, only when you call them, and only the one device you name:
+
+| Function | What it changes |
+|---|---|
+| `Client.write`, `Client.release`, `Client.write_many` | properties of its objects ([writing](writing.md)) |
+| `Client.write_schedule`, `Client.write_calendar` | a schedule or a calendar ([schedules](schedules.md#writing)) |
+| `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` | the acknowledgement of an alarm ([alarms](alarms.md)) |
+| `send_local_time`, `send_utc_time` | its clock ([time](time.md)) |
+
+Two more leave an entry that ends by itself: `Client.subscribe_cov` a subscription in the device, for the lifetime you give, and
+`Client.register_foreign_device` a registration in a BBMD.
+
 ## What it cannot do
 
 Shown as such (never guessed), or ignored:
 
-- **Any change but one property of one device, and an acknowledgement.** `Client.write` (WriteProperty), `Client.release` and
-  `Client.acknowledge_alarm` are the only messages that change a device (`Client.write_many` sends the WritePropertyMultiple of a list of writes); no write of a structure with context tags, nothing to a broadcast.
+- **Any change of a device but those [above](#what-changes-a-device).** A structure with context tags is written only as part of a
+  schedule or a calendar, and nothing is written to a broadcast.
 - **Sending segments.** Requests are never segmented; an answer in segments is put together.
 - **Character sets** other than UTF-8, ISO 8859-1, UCS-2 and UCS-4 (IBM/Microsoft DBCS, JIS X 0208)
   are `Value.Unsupported`, and so is an application tag number this library does not know.
 - **Naming the properties of a structure**: a value with context tags is a `Tagged` or `Constructed`
   value that says its tag number, not what the standard calls the field.
-- SubscribeCOVProperty, event logs, and setting up a trend log. Alarms are read, received and acknowledged; **never configured** (no recipient list, no limits, no Event Enrollment).
+- SubscribeCOVProperty, and setting up a trend log or an event log. Alarms are read, received and acknowledged; **never configured** (no recipient list, no limits, no Event Enrollment).
 - **Being a BBMD, and writing a BBMD's tables.** A BBMD's Broadcast Distribution Table is only read, never
   written; there is no Write-Broadcast-Distribution-Table. Distribute-Broadcast-To-Network is sent for a search
   only. A Forwarded-NPDU is understood (the device's address is the original source, not the BBMD), from any
