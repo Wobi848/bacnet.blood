@@ -113,6 +113,8 @@ priv fn sim_length(behaviour: SimSchedule, property: u8, held: u64) -> u64 {
 priv fn sim_element(behaviour: SimSchedule, property: u8, elements: Vec<Vec<u8>>, index: u64) -> Vec<u8> {
     if behaviour == .Endless && property == 38 { return sim_event(3) }
     if behaviour == .Unending && property == 23 { return elements[(index - 1) % elements.len()].clone() }
+    // a request for an element that is not there gets nothing, whatever the client has made of an answer it was given
+    if index == 0 || index > elements.len() { return [] }
     elements[index - 1].clone()
 }
 
@@ -148,11 +150,12 @@ priv fn sim_read_answer(behaviour: SimSchedule, invoke: u8, object: ObjectId, pr
 priv fn sim_range_answer(behaviour: SimSchedule, invoke: u8, object: ObjectId, property: u8, first: u64, count: u64) -> Vec<u8> {
     let .Elements { elements, .. } = sim_held(behaviour, object, property) else { return error_ack(invoke, 2, 32) }
     if count > MOST_ELEMENTS_PER_RANGE { return abort_reply(invoke, 1) }
-    let total = if behaviour == .Unending { 1_000_000 } else { elements.len() }
+    let never_ends = behaviour == .Unending && property == 23
+    let total = if never_ends { 1_000_000 } else { elements.len() }
     let given = if first > total { 0 } else { std.num.min(count, total - first + 1) }
     let items: Vec<u8> = []
     for at in first..first + given { items.append_cloned(sim_element(behaviour, property, elements.clone(), at)) }
-    let last = behaviour != .Unending && first + given > total
+    let last = !never_ends && first + given > total
     let octets = std.bytes.Bytes.new()
     octets.push_byte(0x0c)
     octets.push_u32_be(object.bits())

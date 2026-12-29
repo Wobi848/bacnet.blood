@@ -94,6 +94,7 @@ priv fn valid_frames() -> Vec<Vec<u8>> {
     frames.push(i_have(object_of(0, 1), "Supply air temp", .None))
     frames.push(handed_on(address(3), i_am(21, .None).view_of()))
     frames.append_cloned(log_frames())
+    frames.append_cloned(schedule_frames())
     frames
 }
 
