@@ -1,0 +1,111 @@
+/// A value of a property in words: what the standard names, given the property that holds it.
+namespace bacnet
+
+priv const BINARY_INPUT_TYPE_NUMBER: u32 = 3
+priv const BINARY_OUTPUT_TYPE_NUMBER: u32 = 4
+priv const BINARY_VALUE_TYPE_NUMBER: u32 = 5
+priv const PROPERTY_ACKED_TRANSITIONS: u32 = 0
+priv const PROPERTY_ACK_REQUIRED: u32 = 1
+priv const PROPERTY_EVENT_ENABLE: u32 = 35
+priv const PROPERTY_LIMIT_ENABLE: u32 = 52
+priv const PROPERTY_PROTOCOL_OBJECT_TYPES_SUPPORTED: u32 = 96
+priv const PROPERTY_PROTOCOL_SERVICES_SUPPORTED: u32 = 97
+priv const PROPERTY_MEMBER_STATUS_FLAGS: u32 = 347
+
+/// The value as a person reads it, given the type of the object it comes from (`ObjectId.kind`) and the property it
+/// was read from: the units as their symbol ("°C"), the states of the standard by name ("offnormal", "no-fault-detected"),
+/// the present value of a binary object as "inactive" or "active", and a bit string whose bits the standard names
+/// ("status-flags", "event-enable", "protocol-services-supported") as the names of the bits that are set, or "none".
+/// Whatever has no name here, a number of a vendor included, is shown as `Value.show` shows it. Pure: it asks no device.
+pub fn Value.show_property(value: Value, object_type: u32, property: u32) -> str {
+    match value {
+        .Enumerated(number) => show_enumerated(number, object_type, property) ?? value.show()
+        .BitString { unused, octets } => show_named_bits(property, octets, unused) ?? value.show()
+        _ => value.show()
+    }
+}
+
+/// Several values of one property as one text, separated by commas, each as `Value.show_property` shows it.
+pub fn Value.show_property_list(values: Vec<Value>, object_type: u32, property: u32) -> str {
+    std.text.join([value.show_property(object_type, property) for value in values], ", ")
+}
+
+/// The enumerated value in words, or none when the property does not say what it is.
+priv fn show_enumerated(number: u64, object_type: u32, property: u32) -> Option<str> {
+    if holds_units(property) { return .Some(unit_symbol_or_name(number)) }
+    if state_name(property, number) is .Some(name) { return .Some(name) }
+    if holds_binary_state(object_type, property) { return binary_pv_table(number) }
+    .None
+}
+
+/// A unit as its symbol, or as its name when the symbol is no text ("no-units"), or as the number.
+priv fn unit_symbol_or_name(units: u64) -> str {
+    let symbol = unit_symbol(units)
+    if symbol == "" { unit_name(units) } else { symbol }
+}
+
+/// True for the properties of a binary object that hold a state of "inactive" and "active": its present value, its
+/// relinquish default and the slots of its priority array.
+priv fn holds_binary_state(object_type: u32, property: u32) -> bool {
+    let is_binary = object_type == BINARY_INPUT_TYPE_NUMBER || object_type == BINARY_OUTPUT_TYPE_NUMBER || object_type == BINARY_VALUE_TYPE_NUMBER
+    is_binary && (property == PROPERTY_PRESENT_VALUE || property == PROPERTY_RELINQUISH_DEFAULT || property == PROPERTY_PRIORITY_ARRAY)
+}
+
+/// The bits that are set, by name and separated by commas, "none" when none is; none when the property is no
+/// bit string of which the standard names the bits.
+priv fn show_named_bits(property: u32, octets: Vec<u8>, unused: u8) -> Option<str> {
+    if !holds_named_bits(property) { return .None }
+    let names: Vec<str> = []
+    for position in 0..octets.len() * 8 - unused.to_u64() {
+        let is_set = octets[position / 8] >> (7 - position % 8).to_u8() & 1 == 1
+        if is_set { names.push(named_bit(property, position) ?? "bit $position") }
+    }
+    .Some(if names.len() == 0 { "none" } else { std.text.join(names, ", ") })
+}
+
+priv fn holds_named_bits(property: u32) -> bool {
+    match property {
+        PROPERTY_STATUS_FLAGS | PROPERTY_MEMBER_STATUS_FLAGS | PROPERTY_ACKED_TRANSITIONS | PROPERTY_ACK_REQUIRED | PROPERTY_EVENT_ENABLE => true
+        PROPERTY_LIMIT_ENABLE | PROPERTY_PROTOCOL_OBJECT_TYPES_SUPPORTED | PROPERTY_PROTOCOL_SERVICES_SUPPORTED => true
+        _ => false
+    }
+}
+
+/// The name of bit number `bit` of the bit string that `property` holds (clause 12 and clause 21).
+priv fn named_bit(property: u32, bit: u64) -> Option<str> {
+    match property {
+        PROPERTY_STATUS_FLAGS | PROPERTY_MEMBER_STATUS_FLAGS => status_flag_name(bit)
+        PROPERTY_ACKED_TRANSITIONS | PROPERTY_ACK_REQUIRED | PROPERTY_EVENT_ENABLE => event_transition_name(bit)
+        PROPERTY_LIMIT_ENABLE => limit_enable_name(bit)
+        PROPERTY_PROTOCOL_OBJECT_TYPES_SUPPORTED => known_object_type_name_of(bit)
+        PROPERTY_PROTOCOL_SERVICES_SUPPORTED => named_service(bit)
+        _ => .None
+    }
+}
+
+priv fn status_flag_name(bit: u64) -> Option<str> {
+    match bit {
+        0 => .Some("in-alarm")
+        1 => .Some("fault")
+        2 => .Some("overridden")
+        3 => .Some("out-of-service")
+        _ => .None
+    }
+}
+
+priv fn event_transition_name(bit: u64) -> Option<str> {
+    match bit {
+        0 => .Some("to-offnormal")
+        1 => .Some("to-fault")
+        2 => .Some("to-normal")
+        _ => .None
+    }
+}
+
+priv fn limit_enable_name(bit: u64) -> Option<str> {
+    match bit {
+        0 => .Some("low-limit-enable")
+        1 => .Some("high-limit-enable")
+        _ => .None
+    }
+}

@@ -1,0 +1,89 @@
+namespace bacnet
+
+priv const ANALOG_INPUT: u32 = 0
+priv const BINARY_INPUT: u32 = 3
+priv const BINARY_VALUE: u32 = 5
+priv const MULTI_STATE_VALUE: u32 = 19
+
+test "the units of a point are shown as a symbol" {
+    assert Value.Enumerated(62).show_property(ANALOG_INPUT, PROPERTY_UNITS) == "°C"
+    assert Value.Enumerated(19).show_property(ANALOG_INPUT, PROPERTY_UNITS) == "kWh"
+    assert Value.Enumerated(95).show_property(ANALOG_INPUT, PROPERTY_UNITS) == "no-units"
+    assert Value.Enumerated(120).show_property(ANALOG_INPUT, PROPERTY_UNITS) == "delta-degrees-fahrenheit"
+    assert Value.Enumerated(300).show_property(ANALOG_INPUT, PROPERTY_UNITS) == "300"
+}
+
+test "the states of a point are shown as their names" {
+    assert Value.Enumerated(0).show_property(ANALOG_INPUT, PROPERTY_EVENT_STATE) == "normal"
+    assert Value.Enumerated(2).show_property(ANALOG_INPUT, PROPERTY_EVENT_STATE) == "offnormal"
+    assert Value.Enumerated(0).show_property(ANALOG_INPUT, PROPERTY_RELIABILITY) == "no-fault-detected"
+    assert Value.Enumerated(1).show_property(BINARY_INPUT, 84) == "reverse"
+    assert Value.Enumerated(3).show_property(8, 107) == "no-segmentation"
+    assert Value.Enumerated(8).show_property(8, PROPERTY_OBJECT_TYPE) == "device"
+    assert Value.Enumerated(99).show_property(8, PROPERTY_OBJECT_TYPE) == "99"
+    assert Value.Enumerated(11).show_property(ANALOG_INPUT, PROPERTY_RELIABILITY) == "11"
+}
+
+test "the present value of a binary object is inactive or active" {
+    assert Value.Enumerated(0).show_property(BINARY_INPUT, PROPERTY_PRESENT_VALUE) == "inactive"
+    assert Value.Enumerated(1).show_property(BINARY_VALUE, PROPERTY_PRESENT_VALUE) == "active"
+    assert Value.Enumerated(1).show_property(BINARY_VALUE, PROPERTY_RELINQUISH_DEFAULT) == "active"
+    assert Value.Enumerated(1).show_property(BINARY_VALUE, PROPERTY_PRIORITY_ARRAY) == "active"
+    assert Value.Enumerated(2).show_property(BINARY_VALUE, PROPERTY_PRESENT_VALUE) == "2"
+}
+
+test "an enumerated value of an object that is not binary stays a number, and so does every other kind of value" {
+    assert Value.Enumerated(1).show_property(ANALOG_INPUT, PROPERTY_PRESENT_VALUE) == "1"
+    assert Value.Unsigned(1).show_property(MULTI_STATE_VALUE, PROPERTY_PRESENT_VALUE) == "1"
+    assert Value.Enumerated(1).show_property(ANALOG_INPUT, PROPERTY_DESCRIPTION) == "1"
+    assert Value.Real(21.5).show_property(ANALOG_INPUT, PROPERTY_PRESENT_VALUE) == "21.5"
+    assert Value.Text("Supply").show_property(ANALOG_INPUT, PROPERTY_DESCRIPTION) == "Supply"
+    assert Value.Null.show_property(BINARY_VALUE, PROPERTY_PRIORITY_ARRAY) == "null"
+    assert Value.Constructed { number: 3, values: [Value.Enumerated(1)] }.show_property(BINARY_VALUE, PROPERTY_PRESENT_VALUE) == "[3]{1}"
+}
+
+test "the status flags are shown as the names of the bits that are set" {
+    assert status(0xc0, 4) == "in-alarm, fault"
+    assert status(0x80, 4) == "in-alarm"
+    assert status(0x10, 4) == "out-of-service"
+    assert status(0x20, 4) == "overridden"
+    assert status(0xf0, 4) == "in-alarm, fault, overridden, out-of-service"
+    assert status(0x00, 4) == "none"
+    assert status(0x08, 5) == "bit 4"
+    assert status(0x08, 4) == "none"
+}
+
+test "the other bit strings of a point are shown by name too" {
+    assert Value.BitString { unused: 5, octets: [0xa0] }.show_property(ANALOG_INPUT, 35) == "to-offnormal, to-normal"
+    assert Value.BitString { unused: 5, octets: [0x00] }.show_property(ANALOG_INPUT, 0) == "none"
+    assert Value.BitString { unused: 6, octets: [0x40] }.show_property(ANALOG_INPUT, 52) == "high-limit-enable"
+    assert Value.BitString { unused: 6, octets: [0xc0] }.show_property(ANALOG_INPUT, 52) == "low-limit-enable, high-limit-enable"
+}
+
+test "the services and the object types a device supports are shown by name" {
+    let services = Value.BitString { unused: 0, octets: [0x00, 0x02, 0x80] }
+    assert services.show_property(8, 97) == "read-property-multiple, write-property-multiple"
+    let types = Value.BitString { unused: 0, octets: [0xa0, 0x80] }
+    assert types.show_property(8, 96) == "analog-input, analog-value, device"
+}
+
+test "a bit string of a property without bit names is shown as it is" {
+    let bits = Value.BitString { unused: 4, octets: [0xa0] }
+    assert bits.show_property(ANALOG_INPUT, PROPERTY_DESCRIPTION) == bits.show()
+    assert bits.show_property(ANALOG_INPUT, 512) == "bits 1010"
+}
+
+priv fn status(first_octet: u8, bits: u8) -> str {
+    Value.BitString { unused: 8 - bits, octets: [first_octet] }.show_property(ANALOG_INPUT, PROPERTY_STATUS_FLAGS)
+}
+
+test "several values of a property are shown as a list, each by name" {
+    let flags: Vec<Value> = [Value.BitString { unused: 4, octets: [0x80] }, Value.BitString { unused: 4, octets: [0x00] }]
+    assert Value.show_property_list(flags, ANALOG_INPUT, PROPERTY_STATUS_FLAGS) == "in-alarm, none"
+    assert Value.show_property_list(empty_values(), ANALOG_INPUT, PROPERTY_STATUS_FLAGS) == ""
+    assert Value.show_property_list(one_real(), ANALOG_INPUT, PROPERTY_PRESENT_VALUE) == "1.5"
+}
+
+priv fn empty_values() -> Vec<Value> { [] }
+
+priv fn one_real() -> Vec<Value> { [Value.Real(1.5)] }
