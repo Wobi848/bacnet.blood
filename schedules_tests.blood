@@ -1,0 +1,185 @@
+namespace bacnet
+
+fn schedule_device() -> Device {
+    Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .None }
+}
+
+fn schedule_object() -> ObjectId { object_of(17, 1) }
+
+fn calendar_object() -> ObjectId { object_of(6, 1) }
+
+fn value_text(value: Option<Value>) -> str {
+    if value is .Some(found) { found.show() } else { "-" }
+}
+
+/// The whole reading of a schedule as one line, to compare readings with each other.
+fn schedule_text(reading: ScheduleReading) -> str {
+    let schedule = reading.schedule
+    let period = if schedule.effective_period is .Some(range) { "${range.start.show()} to ${range.end.show()}" } else { "-" }
+    let week = std.text.join([std.text.join([change.show() for change in day], ",") for day in schedule.weekly], "|")
+    let exceptions = std.text.join(["${event.period.show()} p${event.priority} ${std.text.join([change.show() for change in event.changes], ",")}" for event in schedule.exceptions], "|")
+    let controls = std.text.join([reference.show() for reference in schedule.controls], "|")
+    let reliability = if schedule.reliability is .Some(number) { "$number" } else { "-" }
+    let service = if schedule.out_of_service is .Some(flag) { if flag { "out" } else { "in" } } else { "-" }
+    let priority = if schedule.priority_for_writing is .Some(number) { "$number" } else { "-" }
+    "$period; $week; $exceptions; default ${value_text(schedule.default_value)}; $controls; priority $priority; now ${value_text(schedule.present_value)}; $reliability; $service; ${schedule.complete}"
+}
+
+/// What `Client.read_schedule` comes to as words (or the error), the problems, and the frames sent.
+fn read_schedule_of(behaviour: SimSchedule) -> (str, Vec<str>, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    let problems: Vec<str> = []
+    provide { Wire.Scheduled(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        word = try {
+            let reading = client.read_schedule(schedule_device(), schedule_object())?
+            for problem in reading.problems { problems.push(problem.show()) }
+            schedule_text(reading)
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    (word, problems, frames_sent(move log))
+}
+
+const WHOLE_SCHEDULE: str = "2026-01-01 to 2026-12-31; 06:00:00.00 21.5,18:00:00.00 17.0|06:00:00.00 21.5,18:00:00.00 17.0|06:00:00.00 21.5,18:00:00.00 17.0|06:00:00.00 21.5,18:00:00.00 17.0|06:00:00.00 21.5,18:00:00.00 17.0||; 2026-12-25 (Fri) p3 00:00:00.00 17.0|calendar 1 p2 00:00:00.00 17.0|*-*-* (Sat) p16 08:00:00.00 5; default 15.0; analog-output 1 property 85|analog-output 2 property 85[3] of device 1001; priority 16; now 21.5; 0; in; true"
+
+test "a schedule is read property by property, typed, with its wildcards" {
+    let (word, problems, frames) = read_schedule_of(.Whole)
+    assert word == WHOLE_SCHEDULE
+    assert problems.is_empty()
+    // the effective period, the week, the exceptions, the default, the references, the priority, the present value, the reliability, the flag
+    assert frames.len() == 9
+}
+
+test "a schedule that the device cannot send whole is read by index and by position, and is the same" {
+    for behaviour in [SimSchedule.Small, SimSchedule.GapInArray] {
+        let (word, problems, frames) = read_schedule_of(behaviour)
+        if behaviour == .Small {
+            assert word == WHOLE_SCHEDULE && problems.is_empty()
+        }
+    }
+    let (_, _, frames) = read_schedule_of(.Small)
+    // 9 properties; the week (length and 7 days) and the exceptions (length and 3) by index; the references with ReadRange
+    // of 16, 8 and then 4 elements; each of the four that are too large for one answer is asked whole first
+    assert frames.len() == 9 + 8 + 4 + 3
+}
+
+test "an element that the device refuses is a problem and the rest is kept, and the schedule is not whole" {
+    let (word, problems, _) = read_schedule_of(.GapInArray)
+    assert word.ends_with("; false") && word.contains("calendar 1 p2 00:00:00.00 17.0") && !word.contains("*-*-* (Sat)")
+    assert problems == ["schedule 1: property 38[3]: error class property, code read-access-denied"]
+}
+
+test "a day or an exception that cannot be read is a problem, the rest is read, and the value is not decided" {
+    let (word, problems, _) = read_schedule_of(.Flawed)
+    assert word.contains("default 15.0") && word.contains("priority 16") && word.contains("; false")
+    assert problems.len() == 3
+    assert problems[0] == "schedule 1: property 123[2]: the answer cannot be read (a time without its value)"
+    assert problems[1] == "schedule 1: property 38[1]: the answer cannot be read (a priority of 17)"
+    assert problems[2].starts_with("schedule 1: present-value: ")
+}
+
+test "a device without exceptions, default and effective period gives a schedule that is whole" {
+    let (word, problems, _) = read_schedule_of(.Bare)
+    assert word.starts_with("-; 06:00:00.00 21.5") && word.contains("; ; default -;") && word.ends_with("; true")
+    assert problems.is_empty()
+}
+
+/// The value the schedule of the device has at 2026-12-24 12:00, with the calendar of the device given.
+fn decided_value() -> str {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Scheduled(.Whole), Wire.Recorded(log) } {
+        let client = Client.new()
+        word = try {
+            let schedule = client.read_schedule(schedule_device(), schedule_object())?.schedule
+            let holidays = client.read_calendar(schedule_device(), calendar_object())?.calendar
+            let at = DateTime { year: 126, month: 12, day: 24, weekday: UNSPECIFIED, hour: 12, minute: 0, second: 0, hundredth: 0 }
+            schedule.value_at([holidays], at).show()
+        } catch {
+            error => "failed"
+        }
+    }
+    frames_sent(move log)
+    word
+}
+
+test "a schedule that is read from a device decides its value" {
+    assert decided_value() == "17.0 (exception 2, priority 2)"
+}
+
+test "no such object, silence and an object of another kind are refused as for a read" {
+    let (word, _, frames) = read_schedule_of(.NoObject)
+    assert word == "error class object, code unknown-object" && frames.len() == 1
+    let (silent, _, _) = read_schedule_of(.Silent)
+    assert silent == "no answer"
+}
+
+/// Whether reading `object` as a schedule or as a calendar fails with `Error.OutOfRange`.
+fn refused_read(mut client: Client, object: ObjectId, as_schedule: bool) -> bool needs { Wire } {
+    try {
+        if as_schedule { client.read_schedule(schedule_device(), object)? } else { client.read_calendar(schedule_device(), object)? }
+        false
+    } catch {
+        std.sys.IoError { .. } => false
+        error => error == Error.OutOfRange
+    }
+}
+
+test "an object that is no schedule is refused and nothing is sent" {
+    let log = sent_nothing()
+    provide { Wire.Scheduled(.Whole), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert refused_read(mut client, calendar_object(), true)
+        assert refused_read(mut client, schedule_object(), false)
+    }
+    assert frames_sent(move log).is_empty()
+}
+
+test "a device with a hundred thousand exceptions is read as far as MAX_SCHEDULE_ELEMENTS and says it is not whole" {
+    let (word, problems, frames) = read_schedule_of(.Endless)
+    assert word.ends_with("; false")
+    assert std.text.split(word, "2026-12-25 (Fri) p3").len() == MAX_SCHEDULE_ELEMENTS + 1
+    assert problems == ["schedule 1: property 38: the answer is too large"]
+    assert frames.len() < 9 + 8 + MAX_SCHEDULE_ELEMENTS + 20
+}
+
+fn read_calendar_of(behaviour: SimSchedule) -> (str, Vec<str>, u64) {
+    let log = sent_nothing()
+    let word = ""
+    let problems: Vec<str> = []
+    provide { Wire.Scheduled(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        word = try {
+            let reading = client.read_calendar(schedule_device(), calendar_object())?
+            for problem in reading.problems { problems.push(problem.show()) }
+            let flag = if reading.calendar.present_value is .Some(on) { "$on" } else { "-" }
+            "${std.text.join([date.show() for date in reading.calendar.dates], "|")}; now $flag; ${reading.calendar.complete}"
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    (word, problems, frames_sent(move log).len())
+}
+
+test "a calendar has its dates, wildcards kept, and its present value" {
+    let (word, problems, frames) = read_calendar_of(.Whole)
+    assert word == "2026-12-25|2026-12-24 to 2027-01-02|month any, week 1, weekday 1; now true; true"
+    assert problems.is_empty() && frames == 2
+}
+
+test "a date list that is too large for one answer is read by position" {
+    let (word, _, frames) = read_calendar_of(.Small)
+    assert word == "2026-12-25|2026-12-24 to 2027-01-02|month any, week 1, weekday 1; now true; true"
+    // the whole list, then 16, 8 and 4 dates, then the present value
+    assert frames == 5
+}
+
+test "a date list that never ends is read as far as MAX_SCHEDULE_ELEMENTS and says it is not whole" {
+    let (word, problems, _) = read_calendar_of(.Unending)
+    assert word.ends_with("; false") && problems == ["calendar 1: property 23: the answer is too large"]
+}
