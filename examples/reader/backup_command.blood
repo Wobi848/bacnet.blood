@@ -1,0 +1,43 @@
+/// The words of `bacnet_reader backup`.
+namespace bacnet_reader
+
+/// Back up a device, or restore it
+@derive(cli.Command)
+pub enum BackupCommand {
+    /// Back up the configuration of one device into a file; only with --yes
+    Save {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(help: "The file the backup is stored in; it may hold passwords of the device")
+        output: str
+        @cli.Command(help: "Replace --output if it is there")
+        overwrite: bool
+        @cli.Command(help: "The password the device asks for, 1 to 20 characters; it is sent unencrypted")
+        password: Option<str>
+        @cli.Command(help: "The most octets of all configuration files together", default: "16777216")
+        max_octets: u64
+        @cli.Command(help: "Really do it: the device is in backup mode meanwhile. Without it the command says what it would do")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Write a backup file into one device, replacing its configuration; only with --yes
+    Restore {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "A file that `backup save` stored")
+        input: str
+        @cli.Command(help: "The password the device asks for, 1 to 20 characters; it is sent unencrypted")
+        password: Option<str>
+        @cli.Command(help: "Restore although the device identifier, vendor or model is not that of the backup")
+        other_device: bool
+        @cli.Command(help: "Really write. Without it nothing is written: the command says what it would restore")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+}

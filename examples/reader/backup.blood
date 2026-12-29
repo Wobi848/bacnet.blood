@@ -1,0 +1,104 @@
+/// The `backup` and `restore` commands (clause 19.1), one device each, only with `--yes`: without it they say what they
+/// would do and put the device into no other mode. The password is never printed.
+namespace bacnet_reader
+
+/// The largest backup file that is read.
+priv const MAX_BACKUP_FILE_OCTETS: u64 = 33_554_432
+
+/// The `backup` command; returns the exit code.
+priv fn backup_command(link: Link, output: str, overwrite: bool, password: Option<str>, max_octets: u64, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    // before the device is put into backup mode
+    if !overwrite && is_there(output) { return complain("$output is there already; --overwrite replaces it") }
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
+    let own = std.sys.Ipv4Addr.parse(link.bind)?
+    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        write_row(["will back up", link.address.clone(), device.id.show()])?
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was sent that changes the device; add --yes to back it up (it is in backup mode meanwhile)")
+            return 0
+        }
+        let limits = bacnet.BackupLimits.default()
+        limits.max_octets = max_octets
+        match try client.backup_device(device, password, limits) {
+            .Ok(made) => {
+                for entry in made.backup.files { write_row(["file", entry.file.show(), content_text(entry.content)])? }
+                if save(output, made.backup.encode().view_of(), overwrite) != 0 { return 1 }
+                write_row(["saved", output.clone(), "${made.backup.files.len()} files"])?
+                if made.mode == bacnet.DeviceMode.Left { 0 } else { complain("the backup is complete, but ${mode_text(made.mode, "backup")}") }
+            }
+            .Err(failure) => complain(backup_problem(failure, "backup"))
+        }
+    }
+}
+
+/// The `restore` command; returns the exit code.
+priv fn restore_command(link: Link, input: str, password: Option<str>, other_device: bool, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let octets: Vec<u8> = []
+    try {
+        octets = std.sys.Fs.read_regular_bounded(input, MAX_BACKUP_FILE_OCTETS)?.view_of().to_vec()
+    } catch {
+        std.sys.IoError { kind, .. } => return complain("cannot read $input: $kind")
+    }
+    let .Ok(backup) = try bacnet.Backup.decode(octets.view_of()) else { return complain("$input is not a backup, or a damaged one") }
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
+    let own = std.sys.Ipv4Addr.parse(link.bind)?
+    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        write_row(["backup of", backup.device.show(), "vendor ${backup.vendor}", backup.model.clone()])?
+        write_row(["will restore into", link.address.clone(), device.id.show(), "${backup.files.len()} files"])?
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to restore (it replaces the configuration of the device)")
+            return 0
+        }
+        let allowed: bacnet.RestoreTarget = if other_device { .AnyDevice } else { .SameDevice }
+        match try client.restore_device(device, backup, password, allowed, bacnet.BackupLimits.default()) {
+            .Ok(mode) => {
+                if mode != bacnet.DeviceMode.Left { return complain("every file is written, but the end was not answered: ${mode_text(mode, "restore")}") }
+                write_row(["restored"])?
+                0
+            }
+            .Err(failure) => complain(backup_problem(failure, "restore"))
+        }
+    }
+}
+
+priv fn content_text(content: bacnet.BackupContent) -> str {
+    match content {
+        .Octets(octets) => "${octets.len()} octets"
+        .Records(records) => "${records.len()} records"
+    }
+}
+
+/// What is known of the device's mode after `procedure`.
+priv fn mode_text(mode: bacnet.DeviceMode, procedure: str) -> str {
+    match mode {
+        .NotStarted => "the device was not put into $procedure mode"
+        .Left => "the device has left the $procedure mode"
+        .Unknown => "THE DEVICE MAY STILL BE IN $procedure MODE: it leaves it after its Backup_Failure_Timeout, if it has one, or when it is restarted"
+    }
+}
+
+/// Why a backup or a restore failed, in one sentence, with what became of the device.
+priv fn backup_problem(failure: bacnet.BackupError, procedure: str) -> str {
+    let step = match failure.step {
+        .Check => "what was given"
+        .Identity => "reading who the device is"
+        .Start => "starting"
+        .Prepare => "waiting for the device"
+        .Files => "the files"
+        .End => "ending"
+    }
+    let file = if failure.file is .Some(id) { " (${id.show()})" } else { "" }
+    let cause = match failure.cause {
+        .Failed(error) => error.show()
+        .Network(error) => network_problem(error.kind, error.path)
+        .NotReady(_) => "the device did not get ready"
+        .OtherDevice { device, vendor, model } => "this is another device: ${device.show()}, vendor $vendor, ${model.clone()}; --other-device restores into it all the same"
+        .OtherAccess => "the device's file is accessed in another way than the backup's"
+        .OtherSize { expected, found } => "the file has $found where the backup has $expected: the device does not let it be emptied"
+    }
+    "the $procedure failed at $step$file: $cause; ${mode_text(failure.mode, procedure)}"
+}

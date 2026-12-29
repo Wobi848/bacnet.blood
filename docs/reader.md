@@ -77,6 +77,10 @@ bacnet_reader restart ADDRESS coldstart|warmstart [--password P] [--yes] [--bind
 bacnet_reader silence ADDRESS --minutes N [--all] [--password P] [--yes] [--bind IP] [--port N]
 bacnet_reader wake ADDRESS [--password P] [--yes] [--bind IP] [--port N]
 
+# back up a device into a file and write it back: only with --yes (docs/backup.md)
+bacnet_reader backup save ADDRESS --output FILE [--overwrite] [--password P] [--max-octets N] [--yes] [--bind IP] [--port N]
+bacnet_reader backup restore ADDRESS FILE [--password P] [--other-device] [--yes] [--bind IP] [--port N]
+
 # make and delete an object: sends only with --yes (docs/managing.md)
 bacnet_reader object create ADDRESS TYPE|TYPE,INSTANCE [PROPERTY=KIND:VALUE ...] [--yes] [--bind IP] [--port N]
 bacnet_reader object delete ADDRESS TYPE,INSTANCE [--yes] [--bind IP] [--port N]
@@ -142,7 +146,7 @@ bacnet_reader write-many ADDRESS WRITE... [--priority N] [--yes] [--bind IP] [--
 
 ## Writing
 
-`write` and `release` change a device, so they ask first (as `write-file` does, [files](files.md#from-the-command-line), and `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove`, [managing](managing.md#from-the-command-line)). Without `--yes` they read the property, print one line
+`write` and `release` change a device, so they ask first (as `write-file` does, [files](files.md#from-the-command-line), and `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove`, [managing](managing.md#from-the-command-line); `backup save` and `backup restore` too, [backup and restore](backup.md#from-the-command-line)). Without `--yes` they read the property, print one line
 `will write`, the object, the property, the value and the priority, say on stderr that nothing was written, and stop.
 With `--yes` they write, then print `before`, `accepted` and `after` (the value read again after the write), one line each.
 
