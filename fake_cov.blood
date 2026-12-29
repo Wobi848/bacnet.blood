@@ -45,7 +45,7 @@ priv fn drop_expired(mut state: FakeState) {
     state.subscriptions = live
 }
 
-priv fn subscription_place(state: FakeState, device: ObjectId, asked: FakeSubscribe) -> Option<u64> {
+priv fn subscription_place(state: FakeState, device: ObjectId, asked: ServedSubscribe) -> Option<u64> {
     for place in 0..state.subscriptions.len() {
         let known = state.subscriptions[place].clone()
         if known.device == device && known.process == asked.process && known.object == asked.object && known.property == asked.property { return .Some(place) }
@@ -76,39 +76,39 @@ priv fn reported_values(device: FakeDevice, object: ObjectId, property: Option<C
 
 /// A SubscribeCOV or SubscribeCOVProperty at the device at `place`: it takes, renews or cancels the subscription, or says why
 /// not, and reports the present state after it accepted.
-priv fn answer_subscribe(mut state: FakeState, place: u64, request: FakeRequest, asked: FakeSubscribe) {
+priv fn answer_subscribe(mut state: FakeState, place: u64, request: ServedRequest, asked: ServedSubscribe) {
     let device = state.devices[place].clone()
     let service = if asked.property is .Some(_) { SUBSCRIBE_COV_PROPERTY } else { SUBSCRIBE_COV }
     if device.behaviour is .NoCov {
-        deliver(mut state, device, reject_frame(request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
+        deliver(mut state, device, reject_frame(.None, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
         return
     }
     drop_expired(mut state)
     let known = subscription_place(state, device.id, asked)
     let .Some(terms) = asked.terms else {
         if known is .Some(found) { forget_subscription(mut state, found) }
-        deliver(mut state, device, simple_ack_frame(request.invoke, service))
+        deliver(mut state, device, simple_ack_frame(.None, request.invoke, service))
         return
     }
     if asked.increment is .Some(step) && !(std.f32.is_finite(step) && step >= 0.0) {
-        deliver(mut state, device, error_frame(request.invoke, service, ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE))
+        deliver(mut state, device, error_frame(.None, request.invoke, service, ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE))
         return
     }
     let values = match reported_values(device, asked.object, asked.property) {
         .Ok(found) => found.clone()
         .Err(why) => {
-            deliver(mut state, device, error_frame(request.invoke, service, why.0, why.1))
+            deliver(mut state, device, error_frame(.None, request.invoke, service, why.0, why.1))
             return
         }
     }
     if known is .None && state.subscriptions.len() >= MAX_FAKE_SUBSCRIPTIONS {
-        deliver(mut state, device, error_frame(request.invoke, service, ERROR_CLASS_RESOURCES, ERROR_CODE_NO_SPACE_TO_ADD_LIST_ELEMENT))
+        deliver(mut state, device, error_frame(.None, request.invoke, service, ERROR_CLASS_RESOURCES, ERROR_CODE_NO_SPACE_TO_ADD_LIST_ELEMENT))
         return
     }
     let expires = if terms.lifetime_s == 0 { NEVER } else { after(state.now, terms.lifetime_s.to_u64() * NANOS_PER_SECOND) }
     let subscription = FakeSubscription { device: device.id, process: asked.process, object: asked.object, property: asked.property, increment: asked.increment, confirmed: terms.confirmed, expires, reported: values.clone() }
     if known is .Some(found) { state.subscriptions[found] = subscription.clone() } else { state.subscriptions.push(subscription.clone()) }
-    deliver(mut state, device, simple_ack_frame(request.invoke, service))
+    deliver(mut state, device, simple_ack_frame(.None, request.invoke, service))
     notify(mut state, device, subscription)
 }
 
@@ -127,7 +127,7 @@ priv fn notify(mut state: FakeState, device: FakeDevice, subscription: FakeSubsc
     let remaining: u64 = if subscription.expires == NEVER { 0 } else { (subscription.expires - state.now + NANOS_PER_SECOND - 1) / NANOS_PER_SECOND }
     let invoke: Option<u8> = if subscription.confirmed { .Some(state.next_invoke) } else { .None }
     let notification = CovNotification { process: subscription.process, device: device.id, object: subscription.object, time_remaining_s: remaining.to_u32(), confirmed: subscription.confirmed, values: subscription.reported.clone() }
-    let frame = cov_notification_frame(invoke, notification)
+    let frame = cov_notification_frame(.None, invoke, notification)
     if frame.len() > apdu_limit(device) + NOTIFICATION_HEADER_OCTETS { return }
     let delay: u64 = if device.behaviour is .Late(nanoseconds) { nanoseconds } else { 0 }
     if delay == std.u64.MAX { return }

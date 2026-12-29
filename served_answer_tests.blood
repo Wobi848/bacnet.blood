@@ -1,0 +1,54 @@
+/// The frames a device sends, to a station on this network and to one behind a router.
+namespace bacnet
+
+/// Network 5, address 9.
+fn far_station() -> Option<Station> {
+    .Some(Station { network: 5, address: [9] })
+}
+
+test "an answer to a station behind a router names it as its destination, with a hop count" {
+    assert simple_ack_frame(.None, 7, 15) == b"\x81\x0a\x00\x09\x01\x00\x20\x07\x0f".to_vec()
+    let station = far_station()
+    assert simple_ack_frame(station, 7, 15) == b"\x81\x0a\x00\x0e\x01\x20\x00\x05\x01\x09\xff\x20\x07\x0f".to_vec()
+    assert reject_frame(station, 7, 9) == b"\x81\x0a\x00\x0e\x01\x20\x00\x05\x01\x09\xff\x60\x07\x09".to_vec()
+    assert abort_frame(station, 7, 1) == b"\x81\x0a\x00\x0e\x01\x20\x00\x05\x01\x09\xff\x71\x07\x01".to_vec()
+    assert error_frame(station, 7, 12, 1, 31) == b"\x81\x0a\x00\x12\x01\x20\x00\x05\x01\x09\xff\x50\x07\x0c\x91\x01\x91\x1f".to_vec()
+    assert ack_frame(station, 7, 12, b"\x19\x55") == b"\x81\x0a\x00\x10\x01\x20\x00\x05\x01\x09\xff\x30\x07\x0c\x19\x55".to_vec()
+}
+
+test "the Error PDU of a WritePropertyMultiple names the write that failed" {
+    let failed = ServedWrite { object: object_of(2, 1), property: PROPERTY_PRESENT_VALUE, index: .None, values: [], priority: .None }
+    let frame = write_many_error_frame(far_station(), 7, 2, 40, failed)
+    let read = parse(frame.view_of())?
+    assert read.answer is .WriteMultipleError { invoke, class, code, object, property, index } && invoke == 7 && class == 2 && code == 40 && object == object_of(2, 1) && property == PROPERTY_PRESENT_VALUE && index is .None
+}
+
+test "the read results of several properties hold values or the error of each" {
+    let octets = std.bytes.Bytes.new()
+    push_results_start(mut octets, object_of(2, 1))
+    push_read_values(mut octets, PROPERTY_PRESENT_VALUE, .None, [Value.Real(20.0)])
+    push_read_error(mut octets, PROPERTY_OBJECT_LIST, .Some(1), 2, 32)
+    push_results_end(mut octets)
+    assert octets.view_of() == b"\x0c\x00\x80\x00\x01\x1e\x29\x55\x4e\x44\x41\xa0\x00\x00\x4f\x29\x4c\x39\x01\x5e\x91\x02\x91\x20\x5f\x1f"
+    assert read_octets(object_of(2, 1), PROPERTY_PRESENT_VALUE, .None, [Value.Real(20.0)]) == b"\x0c\x00\x80\x00\x01\x19\x55\x3e\x44\x41\xa0\x00\x00\x3f".to_vec()
+}
+
+test "an I-Am and an I-Have are broadcast, or go back through the router to who asked" {
+    let local = served_i_am(.Broadcast, .None, object_of(8, 1001), 1476, 3, 260)
+    assert local == b"\x81\x0b\x00\x15\x01\x00\x10\x00\xc4\x02\x00\x03\xe9\x22\x05\xc4\x91\x03\x22\x01\x04".to_vec()
+    let routed = served_i_am(.Direct, far_station(), object_of(8, 1001), 1476, 3, 260)
+    assert routed[0..11] == b"\x81\x0a\x00\x1a\x01\x20\x00\x05\x01\x09\xff"
+    assert routed[11..routed.len()] == local[6..local.len()]
+    let have = served_i_have(.Direct, far_station(), object_of(8, 1001), object_of(2, 1), "Temp")
+    assert have == b"\x81\x0a\x00\x1e\x01\x20\x00\x05\x01\x09\xff\x10\x01\xc4\x02\x00\x03\xe9\xc4\x00\x80\x00\x01\x75\x05\x00Temp".to_vec()
+    assert parse(have.view_of())?.answer is .IHave { device, object, name } && device == object_of(8, 1001) && object == object_of(2, 1) && name == .Some("Temp")
+}
+
+test "a confirmed notification to a station behind a router expects a reply" {
+    let notification = CovNotification { process: 7, device: object_of(8, 1001), object: object_of(2, 1), time_remaining_s: 60, confirmed: true, values: [] }
+    let confirmed = cov_notification_frame(far_station(), .Some(4), notification)
+    assert confirmed[4..15] == b"\x01\x24\x00\x05\x01\x09\xff\x00\x05\x04\x01"
+    let unconfirmed = cov_notification_frame(far_station(), .None, notification)
+    assert unconfirmed[4..13] == b"\x01\x20\x00\x05\x01\x09\xff\x10\x02"
+    assert parse(confirmed.view_of())?.answer is .CovNotification { invoke, .. } && invoke == .Some(4)
+}

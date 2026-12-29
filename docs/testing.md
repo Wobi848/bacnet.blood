@@ -11,7 +11,7 @@ tests/structure.sh
 
 `blood check`, `blood lint` and `blood test` need Blood 0.0.26 and nothing more: no network, no other
 program. About 600 tests run in a couple of seconds. They work on byte sequences written out from
-ASHRAE 135, on frames that are cut, hostile or changed (`mutation_tests.blood`), and on a network
+ASHRAE 135, on frames that are cut, hostile or changed (`mutation_tests.blood`; requests to a device in `served_mutation_tests.blood`), and on a network
 in memory. `tests/structure.sh` needs only a shell and `blood map`: it checks the rules in [layout.md](layout.md) that the
 compiler does not (no file over 400 lines, no file that uses a name of a higher layer, `pub` or `priv` on every item and field), and that the versions agree (`package.blood`, the install lines, the examples, the changelog, and the Blood version of CI and of `workspace.blood`). CI runs these four commands.
 

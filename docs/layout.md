@@ -46,6 +46,8 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `create_object_request.blood` | CreateObject: `NewObject`, `InitialValue`, its parameters, acknowledgement and error |
 | | `delete_object_request.blood` | DeleteObject: its parameters |
 | | `list_element_request.blood` | AddListElement and RemoveListElement: `ListElements`, their parameters and the ChangeList-Error |
+| | `served_request.blood` | the requests a device understands (`Fake` today, a [server](device-plan.md) later): what is asked, the source behind a router, how the frame arrived |
+| | `served_answer.blood` | the frames a device sends: I-Am, I-Have, the answers to confirmed requests, COV notifications, to a station behind a router when there is one |
 | | `calendar_entry.blood` | `CalendarDate`, `TimeOfDay`, `DateRange`, `WeekAndDay`, `CalendarEntry`: dates with their wildcards |
 | | `schedule_object.blood` | `Schedule`, `Calendar`, `SpecialEvent`, `TimeValue`, `PropertyReference`: their properties as typed values |
 | | `schedule_now.blood` | `Schedule.value_at`: the value of a schedule at a moment (clause 12.24), a pure function |
@@ -57,8 +59,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | network | `wire.blood` | the `Wire` service and its UDP layer `Wire.Udp`; the receive loop |
 | network (test equipment) | `fake.blood` | `Fake`, `Wire.Fake`, `Written`: simulated devices in memory for the tests of the users of the library |
 | | `fake_device.blood` | `Behaviour`, what a simulated device holds and how it answers a read or a write (pure) |
-| | `fake_request.blood` | the requests a simulated device understands, read from a frame |
-| | `fake_answer.blood` | the frames a simulated device sends, and its segments |
+| | `fake_answer.blood` | the I-Am and read results of a simulated device, and the segments of its answers |
 | | `fake_cov.blood` | the subscriptions of the simulated devices, what they report and when, the changes a test asked for later |
 | | `fake_service.blood` | what the devices do with a datagram, and which one the client hears next |
 | | `fake_clock.blood` | the clock of a simulated device: what the two time services do to it (pure) |
@@ -102,7 +103,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `schedules.blood` | `Client.read_schedule`, `Client.read_calendar`, `Client.read_local_time`: by index and by position when a device cannot send a property whole |
 
 `examples/reader` is the command line, `examples/get_started` the program of the README, `examples/mstp_check` the program that `tests/mstp.sh` runs as a station of an [MS/TP](mstp.md) trunk. Tests sit beside the file they test as `*_tests.blood`; the in-memory
-networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood`, `fake_cov_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
+networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood`, `fake_cov_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library; `served_mutation_tests.blood` changes the requests a device reads), the tests of the client's faults in `client/`.
 `readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`, `readme_cov_tests.blood`, `readme_files_tests.blood`, `readme_managing_tests.blood`, `readme_backup_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `cov_property_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood`, `managing_mutation_tests.blood`, `backup_mutation_tests.blood`, `create_object_mutation_tests.blood`, `list_element_mutation_tests.blood` and `schedule_mutation_tests.blood` and `file_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 

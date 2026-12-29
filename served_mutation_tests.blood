@@ -1,0 +1,59 @@
+/// Requests that are cut, repeated, flipped or random, read as a device on a real network would get them: nothing may
+/// trap, and what is read can be answered. The seeds are fixed, so a failure can be run again.
+namespace bacnet
+
+const SERVED_MUTATION_SEEDS: u64 = 4000
+
+/// Requests of every kind the parsers read: from this network, through a router and forwarded by a BBMD.
+fn requests_to_read() -> Vec<Vec<u8>> {
+    let whole: Vec<Vec<u8>> = [
+        request_frame(0x0b, b"\x10\x08\x0a\x03\xe8\x1a\x03\xea")
+        request_frame(0x0b, b"\x10\x07\x2c\x00\x80\x00\x01")
+        request_frame(0x0b, b"\x10\x07\x0a\x03\xe8\x1a\x03\xea\x3d\x05\x00Temp")
+        request_frame(0x0a, b"\x02\x05\x05\x0c\x0c\x02\x00\x03\xe9\x19\x4c\x29\x01")
+        request_frame(0x0a, b"\x02\x05\x06\x0e\x0c\x02\x00\x03\xe9\x1e\x09\x4d\x09\x4c\x19\x00\x1f")
+        request_frame(0x0a, b"\x00\x05\x07\x0f\x0c\x00\x40\x00\x01\x19\x55\x3e\x44\x41\xf0\x00\x00\x3f\x49\x08")
+        request_frame(0x0a, b"\x00\x05\x08\x10\x0c\x00\x40\x00\x01\x1e\x09\x55\x2e\x44\x41\xf0\x00\x00\x2f\x39\x08\x1f")
+        request_frame(0x0a, b"\x00\x05\x0d\x1c\x09\x07\x1c\x00\x40\x00\x01\x29\x00\x39\x0a\x4e\x09\x55\x19\x01\x4f\x5c\x3f\x80\x00\x00")
+        request_frame(0x0a, b"\x40\x03\x00\x01")
+        request_frame(0x0a, b"\x20\x00\x01")
+        request_frame(0x0b, b"\x10\x06\xa4\x7e\x0b\x02\x01\xb4\x06\x1e\x00\x00")
+    ]
+    let all: Vec<Vec<u8>> = []
+    for frame in whole {
+        all.push(frame.clone())
+        // the same APDU with a source behind a router, and forwarded
+        let apdu = frame[6..frame.len()]
+        let routed: Vec<u8> = [0x81, 0x0a, 0, 0, 1, 0x0c, 0, 5, 6, 1, 2, 3, 4, 5, 6]
+        routed.push_bytes(apdu)
+        routed.put_u16_be(2, routed.len().to_u16())
+        all.push(routed)
+        let forwarded: Vec<u8> = [0x81, 0x04, 0, 0, 192, 0, 2, 7, 0xba, 0xc0, 1, 0]
+        forwarded.push_bytes(apdu)
+        forwarded.put_u16_be(2, forwarded.len().to_u16())
+        all.push(forwarded)
+    }
+    all
+}
+
+test "requests that are cut, repeated, flipped or random are read or left, and their source can be answered" {
+    let requests = requests_to_read()
+    for request in requests { assert read_request(request.view_of()) is .Some(_) }
+    let read: u64 = 0
+    let left: u64 = 0
+    for seed in 0..SERVED_MUTATION_SEEDS {
+        let rng = std.rand.seeded(seed)
+        let changed = if rng.below(8) == 0 { random_request(mut rng) } else { mutated(requests[rng.below(requests.len())].view_of(), mut rng) }
+        let .Some(request) = read_request(changed.view_of()) else {
+            left += 1
+            continue
+        }
+        read += 1
+        if request.source is .Some(station) {
+            assert station.network != 0 && station.network != 0xffff && !station.address.is_empty()
+        }
+        let answer = reject_frame(request.source, request.invoke, 9)
+        assert parse(answer.view_of())?.answer is .Reject { .. }
+    }
+    assert read > 100 && left > 100
+}
