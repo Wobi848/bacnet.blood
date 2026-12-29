@@ -12,7 +12,9 @@ priv enum Asked {
     Write { object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>, priority: Option<u8> }
     /// The client has the segments up to `sequence` of the answer to `invoke`.
     SegmentAcknowledged { sequence: u64 }
-    /// Anything else: no device of the fake answers it.
+    /// A confirmed request for a service the fake does not know.
+    Unrecognized
+    /// Anything else (an unconfirmed service, a network message): no device of the fake answers it.
     Other
 }
 
@@ -20,11 +22,13 @@ priv struct FakeRequest {
     priv invoke: u8
     /// Whether the client takes the answer in segments.
     priv takes_segments: bool
+    /// The largest APDU the client takes in an answer, and how many segments of it (`.None`: it does not say).
+    priv client_apdu: u64
+    priv client_segments: Option<u64>
     /// The octets of APDU, which a small device may not take.
     priv apdu_octets: u64
     /// The network the request is addressed to, when it names one; the devices of the fake are on no numbered network.
     priv network: Option<u16>
-    priv is_broadcast: bool
     priv asked: Asked
 }
 
@@ -40,7 +44,7 @@ priv fn read_request(frame: [u8]) -> Option<FakeRequest> {
 priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
     let at: u64 = 0
     if take_number(frame, mut at, 1)? != 0x81 { fail BadMessage { why: "not BACnet/IP" } }
-    let function = take_number(frame, mut at, 1)?
+    let _ = take_number(frame, mut at, 1)?
     if take_number(frame, mut at, 2)? != frame.len() { fail BadMessage { why: "the length does not match" } }
     if take_number(frame, mut at, 1)? != 1 { fail BadMessage { why: "an unknown protocol version" } }
     let control = take_number(frame, mut at, 1)?
@@ -50,44 +54,62 @@ priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
     }
     if control & 0x08 != 0 { let _ = take_station(frame, mut at)? }
     if control & 0x20 != 0 { let _ = take(frame, mut at, 1)? }
-    if control & 0x80 != 0 { return other_request(network, function == 0x0b, frame.len() - at) }
+    if control & 0x80 != 0 { return other_request(network, frame.len() - at) }
     let start = at
     let first = take_number(frame, mut at, 1)?
     let kind = first >> 4
-    let is_broadcast = function == 0x0b
     if kind == 1 {
         let asked = if take_number(frame, mut at, 1)? == WHO_IS.to_u64() { take_who_is(frame, mut at)? } else { Asked.Other }
-        return FakeRequest { invoke: 0, takes_segments: false, apdu_octets: frame.len() - start, network, is_broadcast, asked }
+        return FakeRequest { invoke: 0, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets: frame.len() - start, network, asked }
     }
     if kind == 4 {
         let invoke = take_number(frame, mut at, 1)?.to_u8()
         let sequence = take_number(frame, mut at, 1)?
-        return FakeRequest { invoke, takes_segments: false, apdu_octets: frame.len() - start, network, is_broadcast, asked: .SegmentAcknowledged { sequence } }
+        return FakeRequest { invoke, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets: frame.len() - start, network, asked: .SegmentAcknowledged { sequence } }
     }
-    if kind != 0 || first & SEGMENTED_REQUEST != 0 { return other_request(network, is_broadcast, frame.len() - start) }
-    let _ = take_number(frame, mut at, 1)?
+    if kind != 0 || first & SEGMENTED_REQUEST != 0 { return other_request(network, frame.len() - start) }
+    let limits = take_number(frame, mut at, 1)?
     let invoke = take_number(frame, mut at, 1)?.to_u8()
     let service = take_number(frame, mut at, 1)?.to_u8()
     let asked: Asked = match service {
         READ_PROPERTY => take_read(frame, mut at)?
         READ_PROPERTY_MULTIPLE => take_read_multiple(frame, mut at)?
         WRITE_PROPERTY => take_write(frame, mut at)?
-        _ => .Other
+        _ => .Unrecognized
     }
-    FakeRequest { invoke, takes_segments: first & SEGMENTED_ANSWER_ACCEPTED.to_u64() != 0, apdu_octets: frame.len() - start, network, is_broadcast, asked }
+    FakeRequest { invoke, takes_segments: first & SEGMENTED_ANSWER_ACCEPTED.to_u64() != 0, client_apdu: apdu_size_of(limits), client_segments: segment_count_of(limits), apdu_octets: frame.len() - start, network, asked }
 }
 
-priv fn other_request(network: Option<u16>, is_broadcast: bool, apdu_octets: u64) -> FakeRequest {
-    FakeRequest { invoke: 0, takes_segments: false, apdu_octets, network, is_broadcast, asked: .Other }
+priv fn other_request(network: Option<u16>, apdu_octets: u64) -> FakeRequest {
+    FakeRequest { invoke: 0, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets, network, asked: .Other }
+}
+
+/// The largest APDU the octet of limits of a confirmed request names (clause 20.1.2.5); a code that is not one is taken as the largest.
+priv fn apdu_size_of(limits: u64) -> u64 {
+    let code = limits & 0x0f
+    if code < APDU_SIZES.len() { APDU_SIZES[code] } else { MAX_APDU_OCTETS }
+}
+
+/// How many segments the octet of limits names: 2, 4, 8, 16, 32 or 64; `.None` for "not said" and for "more than 64".
+priv fn segment_count_of(limits: u64) -> Option<u64> {
+    let code = (limits >> 4) & 0x07
+    if code == 0 || code == 7 { .None } else { .Some(1 << code) }
 }
 
 /// The optional low and high limit of a Who-Is.
 priv fn take_who_is(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
     if at == frame.len() { return .WhoIs { low: .None, high: .None } }
     let low = take_context(frame, mut at, 0)?
-    let first = take_number(frame, mut at, low)?.to_u32()
+    let first = take_instance_limit(frame, mut at, low)?
     let high = take_context(frame, mut at, 1)?
-    .WhoIs { low: .Some(first), high: .Some(take_number(frame, mut at, high)?.to_u32()) }
+    .WhoIs { low: .Some(first), high: .Some(take_instance_limit(frame, mut at, high)?) }
+}
+
+/// A limit of a Who-Is: a number of an instance, which has 22 bits however many octets carry it.
+priv fn take_instance_limit(frame: [u8], mut at: u64, length: u64) -> u32 fails { BadMessage } {
+    let limit = take_number(frame, mut at, length)?
+    if limit > MAX_OBJECT_INSTANCE.to_u64() { fail BadMessage { why: "an instance above the largest" } }
+    limit.to_u32()
 }
 
 priv fn take_read(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {

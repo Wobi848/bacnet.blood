@@ -1,0 +1,126 @@
+/// Requests built by hand and sent to the devices of `Fake`: what the network does with a datagram, the APDU size of the
+/// client, services the fake does not know, and requests no client of this library would send.
+namespace bacnet
+
+/// A BACnet/IP frame (`function` 0x0a for one address, 0x0b for a broadcast) with a network header that expects a reply.
+fn request_frame(function: u8, apdu: [u8]) -> Vec<u8> {
+    let frame: Vec<u8> = [0x81, function, 0, 0, 1, 4]
+    frame.push_bytes(apdu)
+    frame.put_u16_be(2, frame.len().to_u16())
+    frame
+}
+
+fn broadcast_address() -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, 255]), 47808)
+}
+
+/// Where the datagrams that arrive within a second of the fake's time come from.
+fn senders_heard() -> Vec<str> needs { Wire } fails { std.sys.IoError } {
+    let senders: Vec<str> = []
+    while Wire.receive(1_000_000_000)? is .Some(heard) { senders.push(heard.from.text()) }
+    senders
+}
+
+fn at(last: u8) -> str {
+    "192.0.2.$last:47808"
+}
+
+fn two_plain_devices(fake: Fake) fails { Error } {
+    let _ = fake.add_device(1001, "AHU-01")?
+    let _ = fake.add_device(21, "DDC_#21")?
+}
+
+const WHO_IS_APDU: [u8] = b"\x10\x08"
+
+test "a broadcast sent to the address of one device is heard by that device only" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    two_plain_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        Wire.send(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, 2]), 47808), request_frame(0x0b, WHO_IS_APDU).view_of())?
+        assert senders_heard()? == [at(2)]
+    }
+}
+
+test "a request to the broadcast address is heard by every device, a confirmed one is answered by none" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    two_plain_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        Wire.send(broadcast_address(), request_frame(0x0a, WHO_IS_APDU).view_of())?
+        assert senders_heard()? == [at(1), at(2)]
+        // ReadProperty of the object name of device 1001, invoke 5, to the broadcast address
+        Wire.send(broadcast_address(), request_frame(0x0a, b"\x02\x05\x05\x0c\x0c\x02\x00\x03\xe9\x19\x4d").view_of())?
+        assert senders_heard()?.is_empty()
+    }
+}
+
+test "a request for a service the fake does not know is rejected for a confirmed one and left alone when unconfirmed" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    provide { Wire.Fake(fake) } {
+        // ReinitializeDevice, invoke 11
+        Wire.send(plant.address, request_frame(0x0a, b"\x00\x05\x0b\x14\x09\x00").view_of())?
+        assert Wire.receive(1)? is .Some(answer) && answer.frame == b"\x81\x0a\x00\x09\x01\x00\x60\x0b\x09".to_vec()
+        // TimeSynchronization, unconfirmed
+        Wire.send(plant.address, request_frame(0x0a, b"\x10\x06").view_of())?
+        assert Wire.receive(1)? is .None
+    }
+}
+
+test "the answer is no longer than the APDU the client takes, and no more segments than it takes" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let device = device_with_sensors(fake, 30)?
+    provide { Wire.Fake(fake) } {
+        // ReadProperty of the object list of device 300, invoke 9, segments accepted; the client takes 50 octets and 8 segments
+        let list = b"\x0c\x02\x00\x01\x2c\x19\x4c"
+        let apdu: Vec<u8> = [0x02, 0x30, 9, 12]
+        apdu.push_bytes(list)
+        Wire.send(device.address, request_frame(0x0a, apdu.view_of()).view_of())?
+        assert Wire.receive(1)? is .Some(first) && first.frame.len() <= 6 + 50 && first.frame[6] == 0x3c
+        // a client that takes only two segments of that size gets an Abort for a buffer overflow
+        apdu.items.set(1, 0x10)
+        Wire.send(device.address, request_frame(0x0a, apdu.view_of()).view_of())?
+        assert Wire.receive(1)? is .Some(abort) && abort.frame == b"\x81\x0a\x00\x09\x01\x00\x71\x09\x01".to_vec()
+    }
+}
+
+test "a WriteProperty of a date that does not exist is refused, and what was there stays" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    fake.add_object(plant, object_of(2, 1), "Setpoint", Value.Real(20.0))?
+    fake.set_property(plant, object_of(2, 1), 99, [Value.Date { year: 126, month: 12, day: 28, weekday: 1 }])?
+    provide { Wire.Fake(fake) } {
+        // WriteProperty, invoke 7, to analog value 1: property 99 a date in month 20
+        let impossible_date = b"\x00\x05\x07\x0f\x0c\x00\x80\x00\x01\x19\x63\x3e\xa4\x7e\x14\x1c\x05\x3f"
+        Wire.send(plant.address, request_frame(0x0a, impossible_date).view_of())?
+        assert Wire.receive(1)? is .Some(answer) && answer.frame == b"\x81\x0a\x00\x0d\x01\x00\x50\x07\x0f\x91\x02\x91\x09".to_vec()
+        let client = Client.new()
+        assert Value.show_list(client.read(plant, object_of(2, 1), 99, .None)?) == Value.show_list([Value.Date { year: 126, month: 12, day: 28, weekday: 1 }])
+        assert Value.show_list(client.read(plant, object_of(2, 1), PROPERTY_PRESENT_VALUE, .None)?) == "20.0"
+        assert fake.written().is_empty()
+    }
+}
+
+test "a Who-Is with limits of five to eight octets is not answered and does not crash the fake" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    two_plain_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        for octets in 5..=8 {
+            // the low limit is 2^32 (which cut to four octets is 0), the high one is 2^32 + 1001
+            let apdu: Vec<u8> = [0x10, 0x08, 0x0d, octets.to_u8(), 1]
+            for _ in 1..octets { apdu.push(0) }
+            apdu.push_bytes([0x1d, octets.to_u8(), 1])
+            for _ in 3..octets { apdu.push(0) }
+            apdu.push_bytes([3, 0xe9])
+            Wire.send(broadcast_address(), request_frame(0x0b, apdu.view_of()).view_of())?
+            assert senders_heard()?.is_empty()
+        }
+        Wire.send(broadcast_address(), request_frame(0x0b, WHO_IS_APDU).view_of())?
+        assert senders_heard()? == [at(1), at(2)]
+    }
+}

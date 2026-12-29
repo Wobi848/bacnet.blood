@@ -22,11 +22,17 @@ priv fn serve(mut state: FakeState, to: std.sys.SocketAddr, frame: [u8]) {
         let device = state.devices[place].clone()
         if device.behaviour is .Silent { continue }
         if request.asked is .WhoIs { low, high } {
-            if (request.is_broadcast || device.address == to) && is_in_range(device, low, high) { deliver(mut state, device, i_am_frame(device)) }
+            if (device.address == to || is_broadcast_address(to)) && is_in_range(device, low, high) { deliver(mut state, device, i_am_frame(device)) }
         } else if device.address == to {
             answer_request(mut state, place, request)
         }
     }
+}
+
+/// Whether a datagram to `address` reaches every device: the network does not look at what is in it. The fake takes an IPv4
+/// address that ends in 255 (the limited broadcast, or the broadcast of a subnet of 192.0.2.0 or of the caller's own) for it.
+priv fn is_broadcast_address(address: std.sys.SocketAddr) -> bool {
+    address.is_v4() && address.ip().text().ends_with(".255")
 }
 
 priv fn is_in_range(device: FakeDevice, low: Option<u32>, high: Option<u32>) -> bool {
@@ -48,6 +54,7 @@ priv fn answer_request(mut state: FakeState, place: u64, request: FakeRequest) {
         .ReadMany(specs) => answer_read_many(mut state, device, request, specs)
         .Write { object, property, index, values, priority } => answer_write(mut state, place, request, object, property, index, values, priority)
         .SegmentAcknowledged { sequence } => send_segment(mut state, device, request.invoke, sequence + 1)
+        .Unrecognized => deliver(mut state, device, reject_frame(request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
         _ => {}
     }
 }
@@ -80,15 +87,16 @@ priv fn answer_write(mut state: FakeState, place: u64, request: FakeRequest, obj
     }
 }
 
-/// The ComplexACK of `service` holding `octets`: whole, or its first segment when it does not fit the device's APDU and
-/// the client takes segments, or an Abort when it does not.
+/// The ComplexACK of `service` holding `octets`: whole, or its first segment when it does not fit the APDU (the smaller of the
+/// device's and the client's) and the client takes that many segments, or an Abort when it does not.
 priv fn send_answer(mut state: FakeState, device: FakeDevice, request: FakeRequest, service: u8, octets: Vec<u8>) {
-    let limit = apdu_limit(device)
+    let limit = if request.client_apdu < apdu_limit(device) { request.client_apdu } else { apdu_limit(device) }
     if !needs_segments(octets.view_of(), limit) {
         deliver(mut state, device, ack_frame(request.invoke, service, octets.view_of()))
         return
     }
-    if !request.takes_segments {
+    let segments = (octets.len() + segment_octets(limit) - 1) / segment_octets(limit)
+    if !request.takes_segments || (request.client_segments is .Some(most) && segments > most) {
         deliver(mut state, device, abort_frame(request.invoke, ABORT_REASON_BUFFER_OVERFLOW))
         return
     }
