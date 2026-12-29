@@ -1,6 +1,5 @@
-/// The messages this library sends and understands: BACnet/IP (annex J), the network header
-/// (clause 6) and the services Who-Is, I-Am, ReadProperty, ReadPropertyMultiple, ReadRange and WriteProperty, as bytes (COV is in
-/// `cov_request.blood`). It knows no network.
+/// The messages this library sends and understands: BACnet/IP (annex J), the network header (clause 6), Who-Is, I-Am,
+/// ReadProperty, and the answers to every service (`parse`), as bytes. It knows no network.
 namespace bacnet
 
 priv const BACNET_IP: u8 = 0x81
@@ -11,15 +10,13 @@ priv const READ_PROPERTY: u8 = 12
 priv const READ_PROPERTY_MULTIPLE: u8 = 14
 priv const WRITE_PROPERTY: u8 = 15
 priv const READ_RANGE: u8 = 26
-/// A request is a confirmed request (0x00) that accepts a segmented answer (0x02).
-priv const SEGMENTED_ANSWER_ACCEPTED: u8 = 0x02
+priv const SEGMENTED_ANSWER_ACCEPTED: u8 = 0x02 // in a confirmed request (0x00)
 /// Up to 64 segments (6 in bits 6 to 4, `MAX_ANSWER_SEGMENTS`) in the first octet after the flags;
 /// the size of one (bits 3 to 0) is `max_apdu_code`.
 priv const SEGMENTS_64: u8 = 0x60
 /// The sizes of an APDU a request can say it accepts (clause 20.1.2.5), by their codes 0 to 5.
 priv const APDU_SIZES: [u64; 6] = [50, 128, 206, 480, 1024, 1476]
-/// The smallest of them, which a device with less cannot take either.
-priv const MIN_APDU_OCTETS: u64 = 50
+priv const MIN_APDU_OCTETS: u64 = 50 // the smallest of them
 priv const SEGMENT_ACK: u8 = 0x40
 priv const NEGATIVE_ACK: u8 = 0x02
 priv const ABORT: u8 = 0x70
@@ -74,6 +71,8 @@ pub enum Answer {
     Multiple { invoke: u8, results: Vec<ObjectResult> }
     /// The answer to a ReadRange, with what it answers: object, property and array index.
     Range { invoke: u8, object: ObjectId, property: u32, index: Option<u32>, page: RangePage }
+    /// The answer to an AtomicReadFile: a piece of a file.
+    FileRead { invoke: u8, piece: FilePiece }
     /// One segment of an answer that comes in several; `Client` puts them together. `service` is the
     /// confirmed service the answer belongs to, `sequence` the segment's number (counting from 0,
     /// modulo 256), `window` how many segments the device sends before it wants a SegmentACK.
@@ -307,6 +306,7 @@ priv fn take_ack(invoke: u8, service: u8, data: [u8]) -> Answer fails { BadMessa
         READ_PROPERTY => take_property_answer(data, mut at, invoke)?
         READ_PROPERTY_MULTIPLE => take_multiple_answer(data, mut at, invoke)?
         READ_RANGE => take_range_answer(data, mut at, invoke)?
+        ATOMIC_READ_FILE => take_file_answer(data, mut at, invoke)?
         GET_EVENT_INFORMATION => take_event_information_answer(data, mut at, invoke)?
         GET_ALARM_SUMMARY => take_alarm_summary_answer(data, mut at, invoke)?
         _ => .Other

@@ -1,0 +1,226 @@
+namespace bacnet
+
+// `Client.read_file` and its neighbours against the file in memory of simulated/files_tests.blood.
+
+priv fn file_object() -> ObjectId { object_of(10, 1) }
+
+priv fn file_device(max_apdu: Option<u64>) -> Device {
+    Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu }
+}
+
+/// What a call of the client gives: the value in words, or the failure.
+priv fn failure_word(error: Error) -> str { error.show() }
+
+priv fn whole_word(mut client: Client, device: Device, max_octets: u64) -> str needs { Wire } {
+    try {
+        let found = client.read_file(device, file_object(), max_octets)?
+        "${found.len()} octets"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => failure_word(error)
+    }
+}
+
+priv fn records_word(mut client: Client, max_octets: u64) -> str needs { Wire } {
+    try {
+        let found = client.read_record_file(file_device(.Some(1476)), file_object(), max_octets)?
+        "${found.len()} records"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => failure_word(error)
+    }
+}
+
+priv fn piece_word(mut client: Client, file: ObjectId, start: u32, count: u32) -> str needs { Wire } {
+    try {
+        "${client.read_file_octets(file_device(.Some(1476)), file, start, count)?.octets.len()} octets"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => failure_word(error)
+    }
+}
+
+priv fn records_piece_word(mut client: Client, file: ObjectId) -> str needs { Wire } {
+    try {
+        "${client.read_file_records(file_device(.Some(1476)), file, 0, 1)?.records.len()} records"
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => failure_word(error)
+    }
+}
+
+/// The count that the request in `frame` asks for.
+priv fn asked_count(frame: Vec<u8>) -> u64 {
+    let at = apdu_start(frame.view_of()) + 10
+    let count_at = at + 1 + (frame[at] & 7).to_u64()
+    number_at(frame.view_of(), count_at + 1, (frame[count_at] & 7).to_u64())
+}
+
+/// Reads the whole of `file` from a device with `max_apdu`, and gives the counts of the requests.
+priv fn file_counts_of(file: SimFile, max_apdu: Option<u64>, ours: u64) -> Vec<u64> fails { std.sys.IoError, Error } {
+    let log = sent_nothing()
+    let expected = file.octets.clone()
+    let read_right = false
+    provide { Wire.Filer(file), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.max_apdu = ours
+        let found: Option<Vec<u8>> = try client.read_file(file_device(max_apdu), file_object(), 100_000)
+        read_right = found == .Some(expected.clone())
+    }
+    let counts = [asked_count(frame.clone()) for frame in frames_sent(move log) if frame.len() > 12]
+    assert read_right
+    counts
+}
+
+test "read_file gives the whole file in pieces that fit the APDU of the device" {
+    let counts = file_counts_of(sim_file(1000), .Some(206), MAX_APDU_OCTETS)?
+    assert counts == [182, 182, 182, 182, 182, 182]
+}
+
+test "the pieces fit the APDU of the client's options too, and of 480 when the device did not say" {
+    assert file_counts_of(sim_file(100), .Some(1476), 50)? == [26, 26, 26, 26]
+    assert file_counts_of(sim_file(500), .None, MAX_APDU_OCTETS)? == [456, 456]
+}
+
+test "an empty file is one request and no octets" {
+    assert file_counts_of(sim_file(0), .Some(1476), MAX_APDU_OCTETS)? == [1452]
+}
+
+test "a device that gives less than asked is asked from where it stopped" {
+    let file = sim_file(250)
+    file.page = 100
+    assert file_counts_of(file, .Some(1476), MAX_APDU_OCTETS)? == [1452, 1452, 1452]
+}
+
+test "a piece the device cannot answer is asked for again, half as long, then and later" {
+    let file = sim_file(900)
+    file.abort_above = 400
+    assert file_counts_of(file, .Some(1476), MAX_APDU_OCTETS)? == [1452, 726, 363, 363, 363]
+}
+
+test "answers in segments are put together" {
+    let file = sim_file(3000)
+    file.segments = 200
+    assert file_counts_of(file, .Some(1476), MAX_APDU_OCTETS)? == [1452, 1452, 1452]
+}
+
+test "a file longer than the caller's limit is refused, one of just that length is read" {
+    provide { Wire.Filer(sim_file(1000)) } {
+        let client = Client.new()
+        let device = file_device(.Some(206))
+        assert whole_word(mut client, device, 1000) == "1000 octets"
+        assert whole_word(mut client, device, 999) == "the answer is too large"
+        assert whole_word(mut client, device, 0) == "the answer is too large"
+    }
+}
+
+/// What reading the whole of `file` comes to, with a limit of 10,000 octets.
+priv fn whole_of(file: SimFile) -> str {
+    let seen = ""
+    provide { Wire.Filer(file) } {
+        let client = Client.new()
+        seen = whole_word(mut client, file_device(.Some(1476)), 10_000)
+    }
+    seen
+}
+
+test "a device that never says end of file ends with the limit" {
+    let file = sim_file(100)
+    file.endless = true
+    assert whole_of(file) == "the answer is too large"
+}
+
+test "a device that gives nothing, another start, more than asked or the other access method is not believed" {
+    let empty = sim_file(100)
+    empty.empty = true
+    assert whole_of(empty) == "the answer cannot be read (the device gives nothing of the file and does not say that it ends)"
+    let shifted = sim_file(100)
+    shifted.shifted = 1
+    assert whole_of(shifted) == "the answer cannot be read (the piece of the file does not start where it was asked to)"
+    let generous = sim_file(3000)
+    generous.extra = 1
+    assert whole_of(generous) == "the answer cannot be read (the device gives more of the file than was asked)"
+    let swapped = sim_file(100)
+    swapped.swapped = true
+    assert whole_of(swapped) == "the answer cannot be read (the answer does not say what was asked)"
+}
+
+test "a silent device and a refusal fail as for a read" {
+    let silent = sim_file(100)
+    silent.silent = true
+    assert whole_of(silent) == "no answer"
+    let refusing = sim_file(100)
+    refusing.refuses = true
+    assert whole_of(refusing) == "error class object, code unknown-object"
+}
+
+test "one piece is what was asked for, with whether the file ends there" {
+    provide { Wire.Filer(sim_file(100)) } {
+        let client = Client.new()
+        let first = client.read_file_octets(file_device(.Some(1476)), file_object(), 10, 4)?
+        assert first.octets == b"\x0a\x0b\x0c\x0d".to_vec() && !first.end_of_file
+        let last = client.read_file_octets(file_device(.Some(1476)), file_object(), 98, 4)?
+        assert last.octets == b"\x62\x63".to_vec() && last.end_of_file
+    }
+}
+
+test "an object that is no file, a count of 0 and a start out of range send nothing" {
+    let log = sent_nothing()
+    provide { Wire.Filer(sim_file(10)), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert piece_word(mut client, object_of(0, 1), 0, 1) == "a value is out of range"
+        assert records_piece_word(mut client, object_of(0, 1)) == "a value is out of range"
+        assert piece_word(mut client, file_object(), 0, 0) == "a value is out of range"
+        assert piece_word(mut client, file_object(), 2_147_483_648, 1) == "a value is out of range"
+    }
+    assert frames_sent(move log).is_empty()
+}
+
+test "read_record_file gives every record, 16 in a request" {
+    let file = sim_record_file(40)
+    let expected = file.records.clone()
+    let log = sent_nothing()
+    let read_right = false
+    provide { Wire.Filer(file), Wire.Recorded(log) } {
+        let client = Client.new()
+        let found: Option<Vec<Vec<u8>>> = try client.read_record_file(file_device(.Some(1476)), file_object(), 1000)
+        read_right = found == .Some(expected.clone())
+    }
+    assert [asked_count(frame.clone()) for frame in frames_sent(move log)] == [16, 16, 16]
+    assert read_right
+}
+
+test "one piece of records" {
+    provide { Wire.Filer(sim_record_file(10)) } {
+        let client = Client.new()
+        let piece = client.read_file_records(file_device(.Some(1476)), file_object(), 8, 5)?
+        assert piece.records == [b"\x08".to_vec(), b"\x09\x09".to_vec()] && piece.end_of_file
+    }
+}
+
+test "the limit of a record file counts the octets and one more for each record" {
+    // 40 records of i % 7 octets: 115 octets and 40 records
+    provide { Wire.Filer(sim_record_file(40)) } {
+        let client = Client.new()
+        assert records_word(mut client, 155) == "40 records"
+        assert records_word(mut client, 154) == "the answer is too large"
+    }
+}
+
+test "empty records without end come to the limit" {
+    let file = sim_record_file(0)
+    file.endless = true
+    provide { Wire.Filer(file) } {
+        let client = Client.new()
+        assert records_word(mut client, 1000) == "the answer is too large"
+    }
+}
+
+test "a record file is asked for fewer records when the answer does not fit" {
+    let file = sim_record_file(20)
+    file.abort_above = 5
+    provide { Wire.Filer(file) } {
+        let client = Client.new()
+        assert records_word(mut client, 1000) == "20 records"
+    }
+}

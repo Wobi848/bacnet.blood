@@ -1,0 +1,135 @@
+/// AtomicReadFile: the file of a File object, one piece or whole, by position in octets or by record.
+namespace bacnet
+
+priv const FILE_OBJECT_TYPE: u32 = 10
+/// Taken for a device that did not say what it accepts.
+priv const APDU_OF_A_SILENT_DEVICE: u64 = 480
+/// The octets of an answer around those of the file, with room to spare.
+priv const FILE_ANSWER_OVERHEAD: u64 = 24
+/// How many records `read_record_file` asks for at once; half as many when the device cannot answer that.
+priv const FILE_RECORDS_PER_REQUEST: u32 = 16
+
+/// One piece of a file read by position.
+pub struct FileOctets {
+    pub octets: Vec<u8>
+    /// Nothing follows these octets.
+    pub end_of_file: bool
+}
+
+/// One piece of a file read by record.
+pub struct FileRecords {
+    pub records: Vec<Vec<u8>>
+    /// Nothing follows these records.
+    pub end_of_file: bool
+}
+
+/// At most `count` octets of the file `file` from the position `start` (0 is the first), by stream access. The device
+/// may give fewer. An object that is no File, a `count` of 0 and a `start` above 2,147,483,647 fail with
+/// `Error.OutOfRange` and nothing is sent. An answer that starts elsewhere, holds more than asked, holds records, or
+/// holds nothing without the end of the file is `Error.BadMessage`. The device's refusal and silence fail as for
+/// `Client.read`.
+pub fn Client.read_file_octets(mut client: Client, device: Device, file: ObjectId, start: u32, count: u32) -> FileOctets needs { Wire } fails { std.sys.IoError, Error } {
+    match move ask_file(mut client, device, file, .Stream, start, count)? {
+        .FileData(piece) => {
+            check_piece(piece, start, count)?
+            let .Octets(octets) = move piece.content else { fail unasked_answer() }
+            FileOctets { octets, end_of_file: piece.end_of_file }
+        }
+        .Failed(error) => fail error
+        _ => fail unasked_answer()
+    }
+}
+
+/// At most `count` records of the file `file` from the record `start` (0 is the first), by record access; otherwise as
+/// `read_file_octets`.
+pub fn Client.read_file_records(mut client: Client, device: Device, file: ObjectId, start: u32, count: u32) -> FileRecords needs { Wire } fails { std.sys.IoError, Error } {
+    match move ask_file(mut client, device, file, .Record, start, count)? {
+        .FileData(piece) => {
+            check_piece(piece, start, count)?
+            let .Records(records) = move piece.content else { fail unasked_answer() }
+            FileRecords { records, end_of_file: piece.end_of_file }
+        }
+        .Failed(error) => fail error
+        _ => fail unasked_answer()
+    }
+}
+
+/// The whole of a file with stream access, in pieces that fit one APDU of the device and of `Options.max_apdu`, until
+/// the device says the file ends. A file of more than `max_octets` octets fails with `Error.TooLarge`, however long
+/// the device says it is (File_Size is not asked). A piece the device cannot answer is asked for again, half as long.
+pub fn Client.read_file(mut client: Client, device: Device, file: ObjectId, max_octets: u64) -> Vec<u8> needs { Wire } fails { std.sys.IoError, Error } {
+    let whole: Vec<u8> = []
+    let count = octets_per_request(client, device)
+    loop {
+        let piece = next_piece(mut client, device, file, .Stream, whole.len(), mut count)?
+        let .Octets(octets) = move piece.content else { fail unasked_answer() }
+        if octets.len() > max_octets - whole.len() { fail Error.TooLarge }
+        whole.push_bytes(octets.view_of())
+        if piece.end_of_file { break }
+    }
+    whole
+}
+
+/// Every record of a file with record access, as `read_file`. `max_octets` bounds the octets of all records and one
+/// more for each record, so that empty records count too.
+pub fn Client.read_record_file(mut client: Client, device: Device, file: ObjectId, max_octets: u64) -> Vec<Vec<u8>> needs { Wire } fails { std.sys.IoError, Error } {
+    let records: Vec<Vec<u8>> = []
+    let count = FILE_RECORDS_PER_REQUEST
+    let size: u64 = 0
+    loop {
+        let piece = next_piece(mut client, device, file, .Record, records.len(), mut count)?
+        let .Records(found) = move piece.content else { fail unasked_answer() }
+        for record in found {
+            if record.len() >= max_octets - size { fail Error.TooLarge }
+            size += record.len() + 1
+            records.push(record.clone())
+        }
+        if piece.end_of_file { break }
+    }
+    records
+}
+
+/// The piece that follows the `read` octets or records so far, `count` of them or, when the device cannot answer
+/// that, half as many, then and later.
+priv fn next_piece(mut client: Client, device: Device, file: ObjectId, access: FileAccess, read: u64, mut count: u32) -> FilePiece needs { Wire } fails { std.sys.IoError, Error } {
+    if read > std.i32.MAX.to_u64() { fail Error.TooLarge }
+    let start = read.to_u32()
+    loop {
+        match move ask_file(mut client, device, file, access, start, count)? {
+            .FileData(piece) => {
+                check_piece(piece, start, count)?
+                return piece
+            }
+            .Failed(error) => {
+                if count == 1 || !error.is_too_large() { fail error }
+                count /= 2
+            }
+            _ => fail unasked_answer()
+        }
+    }
+}
+
+priv fn ask_file(mut client: Client, device: Device, file: ObjectId, access: FileAccess, start: u32, count: u32) -> Reply needs { Wire } fails { std.sys.IoError, Error } {
+    if file.kind() != FILE_OBJECT_TYPE { fail Error.OutOfRange }
+    let parameters = read_file_parameters(file, access, start, count)?
+    exchange(mut client, device, Request.File(parameters))?
+}
+
+/// What a device says is not trusted: the piece must start where it was asked to, hold no more than was asked, and
+/// hold something unless the file ends, else a loop over the pieces would not come to an end.
+priv fn check_piece(piece: FilePiece, start: u32, count: u32) fails { Error } {
+    if piece.start != start.to_i64() { fail Error.BadMessage { why: "the piece of the file does not start where it was asked to" } }
+    let found = match piece.content {
+        .Octets(octets) => octets.len()
+        .Records(records) => records.len()
+    }
+    if found > count.to_u64() { fail Error.BadMessage { why: "the device gives more of the file than was asked" } }
+    if found == 0 && !piece.end_of_file { fail Error.BadMessage { why: "the device gives nothing of the file and does not say that it ends" } }
+}
+
+/// How many octets of a file one request asks for: what fits in one APDU of the device and of the client's options.
+priv fn octets_per_request(client: Client, device: Device) -> u32 {
+    let ours = APDU_SIZES[max_apdu_code(client.options.max_apdu).to_u64()]
+    let theirs = device.max_apdu ?? APDU_OF_A_SILENT_DEVICE
+    std.num.min(ours, std.num.max(theirs, MIN_APDU_OCTETS)).saturating_sub(FILE_ANSWER_OVERHEAD).to_u32()
+}
