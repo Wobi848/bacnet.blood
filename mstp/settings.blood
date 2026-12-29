@@ -1,0 +1,36 @@
+/// What the caller says about the station and its line, checked once. Pure.
+namespace bacnet_mstp
+
+/// The highest address of a master (clause 9.5.3, N_max_master).
+pub const MAX_MASTER: u8 = 127
+
+priv const MIN_BAUD: u64 = 9600
+priv const MAX_BAUD: u64 = 115200
+
+@derive(Copy)
+pub struct Settings {
+    /// The address of this station, at most `max_master`.
+    pub address: u8
+    /// The speed of the line in bits per second, 9600 to 115200.
+    pub baud: u64
+    /// N_max_master: the highest address that is polled, 1 to `MAX_MASTER`.
+    pub max_master: u8 = 127
+    /// N_max_info_frames: how many data frames are sent for one token, at least 1.
+    pub max_info_frames: u8 = 1
+}
+
+/// The first of the settings that is out of its range.
+@derive(Copy, Eq)
+pub enum BadSettings {
+    Address
+    Baud
+    MaxMaster
+    MaxInfoFrames
+}
+
+priv fn check_settings(settings: Settings) fails { BadSettings } {
+    if settings.max_master == 0 || settings.max_master > MAX_MASTER { fail .MaxMaster }
+    if settings.address > settings.max_master { fail .Address }
+    if settings.baud < MIN_BAUD || settings.baud > MAX_BAUD { fail .Baud }
+    if settings.max_info_frames == 0 { fail .MaxInfoFrames }
+}
