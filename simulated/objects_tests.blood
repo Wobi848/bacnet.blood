@@ -1,0 +1,67 @@
+/// A device in memory that is asked to create an object. It remembers nothing: what was sent is read from the frames
+/// (`Wire.Recorded`). DeleteObject is answered as any service by `Wire.Managed`.
+namespace bacnet
+
+/// What the device does with a CreateObject.
+@derive(Copy)
+pub enum SimCreate {
+    /// Makes the object with these 32 bits.
+    Makes { bits: u32 }
+    /// The CreateObject-Error of class property, code value-out-of-range, with this first failed element number.
+    Refuses { element: u8 }
+    Rejects
+    Aborts
+    Silent
+    /// Only answers that are not the answer: another invoke ID, address or service, and a SimpleACK.
+    Strays
+    /// The acknowledgement without its last octet.
+    Cut
+}
+
+priv fn made_apdu(invoke: u8, service: u8, bits: u32) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x30, invoke, service, 0xc4]
+    apdu.push((bits >> 24).to_u8())
+    apdu.push(((bits >> 16) & 0xff).to_u8())
+    apdu.push(((bits >> 8) & 0xff).to_u8())
+    apdu.push((bits & 0xff).to_u8())
+    apdu
+}
+
+priv fn create_answers(behaviour: SimCreate, to: std.sys.SocketAddr, frame: [u8]) -> Vec<Datagram> {
+    let invoke = invoke_of(frame)
+    let service = frame[9]
+    match behaviour {
+        .Makes { bits } => [managed_from(to, managed_apdu(made_apdu(invoke, service, bits)))]
+        .Refuses { element } => [managed_from(to, managed_apdu([0x50, invoke, service, 0x0e, 0x91, 2, 0x91, 37, 0x0f, 0x19, element]))]
+        .Rejects => [managed_from(to, managed_apdu([0x60, invoke, 9]))]
+        .Aborts => [managed_from(to, managed_apdu([0x70, invoke, 4]))]
+        .Silent => []
+        .Strays => [
+            managed_from(to, managed_apdu(made_apdu(invoke.wrapping_add(1), service, 0x0080_0001)))
+            Datagram { from: address(66), frame: managed_apdu(made_apdu(invoke, service, 0x0080_0001)) }
+            managed_from(to, managed_apdu([0x20, invoke, 15]))
+        ]
+        .Cut => {
+            let whole = made_apdu(invoke, service, 0x0080_0001)
+            [managed_from(to, managed_apdu(whole[0..whole.len() - 1].to_vec()))]
+        }
+    }
+}
+
+pub layer Wire.Creating(behaviour: SimCreate): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<ManagedState>> = std.sync.Shared.new_mutex<ManagedState>(ManagedState { queue: [], read: 0, now: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let answers = create_answers(behaviour, to, frame)
+        std.sync.Shared.with_mutex<ManagedState, ()>(state) { mut memory => for answer in answers { memory.queue.push(answer.clone()) } }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<ManagedState, Option<Datagram>>(state) { mut memory =>
+            let next = memory.queue.get_cloned(memory.read)
+            if next is .Some(_) { memory.read += 1 } else { memory.now += timeout_ns }
+            next
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<ManagedState, u64>(state) { mut memory => memory.now }
+    }
+}

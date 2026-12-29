@@ -20,6 +20,9 @@
 #                      bacnetio
 #   tests/files.sh     reading and writing the file of both reference devices (AtomicReadFile, AtomicWriteFile),
 #                      compared octet by octet with what bacnetio reads; the files are put back
+#   tests/managing.sh  restarting and silencing both reference devices (ReinitializeDevice, DeviceCommunicationControl),
+#                      read by bacnetio; both are left talking. Objects created and deleted, list elements added and
+#                      removed at the plant
 #   tests/cov.sh       subscriptions (SubscribeCOV) with both reference devices: changes are reported, the
 #                      subscription is renewed and cancelled; one property (SubscribeCOVProperty) at the plant, and the
 #                      refusal of bacnet-stack
@@ -28,7 +31,7 @@
 #                      they are built (optional)
 #
 # Each part writes a log of its own, shown in order when all are done; the run fails when a part does.
-# It takes about a minute and a half.
+# It takes about two minutes.
 #
 # Usage: tests/simulators.sh
 #   BACNET_SIMULATORS=DIR   the folder with the built bacnetio simulators (default: the maintainer's, see tests/lib.sh)
@@ -60,7 +63,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets routers writes logs cov alarms schedules clock files mstp)
+parts=(devices subnets routers writes logs cov alarms schedules clock files managing mstp)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

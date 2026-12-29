@@ -1,0 +1,22 @@
+namespace bacnet_reader
+
+/// The elements of a command line in words, since a `Value` cannot be compared here.
+priv fn elements_in_words(property: u32, items: Vec<str>) -> str {
+    match elements_of(property, items) {
+        .Some(.Values(values)) => "values ${values.len()}: ${bacnet.Value.show_list(values)}"
+        .Some(.Dates(entries)) => std.text.join([entry.show() for entry in entries], "; ")
+        .None => "none"
+    }
+}
+
+test "elements say their kind, and the Date_List takes dates and ranges" {
+    let assert .Some(alarm) = bacnet.property_number("alarm-values")
+    assert elements_in_words(alarm, ["unsigned:2", "unsigned:3"]) == "values 2: ${bacnet.Value.show_list([.Unsigned(2), .Unsigned(3)])}"
+    let assert .Some(date_list) = bacnet.property_number("date-list")
+    let dates = elements_in_words(date_list, ["2026-12-25", "2026-12-24..2027-01-02"])
+    assert std.text.contains(dates, "2026-12-25") && std.text.contains(dates, "2027-01-02")
+    assert elements_in_words(alarm, []) == "none"
+    assert elements_in_words(alarm, ["2"]) == "none"
+    assert elements_in_words(alarm, ["unsigned:2", "unsigned:x"]) == "none"
+    assert elements_in_words(date_list, ["unsigned:2"]) == "none"
+}

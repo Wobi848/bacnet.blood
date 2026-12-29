@@ -1,0 +1,36 @@
+namespace bacnet
+
+// Clients that restart and silence a device and get the answers of `Wire.Managed` changed, as in mutation_tests.blood.
+
+priv fn outcome_from_changed_answer(behaviour: SimManaged, seed: u64) -> str {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    let word = provide { Wire.Managed(behaviour), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        managed_word(mut client)
+    }
+    let _ = final_count(move state)
+    assert final_count(move counter) <= OPERATION_BUDGET
+    word
+}
+
+priv fn managed_word(mut client: Client) -> str needs { Wire } {
+    try {
+        let outcome = client.disable_initiation(managed_device(), 1, .Some("secret"))?
+        if outcome is .Accepted { "accepted" } else { "unconfirmed" }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+test "changed answers to a silencing never crash, never loop and never name the password" {
+    let behaviours: Vec<str> = []
+    for seed in 0..SEEDS / 4 {
+        let behaviour: SimManaged = if seed % 2 == 0 { .Accepts } else { .Refuses }
+        let word = outcome_from_changed_answer(behaviour, seed)
+        assert word != "network" && !std.text.contains(word, "secret")
+        behaviours.push(word)
+    }
+    assert behaviours.any(|word| word == "accepted") && behaviours.any(|word| word == "unconfirmed")
+}

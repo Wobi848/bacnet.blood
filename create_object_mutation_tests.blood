@@ -1,0 +1,62 @@
+namespace bacnet
+
+// Clients that create and delete objects and get the answers changed, as in mutation_tests.blood.
+
+priv fn created_word(mut client: Client) -> str needs { Wire } {
+    try {
+        match client.create_object(managed_device(), .OfType(2), two_values())? {
+            .Created(made) => if made.kind() == 2 && made.instance() < MAX_OBJECT_INSTANCE { "created" } else { "wrong object" }
+            .Refused { value, .. } => if value is .Some(place) && (place < 1 || place > 2) { "wrong place" } else { "refused" }
+            .Unconfirmed => "unconfirmed"
+        }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+priv fn created_from_changed_answer(behaviour: SimCreate, seed: u64) -> str {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    let word = provide { Wire.Creating(behaviour), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        created_word(mut client)
+    }
+    let _ = final_count(move state)
+    assert final_count(move counter) <= OPERATION_BUDGET
+    word
+}
+
+test "changed answers to CreateObject never crash, never loop and give no other object or place" {
+    let words: Vec<str> = []
+    for seed in 0..SEEDS / 4 {
+        let behaviour: SimCreate = if seed % 2 == 0 { .Makes { bits: object_of(2, 9).bits() } } else { .Refuses { element: 2 } }
+        let word = created_from_changed_answer(behaviour, seed)
+        assert word != "network" && word != "wrong object" && word != "wrong place"
+        words.push(word)
+    }
+    assert words.any(|word| word == "created") && words.any(|word| word == "refused") && words.any(|word| word == "unconfirmed")
+}
+
+test "changed answers to DeleteObject never crash and never loop" {
+    let words: Vec<str> = []
+    for seed in 0..SEEDS / 4 {
+        let counter = counted()
+        let state = std.sync.Shared.new_mutex<u64>(seed)
+        let behaviour: SimManaged = if seed % 2 == 0 { .Accepts } else { .Refuses }
+        let word = provide { Wire.Managed(behaviour), Wire.Mutated(state, counter) } {
+            let client = Client.new()
+            try {
+                if client.delete_object(managed_device(), object_of(2, 5))? is .Accepted { "accepted" } else { "unconfirmed" }
+            } catch {
+                std.sys.IoError { .. } => "network"
+                error => error.show()
+            }
+        }
+        let _ = final_count(move state)
+        assert final_count(move counter) <= OPERATION_BUDGET
+        assert word != "network"
+        words.push(word)
+    }
+    assert words.any(|word| word == "accepted") && words.any(|word| word == "unconfirmed")
+}

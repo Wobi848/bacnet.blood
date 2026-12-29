@@ -1,0 +1,30 @@
+/// Silencing a device and waking it: `Client.disable_communication`, `disable_initiation` and `enable_communication`
+/// (DeviceCommunicationControl, clause 16.1). Nothing is sent unless the caller calls one of them.
+///
+/// Silencing always has a time limit, after which the device talks again by itself; there is no way to ask for one without
+/// an end. What is checked before anything is sent, how often it is sent, what the password is and what comes back are as for
+/// `Client.reinitialize_device`; `minutes` of 0 also fails as `Error.OutOfRange`.
+namespace bacnet
+
+/// Asks `device` to stop all communication for `minutes`: it then answers only DeviceCommunicationControl and
+/// ReinitializeDevice. The standard has withdrawn this since 2020, and newer devices refuse it (`Error.Device`); what they
+/// take is `Client.disable_initiation`.
+pub fn Client.disable_communication(mut client: Client, device: Device, minutes: u16, password: Option<str>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    client.control_communication(device, COMMUNICATION_DISABLE, .Some(minutes), password)?
+}
+
+/// Asks `device` to send nothing of its own for `minutes` (no notifications, no I-Am that nobody asked for); it goes on
+/// answering requests.
+pub fn Client.disable_initiation(mut client: Client, device: Device, minutes: u16, password: Option<str>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    client.control_communication(device, COMMUNICATION_DISABLE_INITIATION, .Some(minutes), password)?
+}
+
+/// Lets a silenced `device` talk again, before its time is up.
+pub fn Client.enable_communication(mut client: Client, device: Device, password: Option<str>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    client.control_communication(device, COMMUNICATION_ENABLE, .None, password)?
+}
+
+priv fn Client.control_communication(mut client: Client, device: Device, state: u32, minutes: Option<u16>, password: Option<str>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    let parameters = communication_parameters(state, minutes, password)?
+    send_to_one_device(mut client, device, DEVICE_COMMUNICATION_CONTROL, move parameters)?
+}

@@ -1,0 +1,65 @@
+/// AddListElement and RemoveListElement (ASHRAE 135, clauses 15.1 and 15.2) as bytes: the request and the ChangeList-Error.
+/// The answer to a change that was done is a SimpleACK. It knows no network; `Client.add_list_element` and
+/// `Client.remove_list_element` send what it builds.
+namespace bacnet
+
+priv const ADD_LIST_ELEMENT: u8 = 8
+priv const REMOVE_LIST_ELEMENT: u8 = 9
+
+/// The elements to add to or remove from a list property. The lists of recipients are not among them: the library enters
+/// nobody into a recipient list.
+pub enum ListElements {
+    /// Elements that are application values, one value each, for example the states of Alarm_Values.
+    Values(Vec<Value>)
+    /// Entries of the Date_List of a Calendar.
+    Dates(Vec<CalendarEntry>)
+}
+
+priv fn element_count(elements: ListElements) -> u64 {
+    match elements {
+        .Values(values) => values.len()
+        .Dates(entries) => entries.len()
+    }
+}
+
+/// The octets of the elements one after the other. None at all, and a value that cannot be written, fail as
+/// `Error.Unwritable`, a date that does not exist as `Error.InvalidSchedule` with the place of its entry, from 1.
+priv fn element_octets(property: u32, elements: ListElements) -> Vec<u8> fails { Error } {
+    match elements {
+        .Values(values) => written_values(values)?
+        .Dates(entries) => {
+            if entries.is_empty() { fail Error.Unwritable { what: Unwritable.NoValue } }
+            let octets = std.bytes.Bytes.new()
+            for position in 0..entries.len() {
+                if entry_fault(entries[position]) is .Some(fault) { fail spot_error(Spot { property, element: .Some(position.to_u32() + 1), change: .None }, fault) }
+                push_entry(mut octets, entries[position])?
+            }
+            std.bytes.Bytes.into_vec(move octets)
+        }
+    }
+}
+
+/// The parameters of both services: the object, the property, an array index if there is one, and the elements between the
+/// tags 3. The wildcard instance fails as `Error.OutOfRange`.
+priv fn list_element_parameters(object: ObjectId, property: u32, index: Option<u32>, elements: ListElements) -> Vec<u8> fails { Error } {
+    if object.instance() == MAX_OBJECT_INSTANCE { fail Error.OutOfRange }
+    let body = element_octets(property, elements)?
+    let parameters = std.bytes.Bytes.new()
+    parameters.push_byte(0x0c)
+    parameters.push_u32_be(object.bits())
+    push_context_number(mut parameters, 1, property)
+    if index is .Some(i) { push_context_number(mut parameters, 2, i) }
+    parameters.push_byte(0x3e)
+    parameters.push_bytes(body.view_of())
+    parameters.push_byte(0x3f)
+    std.bytes.Bytes.into_vec(move parameters)
+}
+
+/// The Error PDU of both services, from the octets after its service: a ChangeList-Error has the form of a
+/// CreateObject-Error (clause 21), the number being that of the first element that failed.
+priv fn take_change_list_error(frame: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    match take_create_object_error(frame, mut at, invoke)? {
+        .CreateError { invoke: answered, class, code, element } => .ListError { invoke: answered, class, code, element }
+        other => other
+    }
+}

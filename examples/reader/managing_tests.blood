@@ -1,0 +1,22 @@
+namespace bacnet_reader
+
+test "only coldstart and warmstart are restarts of the command line" {
+    assert restart_state_of("coldstart") == .Some(bacnet.ReinitializedState.Coldstart)
+    assert restart_state_of("warmstart") == .Some(bacnet.ReinitializedState.Warmstart)
+    assert restart_state_of("start-backup") is .None && restart_state_of("") is .None
+}
+
+test "what would be sent is said in words, silencing with its time" {
+    assert order_text(.Restart(bacnet.ReinitializedState.Coldstart)) == "restart (coldstart)"
+    assert order_text(.Restart(bacnet.ReinitializedState.Warmstart)) == "restart (warmstart)"
+    assert order_text(.Silence { everything: false, minutes: 1 }) == "send nothing of its own for 1 minute"
+    assert order_text(.Silence { everything: true, minutes: 5 }) == "stop all communication for 5 minutes"
+    assert order_text(.Wake) == "communicate again"
+}
+
+test "silencing needs a number of minutes above zero: there is no silencing without an end" {
+    assert silence_of(.Some(5), false) == .Some(Order.Silence { everything: false, minutes: 5 })
+    assert silence_of(.Some(5), true) == .Some(Order.Silence { everything: true, minutes: 5 })
+    assert silence_of(.Some(0), false) is .None
+    assert silence_of(.None, true) is .None
+}

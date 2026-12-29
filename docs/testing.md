@@ -65,9 +65,9 @@ does not use it.
 tests/simulators.sh
 ```
 
-builds the examples `bacnet_reader` and `mstp_check`, then runs ten parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh` and `tests/mstp.sh`. It takes
-about a minute and a half. It first lists everything this machine lacks, then stops.
+builds the examples `bacnet_reader` and `mstp_check`, then runs eleven parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh` and `tests/mstp.sh`. It takes
+about two minutes (one silencing is left to run out). It first lists everything this machine lacks, then stops.
 
 What it needs:
 
@@ -96,7 +96,7 @@ no other machine:
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`; `tests/mstp.sh` once `mstp_check` is built).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`; `tests/mstp.sh` once `mstp_check` is built).
 
 ### The router program
 
@@ -157,6 +157,10 @@ times and values as the trend export of bacnetio's web server (asked with `curl`
 and `--last 3` the newest three. The same script lists the Event Log of bacnetio's plant (`event-log,1`, four records): bacnetio's web server cannot export its
 records, so what it witnesses is the Record_Count and the Total_Record_Count (4), and the records are compared with what the plant is built to hold, in words; `--last 2` gives the newest two. **The server of bacnet-stack has no Event Log**: the
 object is refused in the device's words. Segmented answers, thousands of records, spoiled notifications, a lying count and changed frames are tested in memory only (`event_log_tests.blood`, `event_log_record_tests.blood`, `log_mutation_tests.blood`, `simulated/logs_tests.blood`).
+
+`tests/managing.sh` silences and restarts the two reference devices with `bacnet_reader`: whether a device is silent shows at a new
+subscription, which it takes and reports nothing to, while `bacnetio read` still gets its objects. A silencing of one minute is left to run
+out. What each device takes and refuses is in [managing](managing.md#tests).
 
 `tests/clock.sh` sets the clock of the two reference devices with `bacnet_reader clock` (only theirs, in the namespace) and reads it back with bacnetio's web server: the reader's clock agrees with bacnetio's;
 without `--yes` nothing changes; `--set` leaves the time that was sent, `--set-utc` the time that the device's own `UTC_Offset` and daylight saving status give (the server of bacnet-stack has an offset of -60, the plant 0, so a mix-up of the two services shows); a date that does not exist and both options together are refused. **Neither device ignores the
@@ -234,20 +238,6 @@ opens no other serial device. The station opens and sets its port itself; `stty`
 A pty pair has two ends, so where more stations are on the trunk (`mstpcap`, `router-mstp`) or the line echoes,
 `mstp_check hub` joins the ports. The layer itself, with its faults (echo, a second station, a port that is gone or
 takes nothing), is tested in memory (`mstp/wire_tests.blood`).
-
-## The package serial
-
-Until [serial.blood](https://github.com/Wobi848/serial.blood) is published, the workspace needs a copy of it at commit
-`9760fce` in `.scratch/` (ignored by git), without its `readme_tests.blood`, which Blood refuses in a member that is
-not the root ([mstp/package.blood](../mstp/package.blood)):
-
-```sh
-git clone --no-hardlinks ../serial.blood .scratch/serial.blood
-git -C .scratch/serial.blood checkout 9760fce
-rm .scratch/serial.blood/readme_tests.blood
-```
-
-Without it no check of the repository runs. `blood test` also runs the tests of the copy.
 
 ## The tables of names
 

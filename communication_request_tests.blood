@@ -1,0 +1,15 @@
+namespace bacnet
+
+test "disabling for five minutes with a password is the example of the standard (annex F)" {
+    assert communication_parameters(COMMUNICATION_DISABLE, .Some(5), .Some("#egbdf!"))? == b"\x09\x05\x19\x01\x2d\x08\x00#egbdf!".to_vec()
+}
+
+test "disable-initiation is 2 and enable is 0, and enable has no duration" {
+    assert communication_parameters(COMMUNICATION_DISABLE_INITIATION, .Some(65535), .None)? == b"\x0a\xff\xff\x19\x02".to_vec()
+    assert communication_parameters(COMMUNICATION_ENABLE, .None, .None)? == b"\x19\x00".to_vec()
+}
+
+test "a duration of no minutes is not sent: a device may take it for one without an end" {
+    let result = try communication_parameters(COMMUNICATION_DISABLE, .Some(0), .None)
+    assert result is .Err(.OutOfRange)
+}

@@ -38,7 +38,7 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   out the value of a schedule at a moment by the rules of clause 12.24, without a network ([schedules](schedules.md)).
 - Write them: the week (whole or one day), the exceptions (whole or one), the effective period, the default value and the dates of a
   Calendar, typed as they are read and checked before sending; a write in pieces says which elements were written. Not written:
-  `List_Of_Object_Property_References` and `Priority_For_Writing`; no segmented requests, no AddListElement ([schedules](schedules.md#writing)).
+  `List_Of_Object_Property_References` and `Priority_For_Writing`; no segmented requests; whole lists are written, not single elements ([schedules](schedules.md#writing)).
 - Show what a device sends in words, without a network: the name of a property and back (all properties of the standard, a vendor's number stays a
   number), engineering units as `°C` or by name, the states of the standard where the property says which enumeration it is (event state,
   reliability, polarity, notify type, system status, segmentation, binary present value, object type and more), the bits that are set in the
@@ -52,6 +52,12 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   refused by the device, not done because the device stopped at an earlier write, not known, or never sent ([writing](writing.md#several-writes-in-one-request)).
 - Read and write the file of a File object (AtomicReadFile, AtomicWriteFile), by position or by record, one piece or whole:
   a read with a limit of size, a write with a report of how far it came ([files](files.md)).
+- Restart one device, or silence it for a limited time and wake it (ReinitializeDevice, DeviceCommunicationControl), with its
+  password if it asks for one ([managing](managing.md)).
+- Create an object in a device with initial values, or delete one (CreateObject, DeleteObject); without an answer it is said that
+  nothing is known ([managing](managing.md#creating-and-deleting-objects)).
+- Add single elements to a list property or remove them (AddListElement, RemoveListElement): application values and the dates of a
+  Calendar, no recipients ([managing](managing.md#single-list-elements)).
 - Set the clock of one device (TimeSynchronization and UTCTimeSynchronization, `send_local_time` and `send_utc_time`): a whole date and time that exists, local time and UTC apart,
   no answer pretended (`TimeSent.Unconfirmed`: read the clock back), never from the clock of this machine and never to many devices at once ([time](time.md)).
 - Retries with a timeout and a count you choose; one invoke ID counter per `Client`, so late or stray
@@ -71,6 +77,9 @@ Only these, only when you call them, and only the one device you name:
 |---|---|
 | `Client.write`, `Client.release`, `Client.write_many` | properties of its objects ([writing](writing.md)) |
 | `Client.write_file`, `Client.write_record_file`, `Client.write_file_octets`, `Client.write_file_records` | the content of a File object ([files](files.md#writing-a-file)) |
+| `Client.reinitialize_device`, `Client.disable_communication`, `Client.disable_initiation`, `Client.enable_communication` | restarts a device, or silences it for a time and wakes it ([managing](managing.md)) |
+| `Client.create_object`, `Client.delete_object` | makes an object in a device, or deletes one ([managing](managing.md#creating-and-deleting-objects)) |
+| `Client.add_list_element`, `Client.remove_list_element` | single elements of a list property; nobody is entered into a recipient list ([managing](managing.md#single-list-elements)) |
 | `Client.write_schedule`, `Client.write_calendar` | a schedule or a calendar ([schedules](schedules.md#writing)) |
 | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` | the acknowledgement of an alarm ([alarms](alarms.md)) |
 | `send_local_time`, `send_utc_time` | its clock ([time](time.md)) |

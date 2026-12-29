@@ -1,0 +1,53 @@
+/// Changing single elements of a list property: `Client.add_list_element` and `Client.remove_list_element`. Nothing is
+/// changed unless the caller calls one of them.
+namespace bacnet
+
+/// What a change of a list came to when the device could be asked.
+@derive(Eq)
+pub enum ListOutcome {
+    /// The device answered with a SimpleACK: it did what was asked.
+    Accepted
+    /// The device refused with a ChangeList-Error or a plain Error: `error` is its `Error.Device`, `element` the place of
+    /// the first element that failed in the list given, counted from 1; `.None` when the device blames none, or names a place
+    /// that is not in the list.
+    Refused { error: Error, element: Option<u32> }
+    /// Every attempt went unanswered. The change is NOT known to have failed: read the property before trying again.
+    Unconfirmed
+}
+
+/// Tells `device` to add `elements` to the list property `property` of `object` (AddListElement, clause 15.1), to one
+/// element of an array of lists with `index`. What is in the list already is the device's matter.
+///
+/// Nothing is sent, and the call fails, when the device is the wildcard device, the address of a broadcast or of a whole
+/// network, or the object has the wildcard instance (`Error.OutOfRange`), when there is no element or one that cannot be
+/// written (`Error.Unwritable`, `Error.InvalidSchedule` for a date that does not exist), or when the request does not fit
+/// the APDU of the device (`Error.TooLarge`). The request is one frame to the one device, never in segments, sent
+/// `Options.write_attempts` times, once unless the caller says more.
+///
+/// A rejection or an abort fails as `Error.Rejected` or `Error.Aborted`; an answer that cannot be read as
+/// `Error.BadMessage`, which says nothing of whether the list was changed.
+pub fn Client.add_list_element(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>, elements: ListElements) -> ListOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    change_list(mut client, device, ADD_LIST_ELEMENT, object, property, index, elements)?
+}
+
+/// Tells `device` to remove `elements` from a list property (RemoveListElement, clause 15.2). The arguments, what is
+/// checked and what comes back are those of `Client.add_list_element`. A device removes nothing when one of the elements is
+/// not in the list, and names it.
+pub fn Client.remove_list_element(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>, elements: ListElements) -> ListOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    change_list(mut client, device, REMOVE_LIST_ELEMENT, object, property, index, elements)?
+}
+
+priv fn change_list(mut client: Client, device: Device, service: u8, object: ObjectId, property: u32, index: Option<u32>, elements: ListElements) -> ListOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, device.id)?
+    check_write_target(device, object)?
+    let count = element_count(elements)
+    let parameters = list_element_parameters(object, property, index, elements)?
+    if !fits_apdu(parameters, request_limit(device)) { fail Error.TooLarge }
+    match move exchange(mut client, device, Request.Manage { service, parameters })? {
+        .Done => ListOutcome.Accepted
+        .ElementRefused { error, element } => ListOutcome.Refused { error, element: if element >= 1 && element <= count { .Some(element.to_u32()) } else { .None } }
+        .Failed(Error.NoAnswer) => ListOutcome.Unconfirmed
+        .Failed(error) => fail error
+        _ => fail unasked_answer()
+    }
+}

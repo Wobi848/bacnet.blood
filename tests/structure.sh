@@ -21,10 +21,10 @@ max_lines=400
 # The layers of the package bacnet, lowest first; each is a list of files.
 layers=(
     "tag.blood object_id.blood value.blood error.blood encode.blood property_ids.blood schedule_fault.blood property_table.blood property_table_rest.blood property_names.blood unit_table.blood unit_symbol_table.blood unit_names.blood state_table.blood state_names.blood error_table.blood"
-    "device.blood message.blood write_request.blood write_multiple.blood network_message.blood query.blood bvlc.blood multiple.blood segment.blood range_request.blood file_request.blood file_write_request.blood log_record.blood event_log_record.blood cov_request.blood cov_property_request.blood time_stamp.blood event_types.blood event_information.blood alarm_summary.blood acknowledge_request.blood event_notification.blood event_values.blood time_request.blood calendar_entry.blood schedule_object.blood schedule_now.blood schedule_check.blood schedule_encode.blood property_text.blood"
+    "device.blood message.blood write_request.blood write_multiple.blood network_message.blood query.blood bvlc.blood multiple.blood segment.blood range_request.blood file_request.blood file_write_request.blood log_record.blood event_log_record.blood cov_request.blood cov_property_request.blood time_stamp.blood event_types.blood event_information.blood alarm_summary.blood acknowledge_request.blood event_notification.blood event_values.blood time_request.blood password.blood reinitialize_request.blood communication_request.blood create_object_request.blood delete_object_request.blood list_element_request.blood calendar_entry.blood schedule_object.blood schedule_now.blood schedule_check.blood schedule_encode.blood property_text.blood"
     "wire.blood fake.blood fake_device.blood fake_request.blood fake_answer.blood fake_service.blood fake_clock.blood fake_cov.blood"
     "client.blood request.blood cov_inbox.blood"
-    "search.blood read_many.blood names.blood several.blood foreign.blood router.blood remote_search.blood who_has.blood entries.blood write_property.blood read_range.blood file_read.blood file_write.blood trend_log.blood event_log.blood cov.blood cov_property.blood alarms.blood acknowledge.blood events.blood schedules.blood write_schedules.blood write_many.blood time_sync.blood"
+    "search.blood read_many.blood names.blood several.blood foreign.blood router.blood remote_search.blood who_has.blood entries.blood write_property.blood read_range.blood file_read.blood file_write.blood trend_log.blood event_log.blood cov.blood cov_property.blood alarms.blood acknowledge.blood events.blood schedules.blood write_schedules.blood write_many.blood time_sync.blood reinitialize.blood communication.blood create_object.blood delete_object.blood list_element.blood"
 )
 
 # The layers of the package bacnet_mstp (folder mstp/), in the same way.
@@ -51,11 +51,11 @@ code_of() { grep -v '^[[:space:]]*//' "$1" | sed 's|[[:space:]]//.*$||'; }
 while IFS= read -r file; do
     lines=$(wc -l <"$file")
     [ "$lines" -le "$max_lines" ] || complain "$file has $lines lines, at most $max_lines are allowed: split it by what it is responsible for"
-done < <(find . \( -name '*.blood' -o -name '*.sh' \) -not -path './.git/*' -not -path './.scratch/*' | sed 's|^\./||' | sort)
+done < <(find . \( -name '*.blood' -o -name '*.sh' \) -not -path './.git/*' | sed 's|^\./||' | sort)
 
 # 2
 mapfile -t library < <(find . -name '*.blood' -not -name '*_tests.blood' -not -name package.blood -not -name workspace.blood \
-    -not -path './examples/*' -not -path './.git/*' -not -path './.scratch/*' | sed 's|^\./||' | sort)
+    -not -path './examples/*' -not -path './.git/*' | sed 's|^\./||' | sort)
 # The first part of the name of every item that a file defines ("bacnet.Client.read" is "Client").
 defined=$(blood map --sig --all --json | jq -r '.sigs[] | "\(.file) \(.name | sub("^bacnet(_mstp)?\\."; "") | split(".")[0])"' | sort -u)
 declare -A in_a_layer

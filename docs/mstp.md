@@ -10,16 +10,13 @@ of the library a `bacnet.Wire` over it, so that search, read and write are calle
 
 ## Using it
 
-> **This state cannot be built from a fresh clone.** The port comes from the package `serial`
-> ([serial.blood](https://github.com/Wobi848/serial.blood)), which is not published yet; a local copy stands in for it
-> ([testing](testing.md#the-package-serial)).
-
 The package depends on `bacnet` by path, so it cannot be added from the git repository: clone the repository into your
-workspace and list both folders, and the copy of `serial`, as members
+workspace and list both folders as members
 ([mstp/package.blood](../mstp/package.blood) says why). A package that uses it needs:
 
 - `Dep { name: "bacnet_mstp", source: .Path { path: "DIR/mstp" }, caps: [.Fs, .Net, .Clock, .Scheduler], allow_ffi: true }`
-- `Dep { name: "serial", .. , caps: [.Fs], allow_ffi: true }`, to name `serial.System`
+- `Dep { name: "serial", source: .Git { url: "https://github.com/Wobi848/serial.blood.git", tag: "v0.1.0" }, caps: [.Fs], allow_ffi: true }`
+  ([serial.blood](https://github.com/Wobi848/serial.blood)), to name `serial.System`, and `blood pkg lock` to fetch it
 - `provide { serial.System }` around the code that runs the station, once
 - `ffi: Ffi {}` in its own `package.blood`, unless it provides the layer in the body of `main` or of a test
 

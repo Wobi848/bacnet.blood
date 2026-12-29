@@ -1,0 +1,55 @@
+/// The code of docs/managing.md, compiled and run here; `readme_tests.blood` checks that the page shows it word for word.
+namespace bacnet
+
+fn quiet_for_ten_minutes(mut client: bacnet.Client, device: bacnet.Device, password: str) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.disable_initiation(device, 10, .Some(password.clone()))?
+}
+
+fn wake_and_restart(mut client: bacnet.Client, device: bacnet.Device, password: str) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let _ = client.enable_communication(device, .Some(password.clone()))?
+    client.reinitialize_device(device, bacnet.ReinitializedState.Warmstart, .Some(password.clone()))?
+}
+
+fn add_a_setpoint(mut client: bacnet.Client, device: bacnet.Device) -> bacnet.CreateOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let name = bacnet.InitialValue { property: bacnet.PROPERTY_OBJECT_NAME, index: .None, values: [bacnet.Value.Text("Setpoint")], priority: .None }
+    client.create_object(device, bacnet.NewObject.OfType(2), [name])?
+}
+
+fn remove(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.delete_object(device, object)?
+}
+
+fn also_alarm_on(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId, alarm_values: u32, state: u64) -> bacnet.ListOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.add_list_element(device, object, alarm_values, .None, bacnet.ListElements.Values([bacnet.Value.Unsigned(state)]))?
+}
+
+fn drop_a_holiday(mut client: bacnet.Client, device: bacnet.Device, calendar: bacnet.ObjectId, date_list: u32, day: bacnet.CalendarDate) -> bacnet.ListOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.remove_list_element(device, calendar, date_list, .None, bacnet.ListElements.Dates([bacnet.CalendarEntry.Date(day)]))?
+}
+
+test "the managing examples change list elements" {
+    provide { Wire.Managed(.Accepts) } {
+        let client = Client.new()
+        assert also_alarm_on(mut client, managed_device(), object_of(19, 1), 7, 3)? == .Accepted
+        assert drop_a_holiday(mut client, managed_device(), object_of(6, 1), 23, CalendarDate { year: 126, month: 12, day: 25, weekday: UNSPECIFIED })? == .Accepted
+    }
+}
+
+test "the managing examples create an object and delete it" {
+    provide { Wire.Creating(.Makes { bits: object_of(2, 4).bits() }) } {
+        let client = Client.new()
+        assert add_a_setpoint(mut client, managed_device())? == .Created(object_of(2, 4))
+    }
+    provide { Wire.Managed(.Accepts) } {
+        let client = Client.new()
+        assert remove(mut client, managed_device(), object_of(2, 4))? == .Accepted
+    }
+}
+
+test "the managing example silences a device, wakes it and restarts it" {
+    provide { Wire.Managed(.Accepts) } {
+        let client = Client.new()
+        assert quiet_for_ten_minutes(mut client, managed_device(), "secret")? == .Accepted
+        assert wake_and_restart(mut client, managed_device(), "secret")? == .Accepted
+    }
+}

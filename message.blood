@@ -17,9 +17,6 @@ priv const SEGMENTS_64: u8 = 0x60
 /// The sizes of an APDU a request can say it accepts (clause 20.1.2.5), by their codes 0 to 5.
 priv const APDU_SIZES: [u64; 6] = [50, 128, 206, 480, 1024, 1476]
 priv const MIN_APDU_OCTETS: u64 = 50 // the smallest of them
-priv const SEGMENT_ACK: u8 = 0x40
-priv const NEGATIVE_ACK: u8 = 0x02
-priv const ABORT: u8 = 0x70
 
 /// The largest APDU a client says it accepts, and the default of `Options.max_apdu`.
 pub const MAX_APDU_OCTETS: u64 = 1476
@@ -61,6 +58,13 @@ pub enum Answer {
     Error { invoke: u8, class: u64, code: u64 }
     /// The Error PDU of a WritePropertyMultiple: why (`class`, `code`) it stopped, and the first write that failed.
     WriteMultipleError { invoke: u8, class: u64, code: u64, object: ObjectId, property: u32, index: Option<u32> }
+    /// The answer to a CreateObject: the object that was made.
+    Created { invoke: u8, object: ObjectId }
+    /// The Error PDU of a CreateObject: why (`class`, `code`), and the place of the first failed initial value from 1, 0 for none.
+    CreateError { invoke: u8, class: u64, code: u64, element: u64 }
+    /// The ChangeList-Error of AddListElement and RemoveListElement: why (`class`, `code`), and the place of the first element
+    /// that failed from 1, 0 for none.
+    ListError { invoke: u8, class: u64, code: u64, element: u64 }
     /// A SimpleACK: the device did what the confirmed request `invoke` of `service` asked (the answer to a write).
     SimpleAck { invoke: u8, service: u8 }
     /// A Reject PDU, with the reason number of clause 18.
@@ -187,27 +191,6 @@ priv fn network_header(station: Option<Station>, expects_reply: bool) -> std.byt
     header
 }
 
-/// The SegmentACK a client sends for the segments of an answer (clause 20.1.6): `sequence` is the
-/// last segment received in order, `window` the window the device proposed. With `negative` it
-/// says that a segment was missed, and asks the device to go on after `sequence`.
-priv fn segment_ack(station: Option<Station>, invoke: u8, sequence: u8, window: u8, negative: bool) -> std.bytes.Bytes {
-    let body = network_header(station, false)
-    body.push_byte(if negative { SEGMENT_ACK | NEGATIVE_ACK } else { SEGMENT_ACK })
-    body.push_byte(invoke)
-    body.push_byte(sequence)
-    body.push_byte(window)
-    framed(UNICAST, body.view_of())
-}
-
-/// The Abort that ends a request whose answer is larger than this library takes.
-priv fn abort_too_large(station: Option<Station>, invoke: u8) -> std.bytes.Bytes {
-    let body = network_header(station, false)
-    body.push_byte(ABORT)
-    body.push_byte(invoke)
-    body.push_byte(ABORT_REASON_BUFFER_OVERFLOW.to_u8())
-    framed(UNICAST, body.view_of())
-}
-
 priv fn framed(function: u8, body: [u8]) -> std.bytes.Bytes {
     let frame = std.bytes.Bytes.with_capacity(body.len() + 4)
     frame.push_byte(BACNET_IP)
@@ -287,7 +270,10 @@ priv fn take_confirmed_answer(frame: [u8], mut at: u64, first: u64, invoke: u8) 
         }
         2 => .SimpleAck { invoke, service: take_number(frame, mut at, 1)?.to_u8() }
         5 => {
-            if take(frame, mut at, 1)?[0] == WRITE_PROPERTY_MULTIPLE { return take_write_many_error(frame, mut at, invoke)? }
+            let service = take(frame, mut at, 1)?[0]
+            if service == WRITE_PROPERTY_MULTIPLE { return take_write_many_error(frame, mut at, invoke)? }
+            if service == CREATE_OBJECT { return take_create_object_error(frame, mut at, invoke)? }
+            if service == ADD_LIST_ELEMENT || service == REMOVE_LIST_ELEMENT { return take_change_list_error(frame, mut at, invoke)? }
             let class = take_enumerated(frame, mut at)?
             let code = take_enumerated(frame, mut at)?
             .Error { invoke, class, code }
@@ -309,6 +295,7 @@ priv fn take_ack(invoke: u8, service: u8, data: [u8]) -> Answer fails { BadMessa
         ATOMIC_READ_FILE | ATOMIC_WRITE_FILE => take_file_ack(invoke, service, data, mut at)?
         GET_EVENT_INFORMATION => take_event_information_answer(data, mut at, invoke)?
         GET_ALARM_SUMMARY => take_alarm_summary_answer(data, mut at, invoke)?
+        CREATE_OBJECT => take_create_object_answer(data, mut at, invoke)?
         _ => .Other
     }
 }

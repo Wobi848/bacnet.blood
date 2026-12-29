@@ -10,6 +10,11 @@ pub const MAX_ANSWER_OCTETS: u64 = 65_536
 /// request with `Error.TooLarge`.
 pub const MAX_ANSWER_SEGMENTS: u64 = 64
 
+/// The PDU types of a SegmentACK (clause 20.1.6) and an Abort, and the flag of a negative acknowledgement.
+priv const SEGMENT_ACK: u8 = 0x40
+priv const NEGATIVE_ACK: u8 = 0x02
+priv const ABORT: u8 = 0x70
+
 /// What to send back for a segment: a SegmentACK for `sequence`, the last segment that came in order,
 /// with the window the device proposed; `negative` when a segment was missed and the device is to
 /// go on after `sequence`.
@@ -85,4 +90,25 @@ priv fn Assembly.react_to_out_of_order(mut assembly: Assembly, sequence: u8, win
     let last = assembly.next.wrapping_sub(1)
     assembly.acknowledged = last
     Reaction { acknowledgement: .Some(Acknowledgement { sequence: last, window, negative: true }), complete: false }
+}
+
+/// The SegmentACK a client sends for the segments of an answer (clause 20.1.6): `sequence` is the
+/// last segment received in order, `window` the window the device proposed. With `negative` it
+/// says that a segment was missed, and asks the device to go on after `sequence`.
+priv fn segment_ack(station: Option<Station>, invoke: u8, sequence: u8, window: u8, negative: bool) -> std.bytes.Bytes {
+    let body = network_header(station, false)
+    body.push_byte(if negative { SEGMENT_ACK | NEGATIVE_ACK } else { SEGMENT_ACK })
+    body.push_byte(invoke)
+    body.push_byte(sequence)
+    body.push_byte(window)
+    framed(UNICAST, body.view_of())
+}
+
+/// The Abort that ends a request whose answer is larger than this library takes.
+priv fn abort_too_large(station: Option<Station>, invoke: u8) -> std.bytes.Bytes {
+    let body = network_header(station, false)
+    body.push_byte(ABORT)
+    body.push_byte(invoke)
+    body.push_byte(ABORT_REASON_BUFFER_OVERFLOW.to_u8())
+    framed(UNICAST, body.view_of())
 }

@@ -33,17 +33,25 @@ pub fn Client.write(mut client: Client, device: Device, object: ObjectId, proper
     check_write_target(device, object)?
     let parameters = write_property_parameters(object, property, index, values, priority)?
     if !fits_apdu(parameters, request_limit(device)) { fail Error.TooLarge }
-    send_write(mut client, device, move parameters)?
+    send_write(mut client, device, Request.Write(parameters))?
 }
 
-/// One WriteProperty with these parameters, sent as `Client.write` sends it: never more often than `Options.write_attempts`.
-priv fn send_write(mut client: Client, device: Device, move parameters: Vec<u8>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
-    match move exchange(mut client, device, Request.Write(parameters))? {
+/// A request that changes something and is answered with a SimpleACK, sent as `Client.write` sends it: never more often
+/// than `Options.write_attempts`.
+priv fn send_write(mut client: Client, device: Device, move request: Request) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    match move exchange(mut client, device, request)? {
         .Done => WriteOutcome.Accepted
         .Failed(Error.NoAnswer) => WriteOutcome.Unconfirmed
         .Failed(error) => fail error
         _ => fail unasked_answer()
     }
+}
+
+/// A service that acts on a device as a whole, checked and sent as a write is: to the one device, in one unsegmented frame.
+priv fn send_to_one_device(mut client: Client, device: Device, service: u8, move parameters: Vec<u8>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, device.id)?
+    if !fits_apdu(parameters, request_limit(device)) { fail Error.TooLarge }
+    send_write(mut client, device, Request.Manage { service, parameters })?
 }
 
 /// Takes back what was written to the present value of `object` at `priority`, by writing Null there: the

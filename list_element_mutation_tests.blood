@@ -1,0 +1,43 @@
+namespace bacnet
+
+// Clients that change lists and get the answers changed, as in mutation_tests.blood.
+
+priv fn changed_list_word(mut client: Client, adding: bool) -> str needs { Wire } {
+    try {
+        let elements: ListElements = .Values([Value.Unsigned(2), Value.Unsigned(3)])
+        let outcome = if adding { client.add_list_element(managed_device(), object_of(19, 1), 7, .None, elements)? } else { client.remove_list_element(managed_device(), object_of(19, 1), 7, .None, elements)? }
+        match outcome {
+            .Accepted => "accepted"
+            .Refused { element, .. } => if element is .Some(place) && (place < 1 || place > 2) { "wrong place" } else { "refused" }
+            .Unconfirmed => "unconfirmed"
+        }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+test "changed answers to AddListElement and RemoveListElement never crash, never loop and name no other place" {
+    let words: Vec<str> = []
+    for seed in 0..SEEDS / 4 {
+        let counter = counted()
+        let state = std.sync.Shared.new_mutex<u64>(seed)
+        let adding = seed % 4 < 2
+        let word = if seed % 2 == 0 {
+            provide { Wire.Managed(.Accepts), Wire.Mutated(state, counter) } {
+                let client = Client.new()
+                changed_list_word(mut client, adding)
+            }
+        } else {
+            provide { Wire.Creating(.Refuses { element: 2 }), Wire.Mutated(state, counter) } {
+                let client = Client.new()
+                changed_list_word(mut client, adding)
+            }
+        }
+        let _ = final_count(move state)
+        assert final_count(move counter) <= OPERATION_BUDGET
+        assert word != "network" && word != "wrong place"
+        words.push(word)
+    }
+    assert words.any(|word| word == "accepted") && words.any(|word| word == "refused") && words.any(|word| word == "unconfirmed")
+}

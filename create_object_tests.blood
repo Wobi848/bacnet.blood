@@ -1,0 +1,92 @@
+namespace bacnet
+
+/// What creating comes to, in words, and the frames sent.
+fn create_on(behaviour: SimCreate, device: Device, object: NewObject, move initial: Vec<InitialValue>, attempts: u64) -> (str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Creating(behaviour), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.write_attempts = attempts
+        word = try {
+            match client.create_object(device, object, initial)? {
+                .Created(made) => made.show()
+                .Refused { error, value } => if value is .Some(place) { "${error.show()} at value $place" } else { error.show() }
+                .Unconfirmed => "unconfirmed"
+            }
+        } catch {
+            std.sys.IoError { .. } => "network"
+            error => error.show()
+        }
+    }
+    (word, frames_sent(move log))
+}
+
+fn two_values() -> Vec<InitialValue> {
+    [initial_value(PROPERTY_OBJECT_NAME, [Value.Text("new")]), initial_value(PROPERTY_PRESENT_VALUE, [Value.Real(1.0)])]
+}
+
+fn made_analog_value(instance: u32) -> SimCreate { .Makes { bits: object_of(2, instance).bits() } }
+
+test "a created object comes back as its identifier after one request of service 10" {
+    let (word, frames) = create_on(made_analog_value(7), managed_device(), .OfType(2), [], 1)
+    assert word == object_of(2, 7).show() && frames.len() == 1
+    assert frames[0][0..2].eq([0x81, 0x0a]) && frames[0][9] == 10
+    let (named, _) = create_on(made_analog_value(5), managed_device(), .Identified(object_of(2, 5)), [], 1)
+    assert named == object_of(2, 5).show()
+}
+
+test "an identifier that is not what was asked for is not taken" {
+    let wrong = Error.BadMessage { why: "the answer does not say what was asked" }.show()
+    let (other_type, _) = create_on(made_analog_value(7), managed_device(), .OfType(3), [], 1)
+    assert other_type == wrong
+    let (other_instance, _) = create_on(made_analog_value(7), managed_device(), .Identified(object_of(2, 5)), [], 1)
+    assert other_instance == wrong
+}
+
+test "a refusal names the first initial value that failed, counted from 1" {
+    let refusal = Error.Device { class: 2, code: 37 }.show()
+    let (second, _) = create_on(.Refuses { element: 2 }, managed_device(), .OfType(2), two_values(), 1)
+    assert second == "$refusal at value 2"
+    // 0 says no value is to blame; a number beyond the list names none either
+    for element in [0u8, 3, 255] {
+        let (word, _) = create_on(.Refuses { element }, managed_device(), .OfType(2), two_values(), 1)
+        assert word == refusal
+    }
+}
+
+test "a rejected or aborted request fails as what the device said" {
+    let (rejected, _) = create_on(.Rejects, managed_device(), .OfType(2), [], 1)
+    assert rejected == Error.Rejected { reason: 9 }.show()
+    let (aborted, _) = create_on(.Aborts, managed_device(), .OfType(2), [], 1)
+    assert aborted == Error.Aborted { reason: 4 }.show()
+}
+
+test "without an answer it is not known whether an object was made: sent once, more when the caller says more" {
+    let (word, frames) = create_on(.Silent, managed_device(), .OfType(2), [], 1)
+    assert word == "unconfirmed" && frames.len() == 1
+    let (again, repeated) = create_on(.Silent, managed_device(), .OfType(2), [], 3)
+    assert again == "unconfirmed" && repeated.len() == 3 && repeated[0] == repeated[2]
+}
+
+test "an answer of another invoke ID, address or service is not taken, and a cut one is no object" {
+    let (word, _) = create_on(.Strays, managed_device(), .OfType(2), [], 1)
+    assert word == "unconfirmed"
+    let (cut, _) = create_on(.Cut, managed_device(), .OfType(2), [], 1)
+    assert cut != "unconfirmed" && cut != "network" && cut != object_of(2, 1).show()
+}
+
+test "no object is asked for of the wildcard device, a broadcast or a whole network, with a bad value or without room" {
+    let wildcard = Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }
+    let everyone = Device { id: object_of(8, 1), address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+    let network = Device { id: object_of(8, 1), address: plant_address(), station: .Some(Station { network: 5, address: [] }), max_apdu: .None }
+    for device in [wildcard, everyone, network] {
+        let (word, frames) = create_on(made_analog_value(1), device, .OfType(2), [], 1)
+        assert word == Error.OutOfRange.show() && frames.len() == 0
+    }
+    let small = Device { id: object_of(8, 1), address: plant_address(), station: .None, max_apdu: .Some(50) }
+    let long: Vec<InitialValue> = [initial_value(PROPERTY_OBJECT_NAME, [Value.Text(std.text.repeat("x", 60))])]
+    let (large, none) = create_on(made_analog_value(1), small, .OfType(2), long, 1)
+    assert large == Error.TooLarge.show() && none.len() == 0
+    let (bad, unsent) = create_on(made_analog_value(1), managed_device(), .OfType(2), [initial_value(85, [])], 1)
+    assert bad == Error.Unwritable { what: Unwritable.NoValue }.show() && unsent.len() == 0
+}

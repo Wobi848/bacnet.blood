@@ -21,6 +21,7 @@ pub struct Options {
     /// caller says more: a write that is sent again with the same invoke ID is done again by a device that did
     /// not see its answer get through, and it may undo what another writer wrote in between. Reading the value
     /// back after an unconfirmed write is the safer way to find out; the standard's client sends it three times.
+    /// Restarting and silencing a device are sent this often too.
     pub write_attempts: u64 = DEFAULT_WRITE_ATTEMPTS
     /// Tseg of ASHRAE 135, clause 5.4, in nanoseconds: while an answer comes in segments, the next
     /// one is waited for four times this long, and the whole answer for at most `MAX_ANSWER_SEGMENTS`
@@ -106,7 +107,7 @@ priv fn Client.read_max_apdu(mut client: Client, device: Device) -> Option<u64> 
         .Many(_) => .None
         .Done => .None
         .Page(_) | .File(_) => .None
-        .Events(_) | .Stopped { .. } => .None
+        .Events(_) | .Stopped { .. } | .Created(_) | .ElementRefused { .. } => .None
         .Failed(_) => .None
     }
 }
@@ -121,7 +122,7 @@ pub fn Client.read(mut client: Client, device: Device, object: ObjectId, propert
         .Many(_) => fail unasked_answer()
         .Done => fail unasked_answer()
         .Page(_) | .File(_) => fail unasked_answer()
-        .Events(_) | .Stopped { .. } => fail unasked_answer()
+        .Events(_) | .Stopped { .. } | .Created(_) | .ElementRefused { .. } => fail unasked_answer()
     }
 }
 
