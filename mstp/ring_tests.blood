@@ -1,0 +1,144 @@
+/// Several stations on one trunk (clause 9.5.6).
+namespace bacnet_mstp
+
+priv const SECOND_NS: u64 = 1_000 * MS
+priv const WINDOW_NS: u64 = 200 * MS
+
+priv fn assert_clean(trunk: Trunk) {
+    assert trunk.collisions == 0
+    assert trunk.hasty == 0
+}
+
+test "two, three and five stations that start at the same moment form a ring and never send together" {
+    let two = trunk_of([1, 2], 10, 1)?
+    run(mut two, 3 * SECOND_NS)
+    assert passes(two, WINDOW_NS) == "1>2 2>1"
+    assert_clean(two)
+    let three = trunk_of([7, 2, 3], 10, 1)?
+    run(mut three, 3 * SECOND_NS)
+    assert passes(three, WINDOW_NS) == "2>3 3>7 7>2"
+    assert_clean(three)
+    let five = trunk_of([0, 1, 4, 5, 9], 10, 1)?
+    run(mut five, 4 * SECOND_NS)
+    assert passes(five, WINDOW_NS) == "0>1 1>4 4>5 5>9 9>0"
+    assert_clean(five)
+}
+
+test "stations at the two ends of all addresses find each other" {
+    let trunk = trunk_of([0, 127], 127, 1)?
+    run(mut trunk, 10 * SECOND_NS)
+    assert passes(trunk, WINDOW_NS) == "0>127 127>0"
+    assert_clean(trunk)
+}
+
+test "a station that leaves is passed over, and found again when it returns" {
+    let trunk = trunk_of([2, 4, 6], 8, 1)?
+    run(mut trunk, 3 * SECOND_NS)
+    switch_off(mut trunk, 1)
+    run(mut trunk, 2 * SECOND_NS)
+    assert passes(trunk, WINDOW_NS) == "2>6 6>2"
+    switch_on(mut trunk, 1, 8)?
+    run(mut trunk, 3 * SECOND_NS)
+    assert passes(trunk, WINDOW_NS) == "2>4 4>6 6>2"
+    assert_clean(trunk)
+}
+
+test "a token that is lost with its holder is made again after T_no_token" {
+    let trunk = trunk_of([2, 4, 6], 8, 1)?
+    run(mut trunk, 3 * SECOND_NS)
+    // station 4 holds the token while it waits for a reply that will not come
+    queue_data(mut trunk, 1, 3, 9, true)?
+    let asked = trunk.log.len()
+    loop (i: u64 = asked) {
+        run(mut trunk, MS)
+        if i < trunk.log.len() && trunk.log[i].kind == .DataExpectingReply { break }
+        assert trunk.now < 4 * SECOND_NS
+        continue(if i < trunk.log.len() { i + 1 } else { i })
+    }
+    switch_off(mut trunk, 1)
+    let gone = trunk.now
+    run(mut trunk, T_NO_TOKEN_NS)
+    for i in 0..3 { assert i == 1 || sent_since(trunk, gone + 10 * MS, i) == 0 }
+    run(mut trunk, 2 * SECOND_NS)
+    assert passes(trunk, WINDOW_NS) == "2>6 6>2"
+    assert_clean(trunk)
+}
+
+test "a damaged frame does not break the ring" {
+    let trunk = trunk_of([2, 4, 6], 8, 3)?
+    run(mut trunk, 3 * SECOND_NS)
+    for _ in 0..20 {
+        trunk.damage_next = true
+        run(mut trunk, 100 * MS)
+    }
+    run(mut trunk, SECOND_NS)
+    assert passes(trunk, WINDOW_NS) == "2>4 4>6 6>2"
+    assert_clean(trunk)
+}
+
+test "data and requests arrive in a ring, and a request left unanswered is postponed" {
+    let trunk = trunk_of([1, 2, 3, 4, 5], 8, 1)?
+    run(mut trunk, 3 * SECOND_NS)
+    queue_data(mut trunk, 0, 3, 11, true)?
+    queue_data(mut trunk, 1, BROADCAST, 22, false)?
+    run(mut trunk, SECOND_NS)
+    assert trunk.nodes[2].received.view_of() == ["1:11", "2:22"]
+    assert trunk.nodes[0].received.view_of() == ["3:11", "2:22"] || trunk.nodes[0].received.view_of() == ["2:22", "3:11"]
+    trunk.nodes[4].answers = false
+    queue_data(mut trunk, 0, 5, 33, true)?
+    run(mut trunk, SECOND_NS)
+    let postponed: u64 = 0
+    for heard in trunk.log {
+        if heard.kind == .ReplyPostponed { postponed += 1 }
+    }
+    assert postponed == 1
+    assert passes(trunk, WINDOW_NS) == "1>2 2>3 3>4 4>5 5>1"
+    assert_clean(trunk)
+}
+
+test "the only station of a trunk goes on alone, and one that joins later is taken into the ring" {
+    let trunk = trunk_of([3], 8, 1)?
+    run(mut trunk, 2 * SECOND_NS)
+    queue_data(mut trunk, 0, BROADCAST, 1, false)?
+    run(mut trunk, SECOND_NS)
+    assert passes(trunk, WINDOW_NS) == ""
+    add(mut trunk, 6, 8)?
+    run(mut trunk, 3 * SECOND_NS)
+    assert passes(trunk, WINDOW_NS) == "3>6 6>3"
+    assert_clean(trunk)
+}
+
+test "a second station with an address of the ring hears the first and never sends" {
+    let trunk = trunk_of([2, 4], 8, 1)?
+    run(mut trunk, 3 * SECOND_NS)
+    add(mut trunk, 4, 8)?
+    let added = trunk.now
+    run(mut trunk, 3 * SECOND_NS)
+    assert trunk.nodes[2].address_in_use
+    assert sent_since(trunk, added, 2) == 0
+    assert !trunk.nodes[1].address_in_use
+    assert passes(trunk, WINDOW_NS) == "2>4 4>2"
+    assert_clean(trunk)
+}
+
+test "with random losses from fixed seeds the ring forms again once the line is good" {
+    for seed in 1u64..=6 {
+        let trunk = trunk_of([1, 3, 4, 7, 8], 9, seed)?
+        trunk.damage = 30
+        trunk.loss = 30
+        for round in 0..20 {
+            run(mut trunk, 200 * MS)
+            let _ = try queue_data(mut trunk, round % 5, 8, 1, true)
+        }
+        assert trunk.hasty == 0
+        trunk.damage = 0
+        trunk.loss = 0
+        run(mut trunk, 4 * SECOND_NS)
+        let after = trunk.collisions
+        run(mut trunk, SECOND_NS)
+        assert passes(trunk, WINDOW_NS) == "1>3 3>4 4>7 7>8 8>1"
+        assert trunk.collisions == after
+        assert trunk.hasty == 0
+        for node in trunk.nodes { assert !node.address_in_use }
+    }
+}

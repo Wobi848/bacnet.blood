@@ -1,0 +1,221 @@
+/// A trunk in memory with several master nodes and a clock of its own. An octet reaches the other stations when
+/// its last bit has left. Two frames that are on the line at the same time damage each other and are counted.
+namespace bacnet_mstp
+
+priv const TRUNK_BAUD: u64 = 38400
+
+priv struct Node {
+    priv address: u8
+    priv master: Master
+    priv powered: bool
+    priv wake_at: Option<u64>
+    priv heard_at: Option<u64>
+    /// Data handed up, as "source:first octet".
+    priv received: Vec<str>
+    priv address_in_use: bool
+    /// Requests are answered at once when true, otherwise left to Reply Postponed.
+    priv answers: bool
+}
+
+priv struct Flight {
+    priv from: u64
+    priv start: u64
+    priv octets: Vec<u8>
+    priv delivered: u64
+    /// The stations that do not hear this frame.
+    priv deaf: Vec<bool>
+}
+
+/// A frame on the line, as it was sent.
+@derive(Copy)
+priv struct Heard {
+    priv at: u64
+    priv by: u64
+    priv kind: FrameKind
+    priv destination: u8
+}
+
+priv struct Trunk {
+    priv nodes: Vec<Node>
+    priv flights: Vec<Flight>
+    priv log: Vec<Heard>
+    priv now: u64
+    priv collisions: u64
+    /// Frames begun sooner than T_turnaround after an octet their sender heard.
+    priv hasty: u64
+    priv rng: std.rand.Rng
+    /// In a thousand: how often a frame is damaged for all, and missed by one station.
+    priv damage: u64
+    priv loss: u64
+    priv damage_next: bool
+}
+
+priv fn new_trunk(seed: u64) -> Trunk {
+    let nodes: Vec<Node> = []
+    let flights: Vec<Flight> = []
+    let log: Vec<Heard> = []
+    Trunk { nodes, flights, log, now: 0, collisions: 0, hasty: 0, rng: std.rand.seeded(seed), damage: 0, loss: 0, damage_next: false }
+}
+
+priv fn fresh_master(address: u8, max_master: u8, now: u64) -> Master fails { BadSettings } {
+    let master = Master.new(Settings { address, baud: TRUNK_BAUD, max_master }, now)?
+    master.join()
+    master
+}
+
+/// A station that is switched on now and asked to join.
+priv fn add(mut trunk: Trunk, address: u8, max_master: u8) fails { BadSettings } {
+    let master = fresh_master(address, max_master, trunk.now)?
+    let received: Vec<str> = []
+    trunk.nodes.push(Node { address, master, powered: true, wake_at: .Some(trunk.now), heard_at: .None, received, address_in_use: false, answers: true })
+}
+
+priv fn trunk_of(addresses: [u8], max_master: u8, seed: u64) -> Trunk fails { BadSettings } {
+    let trunk = new_trunk(seed)
+    for address in addresses { add(mut trunk, address, max_master)? }
+    trunk
+}
+
+priv fn switch_off(mut trunk: Trunk, node: u64) {
+    trunk.nodes[node].powered = false
+}
+
+priv fn switch_on(mut trunk: Trunk, node: u64, max_master: u8) fails { BadSettings } {
+    let master = fresh_master(trunk.nodes[node].address, max_master, trunk.now)?
+    trunk.nodes[node].master = move master
+    trunk.nodes[node].powered = true
+    trunk.nodes[node].wake_at = .Some(trunk.now)
+    trunk.nodes[node].heard_at = .None
+}
+
+/// The caller of a station queues data, as a program would.
+priv fn queue_data(mut trunk: Trunk, node: u64, destination: u8, tag: u8, expects_reply: bool) fails { SendError } {
+    trunk.nodes[node].master.send(destination, [tag], expects_reply)?
+    trunk.nodes[node].wake_at = .Some(trunk.now)
+}
+
+priv fn arrival_ns(flight: Flight) -> u64 {
+    flight.start + bit_times_ns((flight.delivered + 1) * BITS_PER_OCTET, TRUNK_BAUD)
+}
+
+priv fn end_ns(flight: Flight) -> u64 {
+    flight.start + bit_times_ns(flight.octets.len() * BITS_PER_OCTET, TRUNK_BAUD)
+}
+
+priv fn flip(mut octets: Vec<u8>, at: u64) {
+    octets.items.set(at, octets[at] ^ 0x5a)
+}
+
+priv fn put_on_line(mut trunk: Trunk, from: u64, move octets: Vec<u8>) {
+    let receiver = Receiver.new(T_FRAME_ABORT_NS)
+    for event in receiver.push(octets.view_of(), 0) {
+        if event is .Frame(frame) { trunk.log.push(Heard { at: trunk.now, by: from, kind: frame.kind, destination: frame.destination }) }
+    }
+    if trunk.nodes[from].heard_at is .Some(heard) && trunk.now < heard + bit_times_ns(T_TURNAROUND_BITS, TRUNK_BAUD) { trunk.hasty += 1 }
+    if trunk.damage_next || trunk.rng.below(1000) < trunk.damage {
+        trunk.damage_next = false
+        flip(mut octets, trunk.rng.below(octets.len()))
+    }
+    for i in 0..trunk.flights.len() {
+        if end_ns(trunk.flights[i]) <= trunk.now { continue }
+        trunk.collisions += 1
+        let other = trunk.flights[i].delivered
+        if other < trunk.flights[i].octets.len() { flip(mut trunk.flights[i].octets, other) }
+        flip(mut octets, 0)
+    }
+    let deaf: Vec<bool> = []
+    for _ in 0..trunk.nodes.len() { deaf.push(trunk.rng.below(1000) < trunk.loss) }
+    trunk.flights.push(Flight { from, start: trunk.now, octets, delivered: 0, deaf })
+}
+
+priv fn take_step(mut trunk: Trunk, node: u64, move step: Step) {
+    trunk.nodes[node].wake_at = step.wake_at_ns
+    for event in step.events {
+        match event {
+            .AddressInUse => trunk.nodes[node].address_in_use = true
+            .Data { source, data, expects_reply, .. } => {
+                let tag = data[0]
+                trunk.nodes[node].received.push("$source:$tag")
+                if expects_reply && trunk.nodes[node].answers {
+                    let taken: Result<(), ReplyError> = try trunk.nodes[node].master.reply(source, [tag], trunk.now)
+                    assert taken.is_ok()
+                    trunk.nodes[node].wake_at = .Some(trunk.now)
+                }
+            }
+        }
+    }
+    if step.send is .Some(octets) { put_on_line(mut trunk, node, octets.clone()) }
+}
+
+/// The time of the next thing that happens.
+priv fn next_ns(trunk: Trunk) -> u64 {
+    let next: u64 = std.u64.MAX
+    for flight in trunk.flights { next = std.num.min(next, arrival_ns(flight)) }
+    for node in trunk.nodes {
+        if node.powered && node.wake_at is .Some(at) { next = std.num.min(next, std.num.max(at, trunk.now)) }
+    }
+    next
+}
+
+priv fn deliver_due(mut trunk: Trunk) -> bool {
+    for i in 0..trunk.flights.len() {
+        if arrival_ns(trunk.flights[i]) > trunk.now { continue }
+        let at = trunk.flights[i].delivered
+        let octet = trunk.flights[i].octets[at]
+        let from = trunk.flights[i].from
+        let deaf = trunk.flights[i].deaf.clone()
+        trunk.flights[i].delivered += 1
+        if trunk.flights[i].delivered == trunk.flights[i].octets.len() { let _ = try trunk.flights.remove(i) }
+        for node in 0..trunk.nodes.len() {
+            if node == from || !trunk.nodes[node].powered || (node < deaf.len() && deaf[node]) { continue }
+            trunk.nodes[node].heard_at = .Some(trunk.now)
+            let step = trunk.nodes[node].master.hear([octet], trunk.now)
+            take_step(mut trunk, node, step)
+        }
+        return true
+    }
+    false
+}
+
+priv fn run(mut trunk: Trunk, ns: u64) {
+    let end = trunk.now + ns
+    let idle_rounds: u64 = 0
+    loop {
+        let next = next_ns(trunk)
+        if next > end { break }
+        idle_rounds = if next == trunk.now { idle_rounds + 1 } else { 0 }
+        assert idle_rounds < 1000
+        trunk.now = next
+        if deliver_due(mut trunk) { continue }
+        for node in 0..trunk.nodes.len() {
+            if !trunk.nodes[node].powered { continue }
+            let .Some(at) = trunk.nodes[node].wake_at else { continue }
+            if at > trunk.now { continue }
+            let step = trunk.nodes[node].master.wake(trunk.now)
+            take_step(mut trunk, node, step)
+        }
+    }
+    trunk.now = end
+}
+
+/// Who passed the token to whom in the last `ns`, each pair once, as "from>to", sorted.
+priv fn passes(trunk: Trunk, ns: u64) -> str {
+    let pairs: Vec<str> = []
+    for heard in trunk.log {
+        if heard.kind != .Token || heard.at + ns < trunk.now { continue }
+        let from = trunk.nodes[heard.by].address
+        let to = heard.destination
+        let pair = "$from>$to"
+        if !pairs.contains(pair) { pairs.push(pair) }
+    }
+    pairs.sort()
+    std.text.join(pairs, " ")
+}
+
+priv fn sent_since(trunk: Trunk, since: u64, node: u64) -> u64 {
+    let count: u64 = 0
+    for heard in trunk.log {
+        if heard.at >= since && heard.by == node { count += 1 }
+    }
+    count
+}
