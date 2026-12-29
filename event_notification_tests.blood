@@ -88,6 +88,13 @@ test "every other event type is kept as the values that came, also a typed one t
     assert EventState.LowLimit.is_off_normal() && !EventState.Fault.is_off_normal() && event_type_name(5) == "out-of-range" && event_type_name(77) == "event type 77"
 }
 
+test "a typed event type with a field more than the standard names is kept as the values that came" {
+    let extra = b"\xce\x5e\x0c\x42\xc8\x00\x00\x1a\x04\x80\x2c\x40\xa0\x00\x00\x3c\x42\xa0\x00\x00\x4c\x00\x00\x00\x07\x5f\xcf"
+    let kept = values_of(5, extra)?
+    assert kept.show().starts_with("values=") && kept.show().contains("[4]")
+    assert kept is .Other { event_type, .. } && event_type == 5
+}
+
 test "a notification that is cut, has octets after it or event values that do not close is not read" {
     let whole = event_frame(.None, .Some(9), 7, 3)
     // the event values, 22 octets, are the one part a notification may leave out
@@ -101,6 +108,22 @@ test "a notification that is cut, has octets after it or event values that do no
     assert (try event_of(extra)) is .Err(_)
     assert (try event_of(values_frame(5, b"\xce\x5e\x0c\x42"))) is .Err(_)
     assert (try event_of(values_frame(5, b"\xcf"))) is .Err(_)
-    // a priority of two octets, a broken time stamp
-    assert (try event_of(event_notification_frame(.None, .None, 7, 5, 2, b"\x00Zone", b"").clone())) is .Ok(_)
+}
+
+test "a priority may take two octets, up to 255, and not more" {
+    let whole = event_frame(.None, .Some(9), 7, 3)
+    assert event_of(with_octets_replaced(whole, b"\x59\x64", b"\x5a\x00\x64"))?.priority == 100
+    assert event_of(with_octets_replaced(whole, b"\x59\x64", b"\x59\xff"))?.priority == 255
+    assert (try event_of(with_octets_replaced(whole, b"\x59\x64", b"\x5a\x01\x00"))) is .Err(_)
+    assert (try event_of(with_octets_replaced(whole, b"\x59\x64", b"\x58"))) is .Err(_)
+}
+
+test "a time stamp that is cut, unknown or not closed makes the notification unreadable" {
+    let whole = event_frame(.None, .Some(9), 7, 3)
+    let stamp = b"\x3e\x0c\x0e\x03\x14\x00\x3f"
+    assert event_of(with_octets_replaced(whole, stamp, stamp))?.time_stamp == TimeStamp.Time { hour: 14, minute: 3, second: 20, hundredth: 0 }
+    assert (try event_of(with_octets_replaced(whole, stamp, b"\x3e\x0b\x0e\x03\x14\x3f"))) is .Err(_)
+    assert (try event_of(with_octets_replaced(whole, stamp, b"\x3e\x4c\x0e\x03\x14\x00\x3f"))) is .Err(_)
+    assert (try event_of(with_octets_replaced(whole, stamp, b"\x3e\x0c\x0e\x03\x14\x00"))) is .Err(_)
+    assert (try event_of(with_octets_replaced(whole, stamp, b"\x3e\x3f"))) is .Err(_)
 }

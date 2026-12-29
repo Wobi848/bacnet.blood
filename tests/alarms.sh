@@ -127,6 +127,7 @@ same_alarms() {
 # --- the plant of bacnetio ------------------------------------------------------------------------
 run_reader 47808 alarms || fail "alarms of the plant failed: $(cat "$work/err")"
 [ ! -s "$work/out" ] || fail "the plant has no alarm, the reader lists: $(cat "$work/out")"
+grep -q "GetAlarmSummary" "$work/err" || fail "the reader does not say that the list is from GetAlarmSummary: $(cat "$work/err")"
 grep -q "^0 object" "$work/err" || fail "the reader does not say that it found nothing: $(cat "$work/err")"
 same_alarms 1001 47808
 if run_reader 47808 acknowledge "$object" --name Tester --yes; then fail "an acknowledgement of an object without alarm went through"; fi
@@ -190,6 +191,27 @@ run_reader 47811 acknowledge "$object" --name Tester --transition to-normal --ye
 grep -q "^after	no longer listed$" "$work/out" || fail "the return to normal is not acknowledged and gone from the list: $(cat "$work/out")"
 same_alarms 3001 47811
 echo "ok: device 3001: the return to normal is listed and acknowledged"
+
+# an alarm that came and went: the object is normal again and the transition to off-normal is still not acknowledged,
+# so the state it went to is not in the list and has to be named
+write_to 47811 "$object" 85 500
+sleep 3
+write_to 47811 "$object" 85 50
+sleep 3
+run_reader 47811 alarms
+grep -q "^analog-input 1	normal	.*	unacknowledged: to-off-normal" "$work/out" || fail "the alarm that went is not listed as normal with an open to-off-normal: $(cat "$work/out")"
+same_alarms 3001 47811
+if run_reader 47811 acknowledge "$object" --name Tester --transition to-off-normal; then fail "the state of an alarm that went was guessed"; fi
+grep -q -- "--state" "$work/err" || fail "the dry run does not say that --state is needed: $(cat "$work/err")"
+run_reader 47811 acknowledge "$object" --name Tester --transition to-off-normal --state high-limit || fail "the dry run with --state failed: $(cat "$work/err")"
+grep -q "^will acknowledge	analog-input 1	to-off-normal	high-limit	.*	as Tester$" "$work/out" || fail "the state and time to send are not shown: $(cat "$work/out")"
+run_reader 47811 acknowledge "$object" --name Tester --transition to-off-normal --state high-limit --yes || fail "acknowledging the alarm that went failed: $(cat "$work/err")"
+grep -q "^accepted$" "$work/out" || fail "the acknowledgement of the alarm that went is not accepted: $(cat "$work/out")"
+run_reader 47811 alarms
+grep -q "^analog-input 1	normal	.*	unacknowledged: to-normal" "$work/out" || fail "only the return to normal should be open: $(cat "$work/out")"
+same_alarms 3001 47811
+run_reader 47811 acknowledge "$object" --name Tester --yes || fail "acknowledging the return to normal failed: $(cat "$work/err")"
+echo "ok: device 3001: an alarm that came and went is acknowledged with the state named, and not without it"
 
 # --- event notifications, from a made-up device ------------------------------------------------------
 # What the made-up device 10.77.0.3 port 47808 says: process P, device 1001, analog input 5, at 14:03:20.00, class 3,

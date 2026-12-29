@@ -9,6 +9,8 @@ pub enum SimAlarms {
     Lists
     /// Five alarms, two to a page, with "more events" until the last page.
     Paged
+    /// 200 alarms, one to a page, with "more events" until the last page.
+    Crowded
     /// Every page has the same object and says "more events".
     Repeats
     /// Every page has a new object and says "more events", without end.
@@ -45,6 +47,8 @@ pub enum SimAlarms {
     NotifiesStrays
     /// ... confirmed notifications of the same process from the plant's address and from another address.
     NotifiesTwoSenders
+    /// ... a confirmed notification of the right process and address that names another device instance.
+    NotifiesOtherDevice
     /// ... more notifications than may wait.
     NotifiesFlood
     /// The alarms of `Lists`, and an event notification (confirmed, process 7) that waits from the start.
@@ -117,16 +121,19 @@ priv fn asked_after(frame: [u8]) -> Option<ObjectId> {
     }
 }
 
-/// The page of `Paged` after `after`: up to `PAGE_SIZE` of the instances 1 to `PAGED_ALARMS`.
-priv fn paged_answer(invoke: u8, after: Option<ObjectId>) -> Vec<u8> {
+/// How many alarms of `Crowded`.
+priv const CROWDED_ALARMS: u32 = 200
+
+/// The page after `after`: up to `size` of the instances 1 to `total`.
+priv fn paged_answer(invoke: u8, after: Option<ObjectId>, total: u32, size: u32) -> Vec<u8> {
     let first: u32 = if after is .Some(object) { object.instance() + 1 } else { 1 }
     let entries: Vec<Vec<u8>> = []
     let instance = first
-    while instance <= PAGED_ALARMS && entries.len() < PAGE_SIZE.to_u64() {
+    while instance <= total && entries.len() < size.to_u64() {
         entries.push(event_entry(sim_alarm_object(instance), 3, 0x60, sim_alarm_time().view_of()))
         instance += 1
     }
-    information_frame(invoke, entries, instance <= PAGED_ALARMS)
+    information_frame(invoke, entries, instance <= total)
 }
 
 priv fn alarm_datagram(move frame: Vec<u8>) -> Datagram {
@@ -138,7 +145,8 @@ priv fn information_answers(behaviour: SimAlarms, requests: u64, frame: [u8]) ->
     let invoke = invoke_of(frame)
     match behaviour {
         .Lists | .Notifying | .Accepts | .RefusesAcknowledgement => [alarm_datagram(information_frame(invoke, listed_entries(), false))]
-        .Paged => [alarm_datagram(paged_answer(invoke, asked_after(frame)))]
+        .Paged => [alarm_datagram(paged_answer(invoke, asked_after(frame), PAGED_ALARMS, PAGE_SIZE))]
+        .Crowded => [alarm_datagram(paged_answer(invoke, asked_after(frame), CROWDED_ALARMS, 1))]
         .Repeats => [alarm_datagram(information_frame(invoke, [listed_entries()[0].clone()], true))]
         .Endless => {
             let next: u32 = if asked_after(frame) is .Some(object) { object.instance() + 1 } else { 1 }
@@ -162,7 +170,7 @@ priv fn information_answers(behaviour: SimAlarms, requests: u64, frame: [u8]) ->
             [alarm_datagram(cut_off(whole, 60))]
         }
         .BrokenStamp => [alarm_datagram(information_frame(invoke, [event_entry(sim_alarm_object(5), 3, 0x60, b"\x3c\x01\x02\x03\x04".to_vec().view_of())], false))]
-        .NotifiesFirst | .NotifiesUnconfirmed | .NotifiesStrays | .NotifiesTwoSenders | .NotifiesFlood => {
+        .NotifiesFirst | .NotifiesUnconfirmed | .NotifiesStrays | .NotifiesTwoSenders | .NotifiesOtherDevice | .NotifiesFlood => {
             let answers = notifications_before_list(behaviour)
             answers.push(alarm_datagram(information_frame(invoke, listed_entries(), false)))
             answers
@@ -185,6 +193,7 @@ priv fn notifications_before_list(behaviour: SimAlarms) -> Vec<Datagram> {
             alarm_datagram(event_frame(.None, .Some(9), 7, 3))
             Datagram { from: address(66), frame: event_frame(.None, .Some(1), 7, 3) }
         ]
+        .NotifiesOtherDevice => [alarm_datagram(with_octets_replaced(event_frame(.None, .Some(9), 7, 3), [0x1c, 0x02, 0x00, 0x03, 0xe9], [0x1c, 0x02, 0x00, 0x07, 0xd0]))]
         _ => {
             let flood: Vec<Datagram> = []
             for i in 0..70 { flood.push(alarm_datagram(event_frame(.None, .Some(i.to_u8()), 7, 3))) }
@@ -196,6 +205,20 @@ priv fn notifications_before_list(behaviour: SimAlarms) -> Vec<Datagram> {
 /// What is on the network before the client sends anything.
 priv fn waiting_from_start(behaviour: SimAlarms) -> Vec<Datagram> {
     if behaviour == .Notifying { [alarm_datagram(event_frame(.None, .Some(9), 7, 3))] } else { [] }
+}
+
+/// `frame` with the first `old` octets replaced by `new` (the same number of them or not), and the length of the BACnet/IP
+/// frame put right. The frame is unchanged when `old` is not in it.
+pub fn with_octets_replaced(frame: Vec<u8>, old: [u8], new: [u8]) -> Vec<u8> {
+    for at in 0..frame.len().saturating_sub(old.len() - 1) {
+        if frame[at..at + old.len()].to_vec() != old.to_vec() { continue }
+        let changed = frame[0..at].to_vec()
+        changed.append_cloned(new.to_vec())
+        changed.append_cloned(frame[at + old.len()..frame.len()].to_vec())
+        changed.items.set(3, changed.len().to_u8())
+        return changed
+    }
+    frame.clone()
 }
 
 /// `frame` without its last octets, with the length of the BACnet/IP frame put right.

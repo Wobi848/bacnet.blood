@@ -6,11 +6,13 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 Alarms and events, only reading, receiving and acknowledging:
 
-- `Client.read_alarms` lists the objects of a device that are in an alarm or have one to acknowledge (`EventSummary`,
-  `EventState`, `NotifyType`, `Transition`, `TransitionFlags`, `TransitionTimes`, `TransitionPriorities`, `TimeStamp`):
-  GetEventInformation page by page as the device says that it has more events (`MAX_ALARM_PAGES`, `MAX_LISTED_ALARMS`; a device
-  that repeats an object, or says more and gives none, fails as `Error.BadMessage`, one that never ends as `Error.TooLarge`),
-  and GetAlarmSummary for a device that refuses the first request, which leaves the fields it does not give `.None`.
+- `Client.read_alarms` lists the objects of a device that are in an alarm or have one to acknowledge and gives an `AlarmList`
+  (`AlarmList`, `AlarmListSource`, `EventSummary`, `EventState`, `NotifyType`, `Transition`, `TransitionFlags`,
+  `TransitionTimes`, `TransitionPriorities`, `TimeStamp`): GetEventInformation page by page as the device says that it has
+  more events, up to `MAX_LISTED_ALARMS` objects and as long as a page brings a new one; otherwise the list is returned with
+  `complete` false. GetAlarmSummary for a device that says it does not have the service (reject "unrecognized service",
+  error "service request denied" or "operational problem"; `AlarmListSource.AlarmSummary` says so), which leaves the fields it
+  does not give `.None`.
 - `Client.accept_events`, `Client.ignore_events` and `Client.next_event` receive confirmed and unconfirmed event
   notifications (`EventNotification`, `EventValues`, `event_type_name`) from the devices you name, with the process
   identifier you name, through the inbox of COV; a confirmed one is answered only then. Typed: change of bitstring, change of
@@ -20,14 +22,21 @@ Alarms and events, only reading, receiving and acknowledging:
 - `Client.acknowledge_alarm` (AcknowledgeAlarm) acknowledges one `Transition` of an alarm that was read, in the name of the
   caller, with the state and time stamp taken from what was read; the result is a `WriteOutcome` (`Unconfirmed` for a silent
   device), sent once unless `Options.write_attempts` says more. Nothing else in the library acknowledges.
+  `Client.acknowledge_alarm_in_state` names the state of a transition to off-normal of an alarm that is back to normal, and
+  `EventSummary.event_to_acknowledge` gives the state and time stamp that a call would send. The source is encoded with the
+  length in the tag where it fits (`me` is 4B 00 6D 65, not 4D 03 00 6D 65, which was wrong); the library has one encoder
+  for tags and their lengths.
 - `StatusFlags.show` shows the flags that are set.
-- `bacnet_reader alarms`, `events` and `acknowledge` (which needs `--name` and sends only with `--yes`); `bacnet_reader write`
+- `bacnet_reader alarms`, `events` and `acknowledge` (which needs `--name`, sends only with `--yes`, shows the state and time
+  stamp that go out, refuses in the dry run what cannot be sent, and takes `--state` for an alarm that came and went); `bacnet_reader write`
   also writes a bit string, typed as 0 and 1, to what holds one.
 - `tests/alarms.sh`: alarms of both reference devices compared with bacnetio's list, an alarm acknowledged at the server
   of bacnet-stack, event notifications from a made-up address. Receiving notifications has no reference device.
 - For users of the library: `Answer` has three new variants, `EventNotification`, `EventInformation` and `AlarmSummary`, so a
   `match` that names every variant needs three more arms. Whoever matched on `Answer.Other` for these services now gets them.
-  `Client.accept_events` and the COV subscriptions share the inbox that `MAX_WAITING_NOTIFICATIONS` bounds for each kind.
+  `Client.accept_events` and the COV subscriptions share the inbox; `MAX_WAITING_NOTIFICATIONS` bounds each kind (COV, events)
+  on its own. `Client.ignore_events` drops only the waiting events that no other entry takes. A typed event type with a field
+  more than the standard names is `EventValues.Other`, so that the field stays readable.
 
 Change of value, with SubscribeCOV:
 

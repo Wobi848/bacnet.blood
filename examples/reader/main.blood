@@ -184,6 +184,8 @@ pub enum Command {
         name: Option<str>
         @cli.Command(help: "Which transition: to-off-normal, to-fault or to-normal; left out, the only one that is not acknowledged")
         transition: Option<str>
+        @cli.Command(help: "The state the object went to, for a to-off-normal transition of an alarm that is back to normal: off-normal, high-limit, low-limit or life-safety-alarm")
+        state: Option<str>
         @cli.Command(help: "Really acknowledge. Without it nothing is sent: the command reads and says what it would send")
         yes: bool
         @cli.Command(help: "Own address to send from", default: "0.0.0.0")
@@ -234,7 +236,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                 let .Some(number) = process else { return complain("--process is the process identifier of the recipient entry in the device; it is never guessed") }
                 return listen_for_events(address, number, seconds, bind, port)?
             }
-            .Acknowledge { address, object, name, transition, yes, bind, port } => return acknowledge_alarm(address, object, name, transition, yes, bind, port)?
+            .Acknowledge { address, object, name, transition, state, yes, bind, port } => return acknowledge_alarm(address, object, name, transition, state, yes, bind, port)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
         }
         0

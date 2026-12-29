@@ -234,14 +234,14 @@ test "the COV example follows an object in memory" {
 
 fn list_the_alarms(mut client: bacnet.Client, device: bacnet.Device) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     let lines: Vec<str> = []
-    for alarm in client.read_alarms(device)? {
+    for alarm in client.read_alarms(device)?.entries {
         lines.push("${alarm.object.show()} ${alarm.state.show()} ${alarm.unacknowledged().len()} to acknowledge")
     }
     lines
 }
 
 fn acknowledge_the_first(mut client: bacnet.Client, device: bacnet.Device) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
-    for alarm in client.read_alarms(device)? {
+    for alarm in client.read_alarms(device)?.entries {
         let open = alarm.unacknowledged()
         if open.is_empty() { continue }
         return client.acknowledge_alarm(device, alarm, open[0], "Operator 1", .None)? is .Accepted

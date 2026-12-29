@@ -13,17 +13,26 @@ priv fn unspecified_time() -> TimeStamp {
 }
 
 /// The state a device is told that the `transition` of `alarm` acknowledges, and the time stamp of that transition,
-/// both from what was read. Nothing is guessed: a transition to off-normal names the state the object is in now, so
-/// it needs one of the states 2 to 5; and a summary that came from GetAlarmSummary has no time stamps.
-/// Fails with `Error.OutOfRange` when one of them is missing.
-priv fn event_to_acknowledge(alarm: EventSummary, transition: Transition) -> (u64, TimeStamp) fails { Error } {
+/// both from what was read. Nothing is guessed. A transition to fault names the state fault and one to normal the state
+/// normal; one to off-normal names `state`, which the caller says when the object has left that state since (it came
+/// and went), and else the state the object is in now, which must be one of the states 2 to 5. Fails with
+/// `Error.OutOfRange` when `state` is not one the transition leads to, when the state of a transition to off-normal
+/// is not known, and when the alarm has no time stamps (it came from GetAlarmSummary).
+pub fn EventSummary.event_to_acknowledge(alarm: EventSummary, transition: Transition, state: Option<EventState>) -> (EventState, TimeStamp) fails { Error } {
     let .Some(times) = alarm.time_stamps else { fail Error.OutOfRange }
+    let named = state ?? alarm.state
     match transition {
-        .ToFault => (EventState.Fault.number(), times.to_fault)
-        .ToNormal => (EventState.Normal.number(), times.to_normal)
+        .ToFault => {
+            if named != EventState.Fault && state is .Some(_) { fail Error.OutOfRange }
+            (EventState.Fault, times.to_fault)
+        }
+        .ToNormal => {
+            if named != EventState.Normal && state is .Some(_) { fail Error.OutOfRange }
+            (EventState.Normal, times.to_normal)
+        }
         .ToOffNormal => {
-            if !alarm.state.is_off_normal() { fail Error.OutOfRange }
-            (alarm.state.number(), times.to_off_normal)
+            if !named.is_off_normal() { fail Error.OutOfRange }
+            (named, times.to_off_normal)
         }
     }
 }
@@ -31,15 +40,15 @@ priv fn event_to_acknowledge(alarm: EventSummary, transition: Transition) -> (u6
 /// The parameters of an AcknowledgeAlarm: the process (context tag 0), the object (1), the state (2), the time stamp of
 /// the event between the tags 3, the source (4) and the time of the acknowledgement between the tags 5. A `source` that
 /// is empty or longer than `MAX_SOURCE_OCTETS` fails as `Error.OutOfRange`.
-priv fn acknowledge_parameters(alarm: EventSummary, transition: Transition, source: str, at: Option<DateTime>) -> Vec<u8> fails { Error } {
+priv fn acknowledge_parameters(alarm: EventSummary, transition: Transition, state: Option<EventState>, source: str, at: Option<DateTime>) -> Vec<u8> fails { Error } {
     if source.is_empty() || source.len() > MAX_SOURCE_OCTETS { fail Error.OutOfRange }
-    let (state, event_time) = event_to_acknowledge(alarm, transition)?
+    let (event_state, event_time) = alarm.event_to_acknowledge(transition, state)?
     let acknowledged_at: TimeStamp = if at is .Some(moment) { TimeStamp.DateTime(moment) } else { unspecified_time() }
     let parameters = std.bytes.Bytes.new()
     push_context_number(mut parameters, 0, ACKNOWLEDGING_PROCESS)
     parameters.push_byte(0x1c)
     parameters.push_u32_be(alarm.object.bits())
-    push_context_number(mut parameters, 2, state.to_u32())
+    push_context_number(mut parameters, 2, event_state.number().to_u32())
     push_wrapped_time_stamp(mut parameters, 3, event_time)?
     // a character string with a context tag: the character set octet (0, UTF-8) and the characters
     push_context_tag(mut parameters, 4, source.len() + 1)

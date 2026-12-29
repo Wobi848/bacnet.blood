@@ -55,11 +55,11 @@ priv fn alarm_operations(behaviour: SimAlarms, seed: u64) -> u64 {
     provide { Wire.Alarming(behaviour), Wire.Mutated(state, counter) } {
         let client = Client.new()
         client.accept_events(alarm_device(), 7)
-        let listed: Option<Vec<EventSummary>> = try client.read_alarms(alarm_device())
-        if listed is .Some(alarms) {
-            assert alarms.len() <= MAX_LISTED_ALARMS
-            if alarms.len() > 0 {
-                let _: Option<WriteOutcome> = try client.acknowledge_alarm(alarm_device(), alarms[0].clone(), .ToNormal, "test", .None)
+        let listed: Option<AlarmList> = try client.read_alarms(alarm_device())
+        if listed is .Some(list) {
+            assert list.entries.len() <= MAX_LISTED_ALARMS
+            if list.entries.len() > 0 {
+                let _: Option<WriteOutcome> = try client.acknowledge_alarm(alarm_device(), list.entries[0].clone(), .ToNormal, "test", .None)
             }
         }
         for _ in 0..MAX_WAITING_NOTIFICATIONS + 2 {

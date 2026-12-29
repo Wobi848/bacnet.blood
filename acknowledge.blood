@@ -16,8 +16,21 @@ namespace bacnet
 /// the acknowledgement may have been done, so read the alarms again. It is sent `Options.write_attempts` times, once
 /// unless the caller says more. A refusal fails as `Error.Device`, `Error.Rejected` or `Error.Aborted`.
 pub fn Client.acknowledge_alarm(mut client: Client, device: Device, alarm: EventSummary, transition: Transition, source: str, at: Option<DateTime>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    client.send_acknowledgement(device, alarm, transition, .None, source, at)?
+}
+
+/// As `Client.acknowledge_alarm`, for a transition to off-normal into `state` (one of the states 2 to 5) that the object
+/// has left since: an alarm that came and went is in the state normal now, and its transition to off-normal, still not
+/// acknowledged, is acknowledged by naming the state it went to, with the time stamp of that transition. For the other
+/// transitions `state` must be the one they lead to (fault, normal), else the call fails with `Error.OutOfRange` and
+/// sends nothing. Nothing is guessed: `Client.acknowledge_alarm` of such an alarm fails the same way.
+pub fn Client.acknowledge_alarm_in_state(mut client: Client, device: Device, alarm: EventSummary, transition: Transition, state: EventState, source: str, at: Option<DateTime>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    client.send_acknowledgement(device, alarm, transition, .Some(state), source, at)?
+}
+
+priv fn Client.send_acknowledgement(mut client: Client, device: Device, alarm: EventSummary, transition: Transition, state: Option<EventState>, source: str, at: Option<DateTime>) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
     check_write_target(device, alarm.object)?
-    let parameters = acknowledge_parameters(alarm, transition, source, at)?
+    let parameters = acknowledge_parameters(alarm, transition, state, source, at)?
     if !fits_apdu(parameters, request_limit(device)) { fail Error.TooLarge }
     match move exchange(mut client, device, Request.Acknowledge(parameters))? {
         .Done => WriteOutcome.Accepted

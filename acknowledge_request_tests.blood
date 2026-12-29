@@ -6,11 +6,15 @@ fn read_alarm() -> EventSummary fails { BadMessage } {
     page_of(information_frame(7, listed_entries(), false))?.entries[0].clone()
 }
 
-fn acknowledged_with(alarm: EventSummary, transition: Transition, source: str, at: Option<DateTime>) -> Option<Vec<u8>> {
-    match try acknowledge_parameters(alarm, transition, source, at) {
+fn acknowledged_in(alarm: EventSummary, transition: Transition, state: Option<EventState>, source: str, at: Option<DateTime>) -> Option<Vec<u8>> {
+    match try acknowledge_parameters(alarm, transition, state, source, at) {
         .Ok(parameters) => .Some(parameters)
         .Err(_) => .None
     }
+}
+
+fn acknowledged_with(alarm: EventSummary, transition: Transition, source: str, at: Option<DateTime>) -> Option<Vec<u8>> {
+    acknowledged_in(alarm, transition, .None, source, at)
 }
 
 test "an acknowledgement names the object, the state and time stamp that were read, the source and an unspecified time" {
@@ -53,4 +57,25 @@ test "nothing is built from what was not read, or for a source that cannot be ke
     let calm = EventSummary { object: alarm.object, state: EventState.Normal, acknowledged: alarm.acknowledged, time_stamps: alarm.time_stamps, notify_type: .None, enabled: .None, priorities: .None }
     assert acknowledged_with(calm, .ToOffNormal, "me", .None) is .None
     assert acknowledged_with(calm, .ToNormal, "me", .None) is .Some(_)
+}
+
+/// The first alarm after it went back to normal: its transition to off-normal is not acknowledged.
+fn alarm_that_went() -> EventSummary fails { BadMessage } {
+    let alarm = read_alarm()?
+    EventSummary { object: alarm.object, state: EventState.Normal, acknowledged: alarm.acknowledged, time_stamps: alarm.time_stamps, notify_type: .None, enabled: .None, priorities: .None }
+}
+
+test "an alarm that came and went is acknowledged in the state the caller names, with the stamp of that transition" {
+    let named = acknowledged_in(alarm_that_went()?, .ToOffNormal, .Some(EventState.HighLimit), "me", .None)
+    assert named == acknowledged_with(read_alarm()?, .ToOffNormal, "me", .None)
+    assert acknowledged_in(alarm_that_went()?, .ToOffNormal, .None, "me", .None) is .None
+    assert acknowledged_in(alarm_that_went()?, .ToOffNormal, .Some(EventState.Normal), "me", .None) is .None
+}
+
+test "a state that the transition does not lead to is not sent" {
+    let alarm = read_alarm()?
+    assert acknowledged_in(alarm, .ToFault, .Some(EventState.HighLimit), "me", .None) is .None
+    assert acknowledged_in(alarm, .ToNormal, .Some(EventState.Fault), "me", .None) is .None
+    assert acknowledged_in(alarm, .ToNormal, .Some(EventState.Normal), "me", .None) == acknowledged_with(alarm, .ToNormal, "me", .None)
+    assert (try alarm.event_to_acknowledge(.ToOffNormal, .Some(EventState.LowLimit))) is .Ok((EventState.LowLimit, _))
 }

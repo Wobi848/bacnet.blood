@@ -11,8 +11,10 @@ fn read_alarms_of(behaviour: SimAlarms) -> (str, Vec<Vec<u8>>) {
     provide { Wire.Alarming(behaviour), Wire.Recorded(log) } {
         let client = Client.new()
         word = try {
-            let alarms = client.read_alarms(alarm_device())?
-            std.text.join([alarm_line(alarm) for alarm in alarms], "; ")
+            let list = client.read_alarms(alarm_device())?
+            let note = if list.source is .AlarmSummary { " (summary)" } else { "" }
+            let rest = if list.complete { "" } else { " (incomplete)" }
+            "${std.text.join([alarm_line(alarm) for alarm in list.entries], "; ")}$note$rest"
         } catch {
             std.sys.IoError { .. } => "network"
             error => error.show()
@@ -52,33 +54,39 @@ test "a device that says more events is asked again after its last object, until
     assert frames[2][10..15].to_vec() == b"\x0c\x00\x00\x00\x04".to_vec()
 }
 
-test "a device that sends the same object again is not asked again" {
+test "a device that sends the same object again ends the list, which is not complete" {
     let (word, frames) = read_alarms_of(.Repeats)
-    assert word == Error.BadMessage { why: "the device names an object twice" }.show()
+    assert word == "analog-input 5 high-limit 1 open (incomplete)"
     assert frames.len() == 2
 }
 
-test "a device that never stops is asked for at most MAX_ALARM_PAGES pages" {
+test "a device that never stops gives MAX_LISTED_ALARMS objects and a list that is not complete" {
     let (word, frames) = read_alarms_of(.Endless)
-    assert word == Error.TooLarge.show()
-    assert frames.len() == MAX_ALARM_PAGES
+    assert word.ends_with(" (incomplete)") && std.text.split(word, "; ").len() == MAX_LISTED_ALARMS
+    assert frames.len() == MAX_LISTED_ALARMS
 }
 
-test "a device that says more events and gives none fails" {
+test "a device with more pages than a small page limit has is read to the end" {
+    let (word, frames) = read_alarms_of(.Crowded)
+    assert std.text.split(word, "; ").len() == CROWDED_ALARMS.to_u64() && !word.ends_with(")")
+    assert frames.len() == CROWDED_ALARMS.to_u64()
+}
+
+test "a device that says more events and gives none ends the list, which is not complete" {
     let (word, frames) = read_alarms_of(.EmptyMore)
-    assert word == Error.BadMessage { why: "the device has more events and gives none" }.show() && frames.len() == 1
+    assert word == " (incomplete)" && frames.len() == 1
 }
 
-test "a device that refuses both services fails with the first refusal" {
+test "a device that refuses GetEventInformation for another reason than the service is not asked again" {
     let (word, frames) = read_alarms_of(.Refuses)
     assert word == Error.Device { class: 5, code: 0 }.show()
-    assert services_of(frames) == [29, 3]
+    assert services_of(frames) == [29]
 }
 
 test "a device that refuses GetEventInformation is asked with GetAlarmSummary, which says less" {
     for behaviour in [SimAlarms.OldDevice, SimAlarms.DeniesInformation, SimAlarms.Troubled] {
         let (word, frames) = read_alarms_of(behaviour)
-        assert word == "analog-input 5 high-limit 1 open; binary-input 2 off-normal 0 open"
+        assert word == "analog-input 5 high-limit 1 open; binary-input 2 off-normal 0 open (summary)"
         assert services_of(frames) == [29, 3]
     }
 }

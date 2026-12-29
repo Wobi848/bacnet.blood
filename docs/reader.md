@@ -40,8 +40,10 @@ bacnet_reader alarms ADDRESS [--bind IP] [--port N]
 bacnet_reader events ADDRESS --process N [--seconds N] [--bind IP] [--port N]
 
 # acknowledge one transition of an alarm in the name of --name: shows what it would send, and sends only with --yes;
-# --transition (to-off-normal, to-fault, to-normal) is needed only when several are not acknowledged
-bacnet_reader acknowledge ADDRESS TYPE,INSTANCE --name WHO [--transition T] [--yes] [--bind IP] [--port N]
+# --transition (to-off-normal, to-fault, to-normal) is needed only when several are not acknowledged;
+# --state (off-normal, high-limit, low-limit, life-safety-alarm) names the state of a to-off-normal transition of an
+# alarm that is back to normal, which the device does not say
+bacnet_reader acknowledge ADDRESS TYPE,INSTANCE --name WHO [--transition T] [--state S] [--yes] [--bind IP] [--port N]
 
 # list the objects of one device: type and instance, name, present value
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]

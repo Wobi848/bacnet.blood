@@ -26,7 +26,7 @@ fn acknowledge_of(behaviour: SimAlarms, device: Device, transition: Transition, 
 test "an accepted acknowledgement sends the standard's request once" {
     let (word, frames) = acknowledge_of(.Accepts, alarm_device(), .ToOffNormal, "Operator 1", 1)
     assert word == "accepted" && frames.len() == 1
-    let parameters = acknowledge_parameters(read_alarm()?, .ToOffNormal, "Operator 1", .None)?
+    let parameters = acknowledge_parameters(read_alarm()?, .ToOffNormal, .None, "Operator 1", .None)?
     let expected = b"\x81\x0a\x00\x00\x01\x04\x02\x65\x00\x00".to_vec()
     expected.append_cloned(parameters)
     expected.items.set(3, expected.len().to_u8())
@@ -64,4 +64,34 @@ test "an acknowledgement that does not fit the device's APDU is not sent" {
     let small = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(50) }
     let (word, frames) = acknowledge_of(.Accepts, small, .ToOffNormal, std.text.repeat("x", 100), 1)
     assert word == Error.TooLarge.show() && frames.len() == 0
+}
+
+/// What acknowledging the first alarm after it went back to normal comes to, with the state named or not.
+fn acknowledge_gone(state: Option<EventState>) -> (str, Vec<Vec<u8>>) {
+    let log = sent_nothing()
+    let word = ""
+    provide { Wire.Alarming(.Accepts), Wire.Recorded(log) } {
+        let client = Client.new()
+        word = try {
+            let alarm = alarm_that_went()?
+            let outcome = if state is .Some(named) { client.acknowledge_alarm_in_state(alarm_device(), alarm, .ToOffNormal, named, "me", .None)? } else { client.acknowledge_alarm(alarm_device(), alarm, .ToOffNormal, "me", .None)? }
+            if outcome is .Accepted { "accepted" } else { "unconfirmed" }
+        } catch {
+            std.sys.IoError { .. } => "network"
+            BadMessage { .. } => "unreadable"
+            error => error.show()
+        }
+    }
+    (word, frames_sent(move log))
+}
+
+test "an alarm that came and went is acknowledged when the caller names the state, and sends nothing without it" {
+    let (word, frames) = acknowledge_gone(.Some(EventState.HighLimit))
+    assert word == "accepted" && frames.len() == 1
+    let expected = acknowledge_parameters(read_alarm()?, .ToOffNormal, .None, "me", .None)?
+    assert frames[0][frames[0].len() - expected.len()..frames[0].len()].to_vec() == expected
+    let (refused, sent) = acknowledge_gone(.None)
+    assert refused == Error.OutOfRange.show() && sent.len() == 0
+    let (wrong, none) = acknowledge_gone(.Some(EventState.Normal))
+    assert wrong == Error.OutOfRange.show() && none.len() == 0
 }

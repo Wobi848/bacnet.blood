@@ -102,7 +102,8 @@ analog input 1 (a high limit, the notification class, the enabled transitions, o
 the limit; `bacnet_reader write` writes a bit string typed as 0 and 1): the reader and bacnetio must list it the same,
 a dry `acknowledge` must send nothing, `acknowledge --yes` must be accepted (the device checks the state and the time stamp
 against its own) and be seen as acknowledged by both, and the return to normal must be listed as a transition of its own and be
-acknowledged. The comparison is shown to notice a changed state, a changed acknowledgement and a missing alarm.
+acknowledged. An alarm that came and went (normal again, to-off-normal still open) is not acknowledged without `--state`, the
+dry run says why, and is accepted with `--state high-limit`. The plant's list is said to come from GetAlarmSummary. The comparison is shown to notice a changed state, a changed acknowledgement and a missing alarm.
 **Not checked against any reference device: the receiving of event notifications.** bacnet-stack sends them only to the
 recipients of a notification class, a list of structures that the library does not write, and bacnetio's plant sends none.
 `bacnet_reader events` is run against frames that `socat` sends from a made-up address over a real socket (built by hand from the

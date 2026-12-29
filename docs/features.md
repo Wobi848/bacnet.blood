@@ -24,7 +24,7 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   range by position, sequence number or time ([trend logs](trend-logs.md)); read a range of any list property.
 - Follow the changes of an object (SubscribeCOV: subscribe, renew, cancel; confirmed and unconfirmed notifications),
   always for a limited time: [change of value](cov.md).
-- Read which alarms a device has (GetEventInformation, paged and bounded; GetAlarmSummary for a device that refuses it),
+- Read which alarms a device has (GetEventInformation, paged and bounded, the list saying whether it is complete; GetAlarmSummary for a device that says it does not have it, the list saying so),
   receive event notifications (confirmed and unconfirmed; typed for the common event types, raw otherwise) and
   acknowledge an alarm, only when you call it: [alarms and events](alarms.md).
 - Write one property of one object (WriteProperty, with a priority of 1 to 16 if you want one) and release a priority

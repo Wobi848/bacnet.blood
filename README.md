@@ -162,13 +162,15 @@ More: [reading](docs/reading.md), [trend logs](docs/trend-logs.md), [change of v
 
 ## Alarms
 
-`read_alarms` lists the objects of a device that are in an alarm or have one to acknowledge, as many pages as the device has
-(bounded), and falls back to GetAlarmSummary for a device that refuses GetEventInformation. `acknowledge_alarm` acknowledges
-only when you call it, in the name you give, with the state and time stamp of what you read.
+`read_alarms` lists the objects of a device that are in an alarm or have one to acknowledge, page by page (at most
+`MAX_LISTED_ALARMS` objects; the list says when it is not `complete`), and falls back to GetAlarmSummary for a device that
+says it does not have GetEventInformation; the list says that too. `acknowledge_alarm` acknowledges only when you call it,
+in the name you give, with the state and time stamp of what you read; for an alarm that came and went,
+`acknowledge_alarm_in_state` names the state it went to.
 
 ```rust
 fn acknowledge_the_first(mut client: bacnet.Client, device: bacnet.Device) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
-    for alarm in client.read_alarms(device)? {
+    for alarm in client.read_alarms(device)?.entries {
         let open = alarm.unacknowledged()
         if open.is_empty() { continue }
         return client.acknowledge_alarm(device, alarm, open[0], "Operator 1", .None)? is .Accepted

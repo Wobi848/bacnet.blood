@@ -83,12 +83,21 @@ pub fn EventValues.show(event_values: EventValues) -> str {
 }
 
 /// What the values between the tags 12 say for the event type: the typed form when the choice is the one the event type
-/// names and has all its fields, else `Other`.
+/// names, has all its fields and no others, else `Other`, so that no field is lost.
 priv fn event_values_of(event_type: u64, move inner: Vec<Value>) -> EventValues {
     if inner.len() == 1 && inner[0] is .Constructed { number, values } && number.to_u64() == event_type {
-        if typed_values(event_type, values) is .Some(typed) { return typed }
+        if values.len() == typed_field_count(event_type) && typed_values(event_type, values) is .Some(typed) { return typed }
     }
     EventValues.Other { event_type, values: inner }
+}
+
+/// How many fields the standard gives the choice of a typed event type.
+priv fn typed_field_count(event_type: u64) -> u64 {
+    match event_type {
+        EVENT_CHANGE_OF_BITSTRING | EVENT_CHANGE_OF_STATE | EVENT_CHANGE_OF_VALUE => 2
+        EVENT_COMMAND_FAILURE | EVENT_CHANGE_OF_RELIABILITY => 3
+        _ => 4
+    }
 }
 
 priv fn typed_values(event_type: u64, fields: Vec<Value>) -> Option<EventValues> {

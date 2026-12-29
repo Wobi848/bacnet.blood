@@ -34,3 +34,45 @@ test "the transition to acknowledge is the one named or the only one that is ope
     assert (try transition_to_acknowledge(sample_alarm(.HighLimit, flags(false, false, true)), .None)) is .Err(_)
     assert (try transition_to_acknowledge(sample_alarm(.HighLimit, flags(true, true, true)), .None)) is .Err(_)
 }
+
+test "what will be sent is the state and the time stamp of the transition, not of the state the object is in now" {
+    let gone = sample_alarm(.Normal, flags(false, true, true))
+    let (state, time) = what_to_send(gone, .ToOffNormal, .Some(bacnet.EventState.HighLimit))?
+    assert state.show() == "high-limit" && time.show() == "#1"
+    let (fault_state, fault_time) = what_to_send(sample_alarm(.HighLimit, flags(true, false, true)), .ToFault, .None)?
+    assert fault_state.show() == "fault" && fault_time.show() == "#2"
+}
+
+/// Why `what_to_send` refuses, or "sent" when it does not.
+fn refusal_of(alarm: bacnet.EventSummary, transition: bacnet.Transition, state: Option<bacnet.EventState>) -> str {
+    try {
+        let _ = what_to_send(alarm, transition, state)?
+        "sent"
+    } catch {
+        Refusal { reason } => reason
+    }
+}
+
+test "what cannot be sent is refused in words that say what to give" {
+    let gone = sample_alarm(.Normal, flags(false, true, true))
+    assert refusal_of(gone, .ToOffNormal, .None).contains("--state")
+    assert refusal_of(sample_alarm(.HighLimit, flags(false, true, true)), .ToFault, .Some(bacnet.EventState.HighLimit)).contains("--state")
+    let summary = bacnet.EventSummary { object: bacnet.ObjectId.from_bits(5), state: .OffNormal, acknowledged: flags(false, true, true), time_stamps: .None, notify_type: .None, enabled: .None, priorities: .None }
+    assert refusal_of(summary, .ToOffNormal, .None).contains("GetAlarmSummary")
+    assert refusal_of(gone, .ToOffNormal, .Some(bacnet.EventState.LowLimit)) == "sent"
+}
+
+test "a state is named as the library shows it" {
+    assert state_of("high-limit") is .Some(bacnet.EventState.HighLimit)
+    assert state_of("off-normal") is .Some(bacnet.EventState.OffNormal)
+    assert state_of("hot") is .None
+}
+
+test "a list from GetAlarmSummary or one that is cut short is said so, also when it is empty" {
+    let whole = bacnet.AlarmList { entries: [], source: .EventInformation, complete: true }
+    assert list_remarks(whole) == []
+    let summary = bacnet.AlarmList { entries: [], source: .AlarmSummary, complete: true }
+    assert list_remarks(summary).len() == 1 && list_remarks(summary)[0].contains("GetAlarmSummary")
+    let cut = bacnet.AlarmList { entries: [], source: .EventInformation, complete: false }
+    assert list_remarks(cut).len() == 1 && list_remarks(cut)[0].contains("not complete")
+}

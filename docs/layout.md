@@ -46,7 +46,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `trend_log.blood` | `read_log`, `read_log_records`, `LogCursor` |
 | | `cov.blood` | `Client.subscribe_cov`, `cancel_cov`, `next_cov` |
 | | `alarms.blood` | `Client.read_alarms` (GetEventInformation with its paging, GetAlarmSummary) |
-| | `acknowledge.blood` | `Client.acknowledge_alarm` |
+| | `acknowledge.blood` | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` |
 | | `events.blood` | `Client.accept_events`, `ignore_events`, `next_event` |
 
 `examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory

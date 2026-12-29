@@ -22,7 +22,7 @@ fn events_during_read(behaviour: SimAlarms, accept: bool) -> (Vec<str>, Vec<Vec<
     provide { Wire.Alarming(behaviour), Wire.Recorded(log) } {
         let client = Client.new()
         if accept { client.accept_events(alarm_device(), EVENT_PROCESS) }
-        let _: Option<Vec<EventSummary>> = try client.read_alarms(alarm_device())
+        let _: Option<AlarmList> = try client.read_alarms(alarm_device())
         for _ in 0..MAX_WAITING_NOTIFICATIONS + 2 {
             let word = next_event_word(mut client)
             if word == "none" { break }
@@ -66,7 +66,7 @@ test "events of a device that is no longer accepted are dropped, also those that
     provide { Wire.Alarming(.NotifiesFirst) } {
         let client = Client.new()
         client.accept_events(alarm_device(), EVENT_PROCESS)
-        let _: Option<Vec<EventSummary>> = try client.read_alarms(alarm_device())
+        let _: Option<AlarmList> = try client.read_alarms(alarm_device())
         client.ignore_events(alarm_device(), EVENT_PROCESS)
         word = next_event_word(mut client)
     }
@@ -84,7 +84,7 @@ test "dropping one of two devices accepted as any device keeps the waiting event
         let client = Client.new()
         client.accept_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
         client.accept_events(any_device_at(66), EVENT_PROCESS)
-        let _: Option<Vec<EventSummary>> = try client.read_alarms(alarm_device())
+        let _: Option<AlarmList> = try client.read_alarms(alarm_device())
         client.ignore_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
         word = next_event_word(mut client)
         assert next_event_word(mut client) == "none"
@@ -98,11 +98,16 @@ test "dropping a device keeps the waiting events that another entry still accept
         let client = Client.new()
         client.accept_events(alarm_device(), EVENT_PROCESS)
         client.accept_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
-        let _: Option<Vec<EventSummary>> = try client.read_alarms(alarm_device())
+        let _: Option<AlarmList> = try client.read_alarms(alarm_device())
         client.ignore_events(alarm_device(), EVENT_PROCESS)
         word = next_event_word(mut client)
     }
     assert word == "analog-input 5 high-limit Zone too warm"
+}
+
+test "a notification that names another device instance than the accepted one is neither taken nor answered" {
+    let (words, frames) = events_during_read(.NotifiesOtherDevice, true)
+    assert words.is_empty() && acknowledgements(frames).len() == 0
 }
 
 test "a device accepted as any device is taken with the instance it names" {
@@ -110,7 +115,7 @@ test "a device accepted as any device is taken with the instance it names" {
     provide { Wire.Alarming(.NotifiesFirst) } {
         let client = Client.new()
         client.accept_events(Device { id: ANY_DEVICE, address: plant_address(), station: .None, max_apdu: .None }, EVENT_PROCESS)
-        let _: Option<Vec<EventSummary>> = try client.read_alarms(alarm_device())
+        let _: Option<AlarmList> = try client.read_alarms(alarm_device())
         word = next_event_word(mut client)
     }
     assert word == "analog-input 5 high-limit Zone too warm"
