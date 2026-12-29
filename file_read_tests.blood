@@ -57,7 +57,7 @@ priv fn asked_count(frame: Vec<u8>) -> u64 {
 }
 
 /// Reads the whole of `file` from a device with `max_apdu`, and gives the counts of the requests.
-priv fn file_counts_of(file: SimFile, max_apdu: Option<u64>, ours: u64) -> Vec<u64> fails { std.sys.IoError, Error } {
+priv fn file_counts_of(file: SimFile, max_apdu: Option<u64>, ours: u64) -> Vec<u64> {
     let log = sent_nothing()
     let expected = file.octets.clone()
     let read_right = false
@@ -65,43 +65,43 @@ priv fn file_counts_of(file: SimFile, max_apdu: Option<u64>, ours: u64) -> Vec<u
         let client = Client.new()
         client.options.max_apdu = ours
         let found: Option<Vec<u8>> = try client.read_file(file_device(max_apdu), file_object(), 100_000)
-        read_right = found == .Some(expected.clone())
+        read_right = found == .Some(expected)
     }
-    let counts = [asked_count(frame.clone()) for frame in frames_sent(move log) if frame.len() > 12]
+    let counts = [asked_count(frame) for frame in frames_sent(move log) if frame.len() > 12]
     assert read_right
     counts
 }
 
 test "read_file gives the whole file in pieces that fit the APDU of the device" {
-    let counts = file_counts_of(sim_file(1000), .Some(206), MAX_APDU_OCTETS)?
+    let counts = file_counts_of(sim_file(1000), .Some(206), MAX_APDU_OCTETS)
     assert counts == [182, 182, 182, 182, 182, 182]
 }
 
 test "the pieces fit the APDU of the client's options too, and of 480 when the device did not say" {
-    assert file_counts_of(sim_file(100), .Some(1476), 50)? == [26, 26, 26, 26]
-    assert file_counts_of(sim_file(500), .None, MAX_APDU_OCTETS)? == [456, 456]
+    assert file_counts_of(sim_file(100), .Some(1476), 50) == [26, 26, 26, 26]
+    assert file_counts_of(sim_file(500), .None, MAX_APDU_OCTETS) == [456, 456]
 }
 
 test "an empty file is one request and no octets" {
-    assert file_counts_of(sim_file(0), .Some(1476), MAX_APDU_OCTETS)? == [1452]
+    assert file_counts_of(sim_file(0), .Some(1476), MAX_APDU_OCTETS) == [1452]
 }
 
 test "a device that gives less than asked is asked from where it stopped" {
     let file = sim_file(250)
     file.page = 100
-    assert file_counts_of(file, .Some(1476), MAX_APDU_OCTETS)? == [1452, 1452, 1452]
+    assert file_counts_of(file, .Some(1476), MAX_APDU_OCTETS) == [1452, 1452, 1452]
 }
 
 test "a piece the device cannot answer is asked for again, half as long, then and later" {
     let file = sim_file(900)
     file.abort_above = 400
-    assert file_counts_of(file, .Some(1476), MAX_APDU_OCTETS)? == [1452, 726, 363, 363, 363]
+    assert file_counts_of(file, .Some(1476), MAX_APDU_OCTETS) == [1452, 726, 363, 363, 363]
 }
 
 test "answers in segments are put together" {
     let file = sim_file(3000)
     file.segments = 200
-    assert file_counts_of(file, .Some(1476), MAX_APDU_OCTETS)? == [1452, 1452, 1452]
+    assert file_counts_of(file, .Some(1476), MAX_APDU_OCTETS) == [1452, 1452, 1452]
 }
 
 test "a file longer than the caller's limit is refused, one of just that length is read" {
@@ -184,9 +184,9 @@ test "read_record_file gives every record, 16 in a request" {
     provide { Wire.Filer(file), Wire.Recorded(log) } {
         let client = Client.new()
         let found: Option<Vec<Vec<u8>>> = try client.read_record_file(file_device(.Some(1476)), file_object(), 1000)
-        read_right = found == .Some(expected.clone())
+        read_right = found == .Some(expected)
     }
-    assert [asked_count(frame.clone()) for frame in frames_sent(move log)] == [16, 16, 16]
+    assert [asked_count(frame) for frame in frames_sent(move log)] == [16, 16, 16]
     assert read_right
 }
 

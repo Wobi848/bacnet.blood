@@ -1,0 +1,88 @@
+/// The `file` command: the file of a File object, into a local file or to standard output. A local file that is there
+/// is replaced only with `--overwrite`, and nothing is written before the whole file has arrived.
+namespace bacnet_reader
+
+/// The type number of a File object.
+priv const FILE_OBJECT_TYPE: u32 = 10
+/// The values of File_Access_Method.
+priv const RECORD_ACCESS: u64 = 0
+priv const STREAM_ACCESS: u64 = 1
+priv const LINE_BREAK: u8 = 0x0a
+
+priv fn read_file(link: Link, object: str, output: Option<str>, overwrite: bool, max_octets: u64) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let .Some(file) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example file,1 or 10,1") }
+    if file.kind() != FILE_OBJECT_TYPE { return complain("that is no File object: the object is file,INSTANCE") }
+    // before anything is asked of the device
+    if output is .Some(path) && !overwrite && is_there(path) { return complain("$path is there already; --overwrite replaces it") }
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
+    let own = std.sys.Ipv4Addr.parse(link.bind)?
+    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let method = client.read(device, file, bacnet.PROPERTY_FILE_ACCESS_METHOD, .None)?
+        if method.len() != 1 || !(method[0] is .Enumerated(_)) { return complain("the device does not say how the file is accessed") }
+        let by_record = method[0] is .Enumerated(number) && number == RECORD_ACCESS
+        if !by_record && !(method[0] is .Enumerated(number) && number == STREAM_ACCESS) { return complain("the device names a way of access that is neither record nor stream") }
+        let content: Vec<u8> = []
+        let records: u64 = 0
+        let fits = try {
+            if by_record {
+                for record in client.read_record_file(device, file, max_octets)? {
+                    content.push_bytes(record.view_of())
+                    // a record is usually a line of text; this is how it stays one
+                    if record.is_empty() || record[record.len() - 1] != LINE_BREAK { content.push(LINE_BREAK) }
+                    records += 1
+                }
+            } else {
+                content = client.read_file(device, file, max_octets)?
+            }
+            true
+        } catch {
+            bacnet.Error.TooLarge => false
+            _ => ?
+        }
+        if !fits { return complain("the file is larger than --max-octets ($max_octets), or a piece of it is larger than this program takes") }
+        match output {
+            .Some(path) => if save(path, content.view_of(), overwrite) != 0 { return 1 }
+            .None => { let _ = std.sys.Stdio.write_out_or_broken_pipe(content.view_of())? }
+        }
+        let counted = if by_record { "$records record(s), " } else { "" }
+        std.sys.Stdio.eprintln("$counted${content.len()} octets")
+        0
+    }
+}
+
+/// Whether there is anything at `path`, a link too.
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    found is .Some(_)
+}
+
+/// Writes `content` to `path`: replaced in one step with `overwrite`, else only into a file that is made here.
+priv fn save(path: str, content: [u8], overwrite: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    try {
+        if overwrite {
+            std.sys.Fs.write_atomic(path, content)?
+        } else {
+            write_new(path, content)?
+        }
+        0
+    } catch {
+        std.sys.IoError { kind: .Exists, .. } => complain("$path is there already; --overwrite replaces it")
+        std.sys.IoError { kind, .. } => complain("cannot write $path: $kind")
+    }
+}
+
+/// A file that was not there; one that cannot be written whole is taken away again.
+priv fn write_new(path: str, content: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    let written: Option<bool> = try {
+        std.sys.Fs.write_all(fd, content.to_vec())?
+        true
+    }
+    std.sys.Fs.close(move fd)?
+    if written is .None {
+        std.sys.Fs.remove(path)?
+        fail std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, path: path.clone() }
+    }
+}

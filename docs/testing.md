@@ -51,7 +51,7 @@ test "the valve is open once something is written to it" {
 The tests of this repository use it where it is enough (a silent device, writes with a priority array, subscriptions: `fake_tests.blood`,
 `fake_writes_tests.blood`, `fake_write_many_tests.blood`, `fake_faults_tests.blood`, `fake_frames_tests.blood`, `fake_cov_tests.blood` and `write_property_tests.blood`). What it does not do on purpose
 (late, repeated, stray and cut answers, lost segments, routers, BBMDs) and what it does not have (alarms, trend logs,
-schedules) is done by the devices of `memory/` and `simulated/`: layers of `Wire` of the tests, `Wire.Memory(scenario)`
+schedules, files) is done by the devices of `memory/` and `simulated/`: layers of `Wire` of the tests, `Wire.Memory(scenario)`
 and the like, with lost, late, repeated and foreign answers and a virtual clock. You can write such a layer yourself
 and `provide` it in a test. Encoding and decoding need no `Wire` at all. `who_is(.Broadcast)` and `read_property(...)` give the bytes, `parse(frame)` reads what came back. The rest of the raw
 frames (ReadPropertyMultiple, the BBMD functions, the network layer) is private on purpose: the client builds them for you.
@@ -66,7 +66,7 @@ tests/simulators.sh
 ```
 
 builds the examples `bacnet_reader` and `mstp_check`, then runs ten parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh` and `tests/mstp.sh`. It takes
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh` and `tests/mstp.sh`. It takes
 about a minute and a half. It first lists everything this machine lacks, then stops.
 
 What it needs:
@@ -96,7 +96,7 @@ no other machine:
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`; `tests/mstp.sh` once `mstp_check` is built).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`; `tests/mstp.sh` once `mstp_check` is built).
 
 ### The router program
 
@@ -145,6 +145,10 @@ value that does not fit, a priority of 17, a release without a priority and the 
 analog value of bacnet-stack has no priority array, so it is not used for the release. `bacnet_reader write-many` writes the analog output 1 and
 the binary output 1 of each in one request (WritePropertyMultiple) and bacnetio reads both; with an analog input as the second of three writes
 the first is done, the second comes back with the device's own error and the third is not done, which bacnetio's reads confirm; a release of both in one request brings the old values back.
+
+`tests/files.sh` reads the File object of both (`bacnet_reader file`): the record file of bacnetio's plant, and the
+stream file of 20,000 random octets that the server of bacnet-stack keeps in `files/backup_1.bin`; octet by octet as
+bacnetio's web server exports them, and that no local file is overwritten unasked ([files](files.md)).
 
 `tests/logs.sh` reads trend logs: the Trend Log and the Trend Log Multiple of bacnetio's plant (a day of quarter hours) and
 the Trend Log of the server of bacnet-stack, whose buffer of 1000 records is full. `bacnet_reader trend` must list the same

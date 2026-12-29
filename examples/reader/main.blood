@@ -295,6 +295,23 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
+    /// Read the file of a File object into --output or to standard output (AtomicReadFile); the records of a record file each end with a line break
+    File {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The object: file,INSTANCE or 10,INSTANCE")
+        object: str
+        @cli.Command(help: "The local file to write; left out, standard output. One that is there is not touched without --overwrite")
+        output: Option<str>
+        @cli.Command(help: "Replace the local file of --output if it is there")
+        overwrite: bool
+        @cli.Command(help: "The most octets taken from the device; a longer file is refused", default: "16777216")
+        max_octets: u64
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
     /// List the objects of the device at an address, with name and present value
     Read {
         @cli.Command(positional: true, help: "IP address of the device")
@@ -312,7 +329,7 @@ pub enum Command {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Fs } {
     try {
         match cli.parse<Command>(std.os.args())? {
             .Scan { target, unicast, bind, broadcast, port, wait, from, to, network, hops, bbmd, ttl } => {
@@ -345,6 +362,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                 return listen_for_events(address, number, seconds, bind, port)?
             }
             .Acknowledge { address, object, name, transition, state, yes, bind, port } => return acknowledge_alarm(address, object, name, transition, state, yes, bind, port)?
+            .File { address, object, output, overwrite, max_octets, bind, port } => return read_file(Link { address, bind, port }, object, output, overwrite, max_octets)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
         }
         0
@@ -366,35 +384,4 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         bacnet.Error.BadMessage { why } => complain("the device's answer cannot be used: ${why.clone()}")
         usage => cli.report(usage)
     }
-}
-
-priv fn refusal(error: bacnet.Error) -> str {
-    if error.is_unknown_property() { return "the device has no object list" }
-    "the device refused: ${error.show()}"
-}
-
-/// `path` is the address a socket could not be bound to, when the port is taken.
-priv fn network_problem(kind: std.sys.IoKind, path: str) -> str {
-    if kind is .Other { code } && code == std.os.EADDRINUSE {
-        if std.text.contains(path, bacnet.LIMITED_BROADCAST.text()) {
-            return "another search on this host already listens for broadcasts to ${bacnet.LIMITED_BROADCAST.text()} ($path); a search always hears that address, so only one search at a time can run on a port, even from another own address"
-        }
-        return "another program is using the address $path; only one program at a time can use the BACnet port of an address"
-    }
-    "network error ($kind) at $path"
-}
-
-priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bacnet_reader: $problem")
-    1
-}
-
-priv fn report_problems(problems: Vec<bacnet.Problem>) needs { std.sys.Stdio } {
-    for problem in problems { std.sys.Stdio.eprintln("bacnet_reader: ${problem.show()}") }
-}
-
-/// One tab-separated line; a control character inside a field (from a device) is made harmless.
-priv fn write_row(fields: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let clean = [bacnet.printable_text(field) for field in fields]
-    std.sys.Stdio.write_out("${std.text.join(clean, "\t")}\n")?
 }

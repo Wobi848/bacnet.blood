@@ -160,7 +160,7 @@ three seconds costs no real time, and a test can say `assert Wire.now() == 3_000
 
 ## What is missing
 
-Named, not hidden: the fake has **no SubscribeCOVPropertyMultiple, no list of a device's subscriptions, no alarms or events, no trend logs and no schedules** (so no writing of schedules or calendars either: that is tested with `Wire.ScheduleWriter` in `simulated/`, which a test of yours can copy) (a client that
+Named, not hidden: the fake has **no SubscribeCOVPropertyMultiple, no list of a device's subscriptions, no alarms or events, no trend logs, no schedules and no files** (so no writing of schedules or calendars either: that is tested with `Wire.ScheduleWriter` in `simulated/`, which a test of yours can copy) (a client that
 reads alarms or ReadRange gets no answer), no Who-Has, no routers and no BBMD (a registration or a network message gets no
 answer), no ReadPropertyMultiple of `ALL`, `REQUIRED` and `OPTIONAL`, no objects without a present value, no segmented requests
 (a device sends segments and takes none) and no writing of an array element. A confirmed service other than ReadProperty,

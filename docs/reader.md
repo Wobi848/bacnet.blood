@@ -30,6 +30,10 @@ bacnet_reader clock ADDRESS [--set "2026-11-02 06:30" | --set-utc "2026-11-02 05
 # or "unreadable: why" for a record whose notification cannot be read; --last N shows the newest N only
 bacnet_reader trend ADDRESS TYPE,INSTANCE [--last N] [--bind IP] [--port N]
 
+# read the file of a File object (file,N) to standard output or into --output, which is not replaced without
+# --overwrite; a longer file than --max-octets is refused (docs/files.md)
+bacnet_reader file ADDRESS file,N [--output FILE] [--overwrite] [--max-octets N] [--bind IP] [--port N]
+
 # follow one object (SubscribeCOV): a line for each notification, "property=value" with the name of the property and its value in words; ends after --seconds or at Ctrl-C
 # and cancels the subscription, which it renews at half of --lifetime (seconds, default 300); --property (a name or a number) follows only that
 # property (SubscribeCOVProperty), --increment says how far its value has to move; a device without that service refuses (docs/cov.md)
