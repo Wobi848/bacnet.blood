@@ -1,0 +1,76 @@
+/// The `write-many` command: several values to one device in one request (WritePropertyMultiple), written only with `--yes`.
+/// Like `write` it reads first and says what it would write; afterwards it says what became of each write and reads again.
+namespace bacnet_reader
+
+/// The word that stands for "release this priority", Null: the same as `release`.
+priv const RELEASE_WORD: str = "null"
+
+/// One write of the command line: OBJECT=VALUE (the present value) or OBJECT/PROPERTY=VALUE, with the value `null` for a release.
+priv fn plan_of_item(item: str, priority: Option<u8>) -> Plan fails { Refusal } {
+    let sides = std.text.split(item, "=")
+    if sides.len() < 2 { fail Refusal { reason: "a write is OBJECT=VALUE or OBJECT/PROPERTY=VALUE, for example analog-output,1=50 (null releases the priority)" } }
+    let value = std.text.join(sides[1..sides.len()].to_vec(), "=")
+    let place = std.text.split(sides[0], "/")
+    if place.len() > 2 { fail Refusal { reason: "a write is OBJECT=VALUE or OBJECT/PROPERTY=VALUE: only one / names the property" } }
+    let property: Option<str> = if place.len() == 2 { .Some(place[1].clone()) } else { .None }
+    let typed: Option<str> = if value == RELEASE_WORD { .None } else { .Some(value) }
+    plan_of(place[0].clone(), property, priority, typed)?
+}
+
+/// What became of a write, in a word.
+priv fn state_word(state: bacnet.WriteState) -> str {
+    match state {
+        .Accepted => "accepted"
+        .Refused(error) => "refused: ${error.show()}"
+        .NotDone => "not done: the device stopped at an earlier write"
+        .Unconfirmed => "not known: the write may or may not have been done"
+        .NotSent => "not sent: an earlier request did not end well"
+    }
+}
+
+/// The `write-many` command; returns the exit code: 1 when any write is not known to have been accepted.
+priv fn write_several(address: str, items: Vec<str>, priority: Option<u8>, yes: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    try {
+        if items.is_empty() { fail Refusal { reason: "name at least one write, OBJECT=VALUE" } }
+        let plans = [plan_of_item(item, priority)? for item in items]
+        carry_out_many(plans, address, yes, bind, port)?
+    } catch {
+        Refusal { reason } => complain(reason)
+        _ => ?
+    }
+}
+
+/// Reads every property, says what would be written, and writes it all in one go when `yes`; then reads again.
+priv fn carry_out_many(plans: Vec<Plan>, address: str, yes: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
+    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
+        let client = bacnet.Client.new()
+        let device = client.identify(target)?
+        let writes: Vec<bacnet.PropertyWrite> = []
+        let before: Vec<bacnet.Value> = []
+        for plan in plans {
+            let .Some(current) = current_value(mut client, device, plan)? else { fail Refusal { reason: "${plan.object.show()}: the property holds no single value now; this command writes only a property that holds one" } }
+            let .Some(value) = value_of(plan, current) else { fail Refusal { reason: "${plan.object.show()}: the value does not fit: the property holds ${kind_of(current)} now (${current.show()})" } }
+            let level = if plan.priority is .Some(number) { "priority $number" } else { "no priority" }
+            write_row(["will write", plan.object.show(), property_text(plan.property), value.show(), level])?
+            writes.push(bacnet.PropertyWrite { object: plan.object, property: plan.property, index: .None, values: [value], priority: plan.priority })
+            before.push(current)
+        }
+        if !yes {
+            std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
+            return 0
+        }
+        for place in 0..plans.len() { write_row(["before", plans[place].object.show(), property_text(plans[place].property), before[place].show()])? }
+        let states = client.write_many(device, writes)?
+        for place in 0..plans.len() { write_row([state_word(states[place].clone()), plans[place].object.show(), property_text(plans[place].property)])? }
+        for plan in plans { write_row(["after", plan.object.show(), property_text(plan.property), read_back(mut client, device, plan)])? }
+        if states.contains(bacnet.WriteState.Unconfirmed) { std.sys.Stdio.eprintln("bacnet_reader: the device did not answer, or not clearly: a write marked not known may or may not have been done; the values read back above say which") }
+        if all_accepted(states) { 0 } else { 1 }
+    }
+}
+
+priv fn all_accepted(states: Vec<bacnet.WriteState>) -> bool {
+    for state in states { if state != bacnet.WriteState.Accepted { return false } }
+    true
+}
