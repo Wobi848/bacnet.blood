@@ -1,7 +1,7 @@
 # Writing to a device
 
 Part of the [README](../README.md). A wrong write moves a valve: this page says what the library does to keep that in
-the caller's hands. Nothing is written unless you call `Client.write` or `Client.release`.
+the caller's hands. Nothing is written unless you call `Client.write`, `Client.write_many` or `Client.release`.
 
 ```rust
 fn hold_the_valve_at_half(mut client: bacnet.Client, device: bacnet.Device, valve: bacnet.ObjectId) -> bacnet.WriteOutcome needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
@@ -61,6 +61,42 @@ fn set_and_check(mut client: bacnet.Client, device: bacnet.Device, object: bacne
     }
 }
 ```
+
+## Several writes in one request
+
+`Client.write_many(device, writes)` is WritePropertyMultiple (clause 15.10). `writes` is a list of `PropertyWrite` (object, property, index, values, priority:
+the arguments of `Client.write`, and Null at a priority a release), and the answer has one `WriteState` for each, in the order given.
+The list goes in as few requests as the largest APDU of the device holds, split between writes and never within one.
+
+```rust
+fn set_the_valves(mut client: bacnet.Client, device: bacnet.Device, valves: Vec<bacnet.ObjectId>) -> Vec<bacnet.WriteState> needs { bacnet.Wire } fails { bacnet.Error } {
+    let writes = [bacnet.PropertyWrite { object: valve, property: bacnet.PROPERTY_PRESENT_VALUE, index: .None, values: [bacnet.Value.Real(50.0)], priority: .Some(8) } for valve in valves]
+    client.write_many(device, writes)?
+}
+
+fn has_no_multiple_write(states: Vec<bacnet.WriteState>) -> bool {
+    states.len() > 0 && states[0] is .Refused(bacnet.Error.Rejected { reason: 9 })
+}
+```
+
+A device works through the writes of a request in order and **stops at the first that fails**; its Error PDU names that write (object, property
+and element) and the error. So what is known is exactly this:
+
+| `WriteState` | What it says |
+|---|---|
+| `Accepted` | written: it stands before the write the device named, or the whole request got a SimpleACK |
+| `Refused(error)` | not written: the device named this write (`Error.Device`), or rejected the request (`Error.Rejected`: nothing of it was done) |
+| `NotDone` | in a request, but the device had stopped at an earlier write: not written |
+| `Unconfirmed` | not known, and **not repeated by the library**: no answer, an Abort (the standard does not say that nothing was done first), an answer that cannot be read, a socket that failed, or a first failed write that is not in the request or stands twice in it |
+| `NotSent` | never sent, because an earlier request did not end with all its writes accepted |
+
+After such a request nothing more is sent, because the list is in the order the writes have to be done in and a later write may rest on an earlier one; the
+rest is `NotSent`. A request is sent `Options.write_attempts` times, as `Client.write` does, and `Unconfirmed` is settled by reading back.
+Everything `Client.write` checks before it sends (the priority, the wildcard device, a broadcast address, a value that cannot be written) is checked for **all** writes, by the same
+functions, before the first request goes out, and one write that does not fit the APDU alone is `Error.TooLarge` before anything is sent. An empty list sends nothing.
+
+A device that does not have the service rejects it as unrecognized (reason 9), and then every write of that request is `Refused(Error.Rejected { reason: 9 })`, as
+`has_no_multiple_write` above tells. The library does not fall back to single writes by itself: a half-done series of requests is something only the caller can judge, so it is the caller who decides.
 
 ## Sending again
 

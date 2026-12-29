@@ -42,12 +42,14 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   (a write of Null), to one device only: [writing](writing.md). Null, boolean, unsigned, signed, real, double, octet
   and bit strings, UTF-8 text, enumerated, date, time and object identifiers are written; what cannot be written as it
   is, is refused before anything is sent. A write that gets no answer is an outcome of its own, not a failure.
+- Write several properties in one request (WritePropertyMultiple, `Client.write_many`): a state for each write says whether it was written,
+  refused by the device, not done because the device stopped at an earlier write, not known, or never sent ([writing](writing.md#several-writes-in-one-request)).
 - Retries with a timeout and a count you choose; one invoke ID counter per `Client`, so late or stray
   answers are not taken for the answer to the next request.
 - Encode and decode messages with no socket at all (`who_is`, `read_property`, `parse`), and run the
   client over any network you provide, such as one in memory.
 - Test your own program without a device: `Fake`, a network in memory with devices that answer a search, ReadProperty,
-  ReadPropertyMultiple and WriteProperty (with a priority array), and can be silent, late, refuse a property, lack
+  ReadPropertyMultiple, WriteProperty and WritePropertyMultiple (with a priority array), and can be silent, late, refuse a property, lack
   ReadPropertyMultiple or have a small APDU; it needs no capability and is no BACnet device ([fake](fake.md)).
 - Report failures as values you can match on (`Error`), never as texts.
 
@@ -56,7 +58,7 @@ Part of the [README](../README.md); the short list of limits is there, the full 
 Shown as such (never guessed), or ignored:
 
 - **Any change but one property of one device, and an acknowledgement.** `Client.write` (WriteProperty), `Client.release` and
-  `Client.acknowledge_alarm` are the only messages that change a device; no WritePropertyMultiple, no write of a structure with context tags, nothing to a broadcast.
+  `Client.acknowledge_alarm` are the only messages that change a device (`Client.write_many` sends the WritePropertyMultiple of a list of writes); no write of a structure with context tags, nothing to a broadcast.
 - **Sending segments.** Requests are never segmented; an answer in segments is put together.
 - **Character sets** other than UTF-8, ISO 8859-1, UCS-2 and UCS-4 (IBM/Microsoft DBCS, JIS X 0208)
   are `Value.Unsupported`, and so is an application tag number this library does not know.

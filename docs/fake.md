@@ -96,13 +96,19 @@ is changed. A fake holds at most 250 devices (192.0.2.1 to 192.0.2.250); the 251
 **Time is the fake's own.** `Wire.now()` starts at 0 and moves only while the client waits for an answer: a timeout of
 three seconds costs no real time, and a test can say `assert Wire.now() == 3_000_000_000`.
 
+- **WritePropertyMultiple**: the writes of the request are carried out in order, each as a WriteProperty is, and the first that the device
+  refuses ends the request: the writes before it stay done and are in `written()` one by one, the ones after it are not carried out, and
+  the Error PDU names that write (object, property, element) with the error. A request that every write of which is carried out gets a SimpleACK.
+  `NoReadMultiple` does not touch it (it is another service). There is no behaviour for a device without it: a test that needs one provides a
+  layer of `Wire` that rejects the service (`Wire.Canned` in `write_many_tests.blood` does).
+
 ## What is missing
 
 Named, not hidden: the fake has **no COV, no alarms or events, no trend logs and no schedules** (so no writing of schedules or calendars either: that is tested with `Wire.ScheduleWriter` in `simulated/`, which a test of yours can copy) (a client that subscribes,
 reads alarms or ReadRange gets no answer), no Who-Has, no routers and no BBMD (a registration or a network message gets no
 answer), no ReadPropertyMultiple of `ALL`, `REQUIRED` and `OPTIONAL`, no objects without a present value, no segmented requests
 (a device sends segments and takes none) and no writing of an array element. A confirmed service other than ReadProperty,
-ReadPropertyMultiple and WriteProperty is rejected as unrecognized, also one a real device would answer. A device never answers wrongly on purpose (no stray answers, no repeated or lost segments, no cut frames): that is what the
+ReadPropertyMultiple, WriteProperty and WritePropertyMultiple is rejected as unrecognized, also one a real device would answer. A device never answers wrongly on purpose (no stray answers, no repeated or lost segments, no cut frames): that is what the
 tests of this library do with devices of their own in `simulated/` and `memory/`, and what a layer of your own `Wire`
 can do. Add what your test needs as a layer; see [testing](testing.md).
 
@@ -128,7 +134,7 @@ test "a silent device and a refused property are tried in a few lines" {
 
 ## How it is tested itself
 
-`fake_tests.blood`, `fake_writes_tests.blood` and `fake_faults_tests.blood` read it through the client; `fake_frames_tests.blood`
+`fake_tests.blood`, `fake_writes_tests.blood`, `fake_write_many_tests.blood` and `fake_faults_tests.blood` read it through the client; `fake_frames_tests.blood`
 sends requests by hand (the network, the client's APDU size, services it does not know) and `fake_mutation_tests.blood` sends it
 cut, flipped and random requests. Some frames are checked octet by octet against the standard, so the fake does not only agree with the client that was written beside it. It
 is not compared with the reference devices: it imitates the two of them where the library has been compared with them

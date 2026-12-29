@@ -4,6 +4,23 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+WritePropertyMultiple ([writing](docs/writing.md#several-writes-in-one-request)); nothing was renamed or removed:
+
+- New: `Client.write_many(device, writes)` with `PropertyWrite` (object, property, index, values, priority; Null at a priority releases) and
+  `WriteState` (`Accepted`, `Refused(Error)`, `NotDone`, `Unconfirmed`, `NotSent`): one state for each write, in the order given. The device does the
+  writes of a request in order and stops at the first that fails; its Error PDU (WritePropertyMultiple-Error, which is parsed: `Answer.WriteMultipleError`)
+  names that write, so the ones before it are `Accepted`, that one is `Refused` with the device's error and the ones after it are `NotDone`. An answer that
+  names a write that is not in the request (or twice in it), that cannot be read, an Abort, no answer and a failed socket leave the request `Unconfirmed`
+  (never repeated by the library, as `Client.write`); a Reject, which means that nothing was done, makes every write of the request `Refused`.
+  A list that does not fit the APDU of the device is split between writes, never within one; after a request that did not end with all its writes
+  accepted nothing more is sent (`NotSent`). The checks of `Client.write` are made for all writes before the first request; one write that does not fit alone is
+  `Error.TooLarge`. A device without the service is told by `Refused(Error.Rejected { reason: 9 })`; the library does not write the properties one by one in its place.
+- A program that matches every variant of `Answer` (it is a public enum, returned by `parse`) must now name `WriteMultipleError` (or have a catch-all).
+- `Fake` answers WritePropertyMultiple with the same stop at the first failure; `Fake.written()` holds the writes one by one, those carried out only.
+  `NoReadMultiple` does not touch it. There is no behaviour for a device without it.
+- `bacnet_reader write-many` (`OBJECT=VALUE` or `OBJECT/PROPERTY=VALUE` for each write, `null` releases) shows what it would write, writes only with `--yes`, and shows
+  before, what became of each write, and after. `tests/writes.sh` writes to both reference devices in one request, with a refused second write, and bacnetio reads the result.
+
 Writing schedules and calendars ([schedules](docs/schedules.md#writing)); nothing was renamed or removed:
 
 - New: `Client.write_schedule(device, schedule, part)` with `SchedulePart` (`Week`, `Day(n)`, `Exceptions`, `Exception(n)`,

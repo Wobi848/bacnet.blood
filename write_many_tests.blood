@@ -193,7 +193,7 @@ test "a request without an answer is sent as often as Options.write_attempts say
     assert frames.len() == 3 && frames[0] == frames[1] && frames[1] == frames[2]
 }
 
-test "one write that does not fit alone fails before anything is sent, and so does every check of a write" {
+test "one write that does not fit alone fails before anything is sent, and so does every check of a write and a station that cannot be sent to" {
     let fake = Fake.new()
     defer Fake.close(move fake)
     let plant = plant_with_outputs(fake)?
@@ -205,6 +205,8 @@ test "one write that does not fit alone fails before anything is sent, and so do
     let nothing = PropertyWrite { object: object_of(1, 3), property: PROPERTY_PRESENT_VALUE, index: .None, values: [], priority: .None }
     let unreadable = PropertyWrite { object: object_of(1, 3), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Unsupported("x")], priority: .None }
     let broadcast = Device { id: plant.id, address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+    // a station address that does not fit the one octet of its length
+    let far = Device { id: plant.id, address: plant.address, station: .Some(Station { network: 5, address: [0 for _ in 0..300] }), max_apdu: .None }
     provide { Wire.Fake(fake), Wire.Recorded(log) } {
         let client = Client.new()
         assert (try client.write_many(plant, [eighty_at(1), large])) is .Err(Error.TooLarge)
@@ -213,6 +215,7 @@ test "one write that does not fit alone fails before anything is sent, and so do
         assert (try client.write_many(plant, [eighty_at(1), nothing])) is .Err(Error.Unwritable { what: Unwritable.NoValue })
         assert (try client.write_many(plant, [eighty_at(1), unreadable])) is .Err(Error.Unwritable { what: Unwritable.Unsupported })
         assert (try client.write_many(broadcast, [eighty_at(1)])) is .Err(Error.OutOfRange)
+        assert (try client.write_many(far, [eighty_at(1)])) is .Err(Error.TooLarge)
     }
     assert frames_sent(move log).is_empty()
     assert fake.written().is_empty()

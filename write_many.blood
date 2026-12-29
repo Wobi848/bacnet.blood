@@ -25,6 +25,7 @@ namespace bacnet
 /// on an earlier one. A request is sent `Options.write_attempts` times, once unless the caller says more, so one without an answer is
 /// never repeated by the library; read the properties back before writing again.
 pub fn Client.write_many(mut client: Client, device: Device, writes: Vec<PropertyWrite>) -> Vec<WriteState> needs { Wire } fails { Error } {
+    if has_unsendable_station(device) { fail Error.TooLarge }
     for write in writes { check_write_target(device, write.object)? }
     let states: Vec<WriteState> = []
     let stopped = false

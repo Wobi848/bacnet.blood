@@ -21,6 +21,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `encode.blood` | application values as the standard writes them, and `Unwritable` |
 | messages (no `Wire`, no `Client`) | `message.blood` | frames, network header, Who-Is, I-Am, ReadProperty, SegmentACK and the answers (`parse`) |
 | | `write_request.blood` | WriteProperty: its parameters, and what makes a write refused before it is sent |
+| | `write_multiple.blood` | WritePropertyMultiple: `PropertyWrite`, `WriteState`, the octets of a write, how a list is split into requests, the Error PDU that names the first failed write |
 | | `network_message.blood` | the messages of the network layer: the question for routers and the answers |
 | | `multiple.blood` | ReadPropertyMultiple: the request, its answer, how a request is split |
 | | `range_request.blood` | ReadRange: the request, its answer, `RangeBy`, `DateTime` |
@@ -65,6 +66,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `alarms.blood` | `Client.read_alarms` (GetEventInformation with its paging, GetAlarmSummary) |
 | | `acknowledge.blood` | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` |
 | | `events.blood` | `Client.accept_events`, `ignore_events`, `next_event` |
+| | `write_many.blood` | `Client.write_many`: what became of each write of a list |
 | | `write_schedules.blood` | `Client.write_schedule`, `Client.write_calendar`, `WriteReport`: one request after the other, stopping at the first that is not accepted |
 | | `schedule_encode.blood` | the octets of clause 21 of a week, an exception, a date list; the steps of a write (whole, or by index, the length first or last as the array grows or shrinks) |
 | | `schedule_check.blood` | what is known to be wrong in a schedule or calendar, found before anything is sent |
@@ -72,8 +74,8 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `schedules.blood` | `Client.read_schedule`, `Client.read_calendar`, `Client.read_local_time`: by index and by position when a device cannot send a property whole |
 
 `examples/reader` is the command line, `examples/get_started` the program of the README. Tests sit beside the file they test as `*_tests.blood`; the in-memory
-networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_frames_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
-`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
+networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library), the tests of the client's faults in `client/`.
+`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood` and `schedule_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.
