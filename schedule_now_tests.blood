@@ -1,0 +1,210 @@
+namespace bacnet
+
+/// The cases are written out by hand from clause 12.24; 2026-11-01 is a Sunday, 2026-12-25 a Friday, 2028-02-29 a Tuesday.
+fn real_change(hour: u8, minute: u8, value: f32) -> TimeValue {
+    TimeValue { time: TimeOfDay { hour, minute, second: 0, hundredth: 0 }, value: Value.Real(value) }
+}
+
+/// Monday to Friday: 06:00 21.5 and 18:00 17.0; Saturday: 08:00 19.0 and 12:00 17.0; Sunday: nothing.
+fn office_week() -> Vec<Vec<TimeValue>> {
+    let working = [real_change(6, 0, 21.5), real_change(18, 0, 17.0)]
+    [working.to_vec(), working.to_vec(), working.to_vec(), working.to_vec(), working.to_vec(), [real_change(8, 0, 19.0), real_change(12, 0, 17.0)].to_vec(), []]
+}
+
+fn whole_date(year: u64, month: u8, day: u8) -> CalendarDate {
+    CalendarDate { year: (year - 1900).to_u8(), month, day, weekday: UNSPECIFIED }
+}
+
+fn any_date() -> CalendarDate {
+    CalendarDate { year: UNSPECIFIED, month: UNSPECIFIED, day: UNSPECIFIED, weekday: UNSPECIFIED }
+}
+
+/// The schedule of the cases: the office week, the default 15.0, effective from 2026-11-01 to 2026-12-31.
+fn office_schedule(exceptions: Vec<SpecialEvent>) -> Schedule {
+    Schedule {
+        object: object_of(17, 1)
+        effective_period: .Some(DateRange { start: whole_date(2026, 11, 1), end: whole_date(2026, 12, 31) })
+        weekly: office_week()
+        exceptions: exceptions.clone()
+        default_value: .Some(Value.Real(15.0))
+        controls: []
+        priority_for_writing: .None
+        present_value: .None
+        reliability: .None
+        out_of_service: .None
+        complete: true
+    }
+}
+
+fn exception_on(entry: CalendarEntry, priority: u8, changes: Vec<TimeValue>) -> SpecialEvent {
+    SpecialEvent { period: .Dates(entry), changes: changes.clone(), priority }
+}
+
+fn moment_of(year: u64, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> DateTime {
+    DateTime { year: (year - 1900).to_u8(), month, day, weekday: UNSPECIFIED, hour, minute, second, hundredth: 0 }
+}
+
+/// What the schedule has at the moment, as text.
+fn value_word(schedule: Schedule, calendars: Vec<Calendar>, moment: DateTime) -> str {
+    schedule.value_at(calendars, moment).show()
+}
+
+fn word_at(schedule: Schedule, year: u64, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> str {
+    value_word(schedule, [], moment_of(year, month, day, hour, minute, second))
+}
+
+test "the week changes at the stroke of a change, and Sunday night ends at Monday midnight" {
+    let schedule = office_schedule([])
+    // Sunday: nothing is scheduled, the default; the day before has no say in it
+    assert word_at(schedule, 2026, 11, 1, 23, 59, 59) == "15.0 (default)"
+    assert word_at(schedule, 2026, 11, 2, 0, 0, 0) == "15.0 (default)"
+    assert word_at(schedule, 2026, 11, 2, 5, 59, 59) == "15.0 (default)"
+    // the change at 06:00:00.00 counts from that moment
+    assert word_at(schedule, 2026, 11, 2, 6, 0, 0) == "21.5 (weekly, Monday)"
+    assert word_at(schedule, 2026, 11, 2, 17, 59, 59) == "21.5 (weekly, Monday)"
+    assert word_at(schedule, 2026, 11, 2, 18, 0, 0) == "17.0 (weekly, Monday)"
+    // Friday night goes into Saturday without carrying its last value over
+    assert word_at(schedule, 2026, 11, 6, 23, 59, 59) == "17.0 (weekly, Friday)"
+    assert word_at(schedule, 2026, 11, 7, 0, 0, 0) == "15.0 (default)"
+    assert word_at(schedule, 2026, 11, 7, 8, 0, 0) == "19.0 (weekly, Saturday)"
+    assert word_at(schedule, 2026, 11, 7, 12, 0, 0) == "17.0 (weekly, Saturday)"
+    assert word_at(schedule, 2026, 11, 8, 12, 0, 0) == "15.0 (default)"
+}
+
+test "the effective period includes its first and its last day and nothing outside" {
+    let schedule = office_schedule([])
+    assert word_at(schedule, 2026, 10, 31, 12, 0, 0) == "15.0 (outside the effective period)"
+    assert word_at(schedule, 2026, 11, 2, 12, 0, 0) == "21.5 (weekly, Monday)"
+    assert word_at(schedule, 2026, 12, 31, 12, 0, 0) == "21.5 (weekly, Thursday)"
+    assert word_at(schedule, 2027, 1, 1, 12, 0, 0) == "15.0 (outside the effective period)"
+}
+
+test "a bound of the effective period that is all wildcards is open; a half wildcard is not decided" {
+    let schedule = office_schedule([])
+    schedule.effective_period = .Some(DateRange { start: any_date(), end: whole_date(2026, 12, 31) })
+    assert word_at(schedule, 2020, 5, 4, 12, 0, 0) == "21.5 (weekly, Monday)"
+    assert word_at(schedule, 2027, 1, 1, 12, 0, 0) == "15.0 (outside the effective period)"
+    schedule.effective_period = .Some(DateRange { start: CalendarDate { year: UNSPECIFIED, month: 11, day: 1, weekday: UNSPECIFIED }, end: any_date() })
+    assert word_at(schedule, 2026, 11, 2, 12, 0, 0).starts_with("undecided")
+    schedule.effective_period = .None
+    assert word_at(schedule, 2030, 1, 7, 12, 0, 0) == "21.5 (weekly, Monday)"
+}
+
+test "an exception on a date replaces the week on that day only" {
+    let holiday = exception_on(.Date(whole_date(2026, 12, 25)), 3, [real_change(0, 0, 10.0)])
+    let schedule = office_schedule([holiday])
+    assert word_at(schedule, 2026, 12, 25, 7, 0, 0) == "10.0 (exception 1, priority 3)"
+    assert word_at(schedule, 2026, 12, 25, 0, 0, 0) == "10.0 (exception 1, priority 3)"
+    assert word_at(schedule, 2026, 12, 24, 7, 0, 0) == "21.5 (weekly, Thursday)"
+    assert word_at(schedule, 2026, 12, 26, 9, 0, 0) == "19.0 (weekly, Saturday)"
+}
+
+test "the lowest priority number wins, whatever the order" {
+    let low = exception_on(.Date(whole_date(2026, 12, 25)), 16, [real_change(0, 0, 1.0)])
+    let high = exception_on(.Date(whole_date(2026, 12, 25)), 1, [real_change(0, 0, 2.0)])
+    assert word_at(office_schedule([low.clone(), high.clone()]), 2026, 12, 25, 9, 0, 0) == "2.0 (exception 2, priority 1)"
+    assert word_at(office_schedule([high, low]), 2026, 12, 25, 9, 0, 0) == "2.0 (exception 1, priority 1)"
+}
+
+test "within an exception the latest change that has come counts" {
+    let day = exception_on(.Date(whole_date(2026, 12, 25)), 5, [real_change(0, 0, 10.0), real_change(8, 0, 12.0), real_change(20, 0, 11.0)])
+    let schedule = office_schedule([day])
+    assert word_at(schedule, 2026, 12, 25, 7, 59, 59) == "10.0 (exception 1, priority 5)"
+    assert word_at(schedule, 2026, 12, 25, 8, 0, 0) == "12.0 (exception 1, priority 5)"
+    assert word_at(schedule, 2026, 12, 25, 23, 59, 59) == "11.0 (exception 1, priority 5)"
+}
+
+test "two exceptions of the same priority on one day are not decided" {
+    let first = exception_on(.Date(whole_date(2026, 12, 25)), 4, [real_change(0, 0, 1.0)])
+    let second = exception_on(.WeekAndDay(WeekAndDay { month: UNSPECIFIED, week_of_month: UNSPECIFIED, weekday: 5 }), 4, [real_change(0, 0, 2.0)])
+    assert word_at(office_schedule([first, second]), 2026, 12, 25, 9, 0, 0).starts_with("undecided")
+}
+
+test "an exception that has no change yet is not decided" {
+    let late = exception_on(.Date(whole_date(2026, 12, 25)), 4, [real_change(8, 0, 1.0)])
+    let schedule = office_schedule([late])
+    assert word_at(schedule, 2026, 12, 25, 7, 0, 0).starts_with("undecided")
+    assert word_at(schedule, 2026, 12, 25, 8, 0, 0) == "1.0 (exception 1, priority 4)"
+}
+
+test "dates with wildcards: the first of any month, the last day of odd months, odd and even days, a weekday of any date" {
+    let first = exception_on(.Date(CalendarDate { year: UNSPECIFIED, month: UNSPECIFIED, day: 1, weekday: UNSPECIFIED }), 1, [real_change(0, 0, 1.0)])
+    assert word_at(office_schedule([first.clone()]), 2026, 12, 1, 12, 0, 0) == "1.0 (exception 1, priority 1)"
+    assert word_at(office_schedule([first]), 2026, 12, 2, 12, 0, 0) == "21.5 (weekly, Wednesday)"
+    let last_odd = exception_on(.Date(CalendarDate { year: UNSPECIFIED, month: 13, day: 32, weekday: UNSPECIFIED }), 1, [real_change(0, 0, 2.0)])
+    assert word_at(office_schedule([last_odd.clone()]), 2026, 11, 30, 12, 0, 0) == "2.0 (exception 1, priority 1)"
+    assert word_at(office_schedule([last_odd.clone()]), 2026, 11, 29, 12, 0, 0) == "15.0 (default)"
+    assert word_at(office_schedule([last_odd]), 2026, 12, 31, 12, 0, 0) == "21.5 (weekly, Thursday)"
+    let odd_days = exception_on(.Date(CalendarDate { year: UNSPECIFIED, month: UNSPECIFIED, day: 33, weekday: UNSPECIFIED }), 1, [real_change(0, 0, 3.0)])
+    assert word_at(office_schedule([odd_days.clone()]), 2026, 11, 5, 12, 0, 0) == "3.0 (exception 1, priority 1)"
+    assert word_at(office_schedule([odd_days]), 2026, 11, 4, 12, 0, 0) == "21.5 (weekly, Wednesday)"
+    let even_days = exception_on(.Date(CalendarDate { year: UNSPECIFIED, month: UNSPECIFIED, day: 34, weekday: UNSPECIFIED }), 1, [real_change(0, 0, 4.0)])
+    assert word_at(office_schedule([even_days]), 2026, 11, 4, 12, 0, 0) == "4.0 (exception 1, priority 1)"
+    let saturdays = exception_on(.Date(CalendarDate { year: UNSPECIFIED, month: UNSPECIFIED, day: UNSPECIFIED, weekday: 6 }), 1, [real_change(0, 0, 5.0)])
+    assert word_at(office_schedule([saturdays.clone()]), 2026, 11, 7, 12, 0, 0) == "5.0 (exception 1, priority 1)"
+    assert word_at(office_schedule([saturdays]), 2026, 11, 8, 12, 0, 0) == "15.0 (default)"
+}
+
+test "the odd and even months are those of the calendar, and the last day of February counts leap years" {
+    let even_month_end = exception_on(.Date(CalendarDate { year: UNSPECIFIED, month: 14, day: 32, weekday: UNSPECIFIED }), 1, [real_change(0, 0, 6.0)])
+    let schedule = office_schedule([even_month_end])
+    schedule.effective_period = .None
+    assert word_at(schedule, 2028, 2, 29, 12, 0, 0) == "6.0 (exception 1, priority 1)"
+    assert word_at(schedule, 2028, 2, 28, 12, 0, 0) == "21.5 (weekly, Monday)"
+    assert word_at(schedule, 2027, 2, 28, 12, 0, 0) == "6.0 (exception 1, priority 1)"
+    assert word_at(schedule, 2027, 3, 31, 12, 0, 0) == "21.5 (weekly, Wednesday)"
+}
+
+test "a range of dates includes both its ends" {
+    let around_new_year = exception_on(.Range(DateRange { start: whole_date(2026, 12, 24), end: whole_date(2026, 12, 26) }), 2, [real_change(0, 0, 7.0)])
+    let schedule = office_schedule([around_new_year])
+    assert word_at(schedule, 2026, 12, 23, 12, 0, 0) == "21.5 (weekly, Wednesday)"
+    assert word_at(schedule, 2026, 12, 24, 0, 0, 0) == "7.0 (exception 1, priority 2)"
+    assert word_at(schedule, 2026, 12, 26, 23, 59, 59) == "7.0 (exception 1, priority 2)"
+    assert word_at(schedule, 2026, 12, 27, 0, 0, 0) == "15.0 (default)"
+}
+
+test "a day of a week of a month: the first Monday of the odd months" {
+    let first_monday = exception_on(.WeekAndDay(WeekAndDay { month: 13, week_of_month: 1, weekday: 1 }), 2, [real_change(0, 0, 8.0)])
+    let schedule = office_schedule([first_monday])
+    assert word_at(schedule, 2026, 11, 2, 12, 0, 0) == "8.0 (exception 1, priority 2)"
+    assert word_at(schedule, 2026, 11, 9, 12, 0, 0) == "21.5 (weekly, Monday)"
+    assert word_at(schedule, 2026, 12, 7, 12, 0, 0) == "21.5 (weekly, Monday)"
+    let fourth_week = exception_on(.WeekAndDay(WeekAndDay { month: UNSPECIFIED, week_of_month: 4, weekday: UNSPECIFIED }), 2, [real_change(0, 0, 9.0)])
+    assert word_at(office_schedule([fourth_week.clone()]), 2026, 11, 22, 12, 0, 0) == "9.0 (exception 1, priority 2)"
+    assert word_at(office_schedule([fourth_week.clone()]), 2026, 11, 28, 12, 0, 0) == "9.0 (exception 1, priority 2)"
+    assert word_at(office_schedule([fourth_week]), 2026, 11, 29, 12, 0, 0) == "15.0 (default)"
+}
+
+test "an exception that names a calendar applies on the dates the caller gives for it" {
+    let by_calendar = SpecialEvent { period: .Calendar(object_of(6, 1)), changes: [real_change(0, 0, 13.0)].to_vec(), priority: 6 }
+    let schedule = office_schedule([by_calendar])
+    let holidays = Calendar { object: object_of(6, 1), dates: [CalendarEntry.Date(whole_date(2026, 12, 24)), CalendarEntry.Range(DateRange { start: whole_date(2026, 12, 28), end: whole_date(2026, 12, 29) })].to_vec(), present_value: .None, complete: true }
+    assert value_word(schedule, [holidays.clone()], moment_of(2026, 12, 24, 12, 0, 0)) == "13.0 (exception 1, priority 6)"
+    assert value_word(schedule, [holidays.clone()], moment_of(2026, 12, 29, 12, 0, 0)) == "13.0 (exception 1, priority 6)"
+    assert value_word(schedule, [holidays], moment_of(2026, 12, 30, 12, 0, 0)) == "21.5 (weekly, Wednesday)"
+    // the caller has not given the calendar, or gives one that is not whole: the schedule does not guess
+    assert value_word(schedule, [], moment_of(2026, 12, 30, 12, 0, 0)).starts_with("undecided")
+    let partial = Calendar { object: object_of(6, 1), dates: [], present_value: .None, complete: false }
+    assert value_word(schedule, [partial], moment_of(2026, 12, 30, 12, 0, 0)).starts_with("undecided")
+}
+
+test "what cannot be decided is said so: a schedule that was not read whole, a moment with wildcards, a date that does not exist, no default" {
+    let schedule = office_schedule([])
+    schedule.complete = false
+    assert word_at(schedule, 2026, 11, 2, 12, 0, 0).starts_with("undecided")
+    let whole = office_schedule([])
+    assert value_word(whole, [], DateTime { year: 126, month: 11, day: 2, weekday: 1, hour: UNSPECIFIED, minute: 0, second: 0, hundredth: 0 }).starts_with("undecided")
+    assert word_at(whole, 2026, 11, 31, 12, 0, 0).starts_with("undecided")
+    assert word_at(whole, 2027, 2, 29, 12, 0, 0).starts_with("undecided")
+    let without_default = office_schedule([])
+    without_default.default_value = .None
+    assert word_at(without_default, 2026, 11, 1, 12, 0, 0).starts_with("undecided")
+    assert word_at(without_default, 2026, 11, 2, 12, 0, 0) == "21.5 (weekly, Monday)"
+}
+
+test "a change time with a wildcard is not decided" {
+    let schedule = office_schedule([])
+    schedule.weekly[0] = [TimeValue { time: TimeOfDay { hour: UNSPECIFIED, minute: 0, second: 0, hundredth: 0 }, value: Value.Real(1.0) }].to_vec()
+    assert word_at(schedule, 2026, 11, 2, 12, 0, 0).starts_with("undecided")
+}

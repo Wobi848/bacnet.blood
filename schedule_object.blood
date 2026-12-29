@@ -1,0 +1,258 @@
+/// The Schedule and Calendar objects as typed values (ASHRAE 135, clauses 12.9 and 12.24, BACnetDailySchedule,
+/// BACnetSpecialEvent, BACnetTimeValue and BACnetDeviceObjectPropertyReference of clause 21), read from the values a device
+/// sends. It knows no network; `Client.read_schedule` and `Client.read_calendar` fill them. Nothing of it is written.
+namespace bacnet
+
+/// The object type numbers and the properties of the two objects.
+priv const CALENDAR_TYPE: u32 = 6
+priv const SCHEDULE_TYPE: u32 = 17
+priv const PROPERTY_DATE_LIST: u32 = 23
+priv const PROPERTY_EFFECTIVE_PERIOD: u32 = 32
+priv const PROPERTY_EXCEPTION_SCHEDULE: u32 = 38
+priv const PROPERTY_LIST_OF_OBJECT_PROPERTY_REFERENCES: u32 = 54
+priv const PROPERTY_OUT_OF_SERVICE: u32 = 81
+priv const PROPERTY_PRIORITY_FOR_WRITING: u32 = 88
+priv const PROPERTY_RELIABILITY: u32 = 103
+priv const PROPERTY_WEEKLY_SCHEDULE: u32 = 123
+priv const PROPERTY_SCHEDULE_DEFAULT: u32 = 174
+
+/// A schedule has one daily schedule for each day of the week, Monday first.
+priv const DAYS_OF_WEEK: u64 = 7
+
+/// A value that takes effect at a time of day (BACnetTimeValue). `Value.Null` means that the schedule lets go.
+pub struct TimeValue {
+    pub time: TimeOfDay
+    pub value: Value
+}
+
+/// When an exception applies: on the dates of an entry, or on the dates of a Calendar object.
+@derive(Copy, Eq)
+pub enum ExceptionPeriod {
+    Dates(CalendarEntry)
+    Calendar(ObjectId)
+}
+
+/// One exception of a schedule (BACnetSpecialEvent): on its days its changes replace the week's. Priority 1 is the
+/// highest, 16 the lowest.
+pub struct SpecialEvent {
+    pub period: ExceptionPeriod
+    pub changes: Vec<TimeValue>
+    pub priority: u8
+}
+
+/// A property of an object that a schedule writes to (BACnetDeviceObjectPropertyReference).
+@derive(Copy, Eq)
+pub struct PropertyReference {
+    pub object: ObjectId
+    pub property: u32
+    pub index: Option<u32>
+    /// The device that holds the object, when it is not the schedule's own.
+    pub device: Option<ObjectId>
+}
+
+/// A Schedule object, as far as it could be read; what is `.None` or empty was not there or is in the problems of the
+/// reading.
+pub struct Schedule {
+    pub object: ObjectId
+    /// The dates in which the week and the exceptions count; `.None` when the device has no such property.
+    pub effective_period: Option<DateRange>
+    /// The seven days, Monday first, each with its changes in the order of the device.
+    pub weekly: Vec<Vec<TimeValue>>
+    pub exceptions: Vec<SpecialEvent>
+    /// What the schedule has when nothing applies.
+    pub default_value: Option<Value>
+    /// The properties it writes its value to.
+    pub controls: Vec<PropertyReference>
+    pub priority_for_writing: Option<u8>
+    pub present_value: Option<Value>
+    /// The number of the reliability (BACnetReliability); 0 is "no fault detected".
+    pub reliability: Option<u64>
+    pub out_of_service: Option<bool>
+    /// False when a part that decides the value (the effective period, the week or the exceptions) could not be read
+    /// whole; `Schedule.value_at` then does not decide.
+    pub complete: bool
+}
+
+/// A Calendar object, as far as it could be read.
+pub struct Calendar {
+    pub object: ObjectId
+    pub dates: Vec<CalendarEntry>
+    /// Whether today is in the date list, as the device says it.
+    pub present_value: Option<bool>
+    /// False when the date list could not be read whole.
+    pub complete: bool
+}
+
+/// The changes of one daily schedule (between the tags 0).
+priv fn daily_schedule_of(value: Value) -> Vec<TimeValue> fails { BadMessage } {
+    let .Constructed { number: 0, values } = value else { fail BadMessage { why: "a day that is not between the tags 0" } }
+    time_values_of(values.view_of())?
+}
+
+/// Pairs of a time and a value, one after the other.
+priv fn time_values_of(values: [Value]) -> Vec<TimeValue> fails { BadMessage } {
+    if values.len() % 2 != 0 { fail BadMessage { why: "a time without its value" } }
+    let changes: Vec<TimeValue> = []
+    let at: u64 = 0
+    while at < values.len() {
+        let time = time_of_value(values[at].clone())?
+        if values[at + 1] is .Tagged || values[at + 1] is .Constructed { fail BadMessage { why: "a value of a change without its application tag" } }
+        changes.push(TimeValue { time, value: values[at + 1].clone() })
+        at += 2
+    }
+    changes
+}
+
+/// The days of a week as the device sent them, a day that cannot be read being empty and a problem; the first of the
+/// values is the day at array index `first_index`.
+priv fn weekly_of(object: ObjectId, values: Vec<Value>, first_index: u32, mut problems: Vec<Problem>) -> Vec<Vec<TimeValue>> {
+    let days: Vec<Vec<TimeValue>> = []
+    for position in 0..values.len() {
+        match try daily_schedule_of(values[position].clone()) {
+            .Ok(day) => days.push(day)
+            .Err(error) => {
+                days.push([])
+                problems.push(element_problem(object, PROPERTY_WEEKLY_SCHEDULE, first_index + position.to_u32(), error))
+            }
+        }
+    }
+    days
+}
+
+/// The exceptions: each is its period (tag 0 or 1), its changes (between the tags 2) and its priority (tag 3). An
+/// exception that cannot be read is a problem, and the next one is read at the next three values.
+priv fn exceptions_of(object: ObjectId, values: Vec<Value>, first_index: u32, mut problems: Vec<Problem>) -> Vec<SpecialEvent> {
+    let events: Vec<SpecialEvent> = []
+    if values.len() % 3 != 0 {
+        problems.push(element_problem(object, PROPERTY_EXCEPTION_SCHEDULE, first_index, BadMessage { why: "values that are no whole number of exceptions" }))
+    }
+    let at: u64 = 0
+    while at + 3 <= values.len() {
+        match try special_event_of(values[at..at + 3]) {
+            .Ok(event) => events.push(event)
+            .Err(error) => problems.push(element_problem(object, PROPERTY_EXCEPTION_SCHEDULE, first_index + (at / 3).to_u32(), error))
+        }
+        at += 3
+    }
+    events
+}
+
+priv fn special_event_of(values: [Value]) -> SpecialEvent fails { BadMessage } {
+    let period: ExceptionPeriod = match values[0].clone() {
+        .Constructed { number: 0, values: entry } => {
+            if entry.len() != 1 { fail BadMessage { why: "an exception period that is not one calendar entry" } }
+            .Dates(calendar_entry_of(entry[0].clone())?)
+        }
+        .Tagged { number: 1, octets } => .Calendar(object_of_octets(octets.view_of())?)
+        _ => fail BadMessage { why: "an exception without its period" }
+    }
+    let .Constructed { number: 2, values: changes } = values[1].clone() else { fail BadMessage { why: "an exception without its changes" } }
+    let .Tagged { number: 3, octets: priority } = values[2].clone() else { fail BadMessage { why: "an exception without its priority" } }
+    SpecialEvent { period, changes: time_values_of(changes.view_of())?, priority: priority_of(priority.view_of())? }
+}
+
+/// The octets of an unsigned number of at most four octets.
+priv fn unsigned_of_octets(octets: [u8]) -> u32 fails { BadMessage } {
+    if octets.is_empty() || octets.len() > 4 { fail BadMessage { why: "a number of ${octets.len()} octets" } }
+    let at: u64 = 0
+    take_number(octets, mut at, octets.len())?.to_u32()
+}
+
+priv fn object_of_octets(octets: [u8]) -> ObjectId fails { BadMessage } {
+    if octets.len() != 4 { fail BadMessage { why: "an object identifier of ${octets.len()} octets" } }
+    ObjectId.from_bits(unsigned_of_octets(octets)?)
+}
+
+/// A priority, 1 to 16.
+priv fn priority_of(octets: [u8]) -> u8 fails { BadMessage } {
+    let number = unsigned_of_octets(octets)?
+    if number < 1 || number > LOWEST_PRIORITY.to_u32() { fail BadMessage { why: "a priority of $number" } }
+    number.to_u8()
+}
+
+/// The properties a schedule writes to: object (tag 0), property (1), perhaps an index (2) and a device (3), one list
+/// element after the other. An element that cannot be read is a problem, and the rest of the values are not read.
+priv fn references_of(object: ObjectId, values: Vec<Value>, mut problems: Vec<Problem>) -> Vec<PropertyReference> {
+    let references: Vec<PropertyReference> = []
+    let at: u64 = 0
+    while at < values.len() {
+        match try take_reference(values, mut at) {
+            .Ok(reference) => references.push(reference)
+            .Err(error) => {
+                problems.push(element_problem(object, PROPERTY_LIST_OF_OBJECT_PROPERTY_REFERENCES, (references.len() + 1).to_u32(), error))
+                return references
+            }
+        }
+    }
+    references
+}
+
+priv fn take_reference(values: Vec<Value>, mut at: u64) -> PropertyReference fails { BadMessage } {
+    let .Some(.Tagged { number: 0, octets: object }) = values.get_cloned(at) else { fail BadMessage { why: "a reference without its object" } }
+    let .Some(.Tagged { number: 1, octets: property }) = values.get_cloned(at + 1) else { fail BadMessage { why: "a reference without its property" } }
+    at += 2
+    let index: Option<u32> = .None
+    if values.get_cloned(at) is .Some(.Tagged { number: 2, octets }) {
+        index = .Some(unsigned_of_octets(octets.view_of())?)
+        at += 1
+    }
+    let device: Option<ObjectId> = .None
+    if values.get_cloned(at) is .Some(.Tagged { number: 3, octets }) {
+        device = .Some(object_of_octets(octets.view_of())?)
+        at += 1
+    }
+    PropertyReference { object: object_of_octets(object.view_of())?, property: unsigned_of_octets(property.view_of())?, index, device }
+}
+
+/// The calendar entries of a date list; one that cannot be read is a problem, the others are kept.
+priv fn dates_of(object: ObjectId, values: Vec<Value>, first_index: u32, mut problems: Vec<Problem>) -> Vec<CalendarEntry> {
+    let dates: Vec<CalendarEntry> = []
+    for position in 0..values.len() {
+        match try calendar_entry_of(values[position].clone()) {
+            .Ok(entry) => dates.push(entry)
+            .Err(error) => problems.push(element_problem(object, PROPERTY_DATE_LIST, first_index + position.to_u32(), error))
+        }
+    }
+    dates
+}
+
+priv fn element_problem(object: ObjectId, property: u32, index: u32, error: BadMessage) -> Problem {
+    Problem { object, property, index: .Some(index), error: Error.BadMessage { why: error.why.clone() } }
+}
+
+/// The range of dates of an Effective_Period: two dates.
+priv fn effective_period_of(values: Vec<Value>) -> DateRange fails { BadMessage } {
+    date_range_of(values.view_of())?
+}
+
+/// A number of a property that holds one unsigned or enumerated value.
+priv fn number_of_values(values: Vec<Value>) -> u64 fails { BadMessage } {
+    if values.len() == 1 && values[0] is .Enumerated(number) { return number }
+    if values.len() == 1 && values[0] is .Unsigned(number) { return number }
+    fail BadMessage { why: "a property that is not one number" }
+}
+
+priv fn flag_of_values(values: Vec<Value>) -> bool fails { BadMessage } {
+    if values.len() == 1 && values[0] is .Boolean(flag) { return flag }
+    fail BadMessage { why: "a property that is not one boolean" }
+}
+
+/// The change as text, "06:00:00.00 21.5".
+pub fn TimeValue.show(change: TimeValue) -> str {
+    "${change.time.show()} ${change.value.show()}"
+}
+
+/// The period as text: the entry, or the Calendar object.
+pub fn ExceptionPeriod.show(period: ExceptionPeriod) -> str {
+    match period {
+        .Dates(entry) => entry.show()
+        .Calendar(calendar) => calendar.show()
+    }
+}
+
+/// The reference as text, "analog-output 1 property 85" with "[index]" and " of device 1001" when it has them.
+pub fn PropertyReference.show(reference: PropertyReference) -> str {
+    let place = if reference.index is .Some(index) { "[$index]" } else { "" }
+    let holder = if reference.device is .Some(device) { " of ${device.show()}" } else { "" }
+    "${reference.object.show()} property ${reference.property}$place$holder"
+}

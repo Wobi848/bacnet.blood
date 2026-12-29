@@ -1,0 +1,113 @@
+/// The dates of a Calendar and of a Schedule (BACnetCalendarEntry, BACnetDateRange and BACnetWeekNDay of ASHRAE 135,
+/// clause 21), read from the values a device sends. It knows no network. Wildcards stay wildcards: a field that is
+/// `UNSPECIFIED` (or one of the special months and days) is kept as the device wrote it.
+namespace bacnet
+
+/// A date as a device gives it, with the octets of `Value.Date`: the year minus 1900, the month (13 odd, 14 even), the day
+/// (32 last, 33 odd, 34 even) and the weekday (1 Monday to 7 Sunday); each may be `UNSPECIFIED`.
+@derive(Copy, Eq)
+pub struct CalendarDate {
+    pub year: u8
+    pub month: u8
+    pub day: u8
+    pub weekday: u8
+}
+
+/// A time of day as a device gives it, with the octets of `Value.Time`; each may be `UNSPECIFIED`.
+@derive(Copy, Eq)
+pub struct TimeOfDay {
+    pub hour: u8
+    pub minute: u8
+    pub second: u8
+    pub hundredth: u8
+}
+
+/// The dates from `start` to `end`, both included.
+@derive(Copy, Eq)
+pub struct DateRange {
+    pub start: CalendarDate
+    pub end: CalendarDate
+}
+
+/// A day of a week of a month, as three octets: the month (1 to 12, 13 odd, 14 even), the week of the month (1 to 5, the
+/// days 1 to 7, 8 to 14 and so on) and the weekday (1 Monday to 7 Sunday); each may be `UNSPECIFIED`.
+@derive(Copy, Eq)
+pub struct WeekAndDay {
+    pub month: u8
+    pub week_of_month: u8
+    pub weekday: u8
+}
+
+/// One line of a Calendar's date list, or the period of an exception of a Schedule.
+@derive(Copy, Eq)
+pub enum CalendarEntry {
+    /// A date, which may have wildcards (context tag 0).
+    Date(CalendarDate)
+    /// A range of dates (context tag 1).
+    Range(DateRange)
+    /// A day of a week of a month (context tag 2).
+    WeekAndDay(WeekAndDay)
+}
+
+priv const DATE_OCTETS: u64 = 4
+priv const WEEK_AND_DAY_OCTETS: u64 = 3
+
+/// The date as text, "2026-12-25 (Fri)"; a wildcard is "*", and "odd", "even" or "last" for the special ones.
+pub fn CalendarDate.show(date: CalendarDate) -> str {
+    Value.Date { year: date.year, month: date.month, day: date.day, weekday: date.weekday }.show()
+}
+
+/// The time of day as text, "06:00:00.00"; "*" for a part that is not given.
+pub fn TimeOfDay.show(time: TimeOfDay) -> str {
+    Value.Time { hour: time.hour, minute: time.minute, second: time.second, hundredth: time.hundredth }.show()
+}
+
+/// The entry as words: "2026-12-25 (Fri)", "2026-12-24 to 2027-01-02" or "month any, week 1, weekday Mon".
+pub fn CalendarEntry.show(entry: CalendarEntry) -> str {
+    match entry {
+        .Date(date) => date.show()
+        .Range(range) => "${range.start.show()} to ${range.end.show()}"
+        .WeekAndDay(day) => "month ${show_field(day.month)}, week ${show_field(day.week_of_month)}, weekday ${show_field(day.weekday)}"
+    }
+}
+
+priv fn show_field(octet: u8) -> str {
+    if octet == UNSPECIFIED { "any" } else { "$octet" }
+}
+
+/// The four octets of a date, as the content of a context tag.
+priv fn date_of_octets(octets: [u8]) -> CalendarDate fails { BadMessage } {
+    if octets.len() != DATE_OCTETS { fail BadMessage { why: "a date of ${octets.len()} octets" } }
+    CalendarDate { year: octets[0], month: octets[1], day: octets[2], weekday: octets[3] }
+}
+
+/// A date that an application tag gave.
+priv fn date_of_value(value: Value) -> CalendarDate fails { BadMessage } {
+    let .Date { year, month, day, weekday } = value else { fail BadMessage { why: "a value that is no date" } }
+    CalendarDate { year, month, day, weekday }
+}
+
+/// A time that an application tag gave.
+priv fn time_of_value(value: Value) -> TimeOfDay fails { BadMessage } {
+    let .Time { hour, minute, second, hundredth } = value else { fail BadMessage { why: "a value that is no time" } }
+    TimeOfDay { hour, minute, second, hundredth }
+}
+
+/// A BACnetDateRange: two dates one after the other.
+priv fn date_range_of(values: [Value]) -> DateRange fails { BadMessage } {
+    if values.len() != 2 { fail BadMessage { why: "a date range of ${values.len()} values" } }
+    DateRange { start: date_of_value(values[0].clone())?, end: date_of_value(values[1].clone())? }
+}
+
+/// A BACnetCalendarEntry: a date (tag 0), a range between the tags 1 or a day of a week of a month (tag 2).
+priv fn calendar_entry_of(value: Value) -> CalendarEntry fails { BadMessage } {
+    match value {
+        .Tagged { number: 0, octets } => .Date(date_of_octets(octets.view_of())?)
+        .Constructed { number: 1, values } => .Range(date_range_of(values.view_of())?)
+        .Tagged { number: 2, octets } => {
+            if octets.len() != WEEK_AND_DAY_OCTETS { fail BadMessage { why: "a week and day of ${octets.len()} octets" } }
+            .WeekAndDay(WeekAndDay { month: octets[0], week_of_month: octets[1], weekday: octets[2] })
+        }
+        _ => fail BadMessage { why: "a calendar entry of an unknown kind" }
+    }
+}

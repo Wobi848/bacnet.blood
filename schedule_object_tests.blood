@@ -1,0 +1,107 @@
+namespace bacnet
+
+/// Every value in the octets, one after the other.
+fn schedule_values(octets: [u8]) -> Vec<Value> {
+    let values: Vec<Value> = []
+    let at: u64 = 0
+    while at < octets.len() {
+        match try take_value(octets, mut at) {
+            .Ok(value) => values.push(value)
+            .Err(_) => return values
+        }
+    }
+    values
+}
+
+/// A working day: 06:00 21.5 and 18:00 17.
+fn working_day() -> Vec<u8> {
+    b"\x0e\xb4\x06\x00\x00\x00\x44\x41\xac\x00\x00\xb4\x12\x00\x00\x00\x44\x41\x88\x00\x00\x0f".to_vec()
+}
+
+fn week_octets() -> Vec<u8> {
+    let octets: Vec<u8> = []
+    for _ in 0..5 { octets.append_cloned(working_day()) }
+    octets.append_cloned(b"\x0e\x0f\x0e\x0f".to_vec())
+    octets
+}
+
+fn day_text(day: Vec<TimeValue>) -> str {
+    std.text.join([change.show() for change in day], "; ")
+}
+
+/// Three exceptions: the date 2026-12-25 at priority 3, a Calendar at 2, a Saturday of any week and month at 16.
+fn exception_octets() -> Vec<u8> {
+    b"\x0e\x0c\x7e\x0c\x19\x05\x0f\x2e\xb4\x00\x00\x00\x00\x44\x41\x88\x00\x00\x2f\x39\x03\x1c\x01\x80\x00\x01\x2e\x2f\x39\x02\x0e\x2b\xff\xff\x06\x0f\x2e\xb4\x08\x00\x00\x00\x21\x05\x2f\x39\x10".to_vec()
+}
+
+test "the week of a schedule is seven days, Monday first, each with its changes" {
+    let problems: Vec<Problem> = []
+    let week = weekly_of(object_of(17, 1), schedule_values(week_octets().view_of()), 1, mut problems)
+    assert week.len() == 7 && problems.is_empty()
+    assert day_text(week[0].clone()) == "06:00:00.00 21.5; 18:00:00.00 17.0"
+    assert day_text(week[4].clone()) == "06:00:00.00 21.5; 18:00:00.00 17.0"
+    assert week[5].is_empty() && week[6].is_empty()
+}
+
+test "an exception has its period, its changes and its priority; a period may be a calendar" {
+    let problems: Vec<Problem> = []
+    let events = exceptions_of(object_of(17, 1), schedule_values(exception_octets().view_of()), 1, mut problems)
+    assert events.len() == 3 && problems.is_empty()
+    assert events[0].period.show() == "2026-12-25 (Fri)" && events[0].priority == 3 && day_text(events[0].changes.clone()) == "00:00:00.00 17.0"
+    assert events[1].period == ExceptionPeriod.Calendar(object_of(6, 1)) && events[1].priority == 2 && events[1].changes.is_empty()
+    assert events[2].period.show() == "month any, week any, weekday 6" && events[2].priority == 16 && day_text(events[2].changes.clone()) == "08:00:00.00 5"
+}
+
+test "a day or an exception that cannot be read is a problem and the rest is kept" {
+    // the second day has a time without its value; the second exception has the priority 17
+    let problems: Vec<Problem> = []
+    let broken_day = b"\x0e\xb4\x06\x00\x00\x00\x0f".to_vec()
+    let octets = working_day()
+    octets.append_cloned(broken_day)
+    octets.append_cloned(working_day())
+    let week = weekly_of(object_of(17, 1), schedule_values(octets.view_of()), 1, mut problems)
+    assert week.len() == 3 && week[1].is_empty() && !week[2].is_empty()
+    assert problems.len() == 1 && problems[0].index == .Some(2) && problems[0].property == PROPERTY_WEEKLY_SCHEDULE
+    let more: Vec<Problem> = []
+    let events_octets = exception_octets()
+    events_octets[events_octets.len() - 1] = 0x11
+    let events = exceptions_of(object_of(17, 1), schedule_values(events_octets.view_of()), 1, mut more)
+    assert events.len() == 2 && more.len() == 1 && more[0].index == .Some(3)
+}
+
+test "values that are no whole number of exceptions are a problem" {
+    let problems: Vec<Problem> = []
+    let events = exceptions_of(object_of(17, 1), schedule_values(b"\x39\x03".to_vec().view_of()), 1, mut problems)
+    assert events.is_empty() && problems.len() == 1
+}
+
+test "the properties a schedule writes to have an object, a property, perhaps an index and a device" {
+    let problems: Vec<Problem> = []
+    let octets = b"\x0c\x00\x40\x00\x01\x19\x55\x0c\x00\x40\x00\x02\x19\x55\x29\x03\x3c\x02\x00\x03\xe9".to_vec()
+    let references = references_of(object_of(17, 1), schedule_values(octets.view_of()), mut problems)
+    assert problems.is_empty() && references.len() == 2
+    assert references[0].show() == "analog-output 1 property 85"
+    assert references[1].show() == "analog-output 2 property 85[3] of device 1001"
+}
+
+test "a reference that cannot be read ends the list with a problem" {
+    let problems: Vec<Problem> = []
+    let octets = b"\x0c\x00\x40\x00\x01\x19\x55\x0c\x00\x40\x00\x02".to_vec()
+    let references = references_of(object_of(17, 1), schedule_values(octets.view_of()), mut problems)
+    assert references.len() == 1 && problems.len() == 1 && problems[0].index == .Some(2)
+}
+
+test "the dates of a calendar are read one by one, and a bad one is a problem" {
+    let problems: Vec<Problem> = []
+    let octets = b"\x0c\x7e\x0c\x19\xff\x1e\xa4\x7e\x0c\x18\xff\xa4\x7f\x01\x02\xff\x1f\x3c\x01\x02\x03\x04\x2b\xff\x01\x01".to_vec()
+    let dates = dates_of(object_of(6, 1), schedule_values(octets.view_of()), 1, mut problems)
+    assert dates.len() == 3 && problems.len() == 1 && problems[0].index == .Some(3)
+}
+
+test "an effective period is two dates, a number is one value, a flag one boolean" {
+    assert effective_period_of(schedule_values(b"\xa4\x7e\x01\x01\xff\xa4\x7e\x0c\x1f\xff".to_vec().view_of()))?.end.show() == "2026-12-31"
+    assert number_of_values([Value.Enumerated(0)])? == 0
+    assert (try number_of_values([Value.Real(1.0), Value.Real(1.0)])) is .Err(_)
+    assert flag_of_values([Value.Boolean(true)])? == true
+    assert (try effective_period_of([Value.Date { year: 1, month: 1, day: 1, weekday: 1 }])) is .Err(_)
+}
