@@ -1,11 +1,11 @@
 # MS/TP
 
 Part of the [README](../README.md). MS/TP is BACnet over an RS-485 trunk. The package `bacnet_mstp` (folder `mstp/`)
-makes the program a master station of such a trunk, in plain Blood without `ffi` and without C, and gives the client
+makes the program a master station of such a trunk, written in Blood without any C (only `serial` makes system calls), and gives the client
 of the library a `bacnet.Wire` over it, so that search, read and write are called as over IP.
 
-> **Do not try it on a plant.** It has only been run over pseudo-terminals, against simulators and other programs,
-> never on a real trunk. A station that gets the timing wrong disturbs every station of the trunk. It was also written
+> **Do not try it on a plant.** It has only been run against simulators and other programs, over pseudo-terminals and
+> a short line between two adapters, never with a real controller. A station that gets the timing wrong disturbs every station of the trunk. It was also written
 > without the text of the standard at hand.
 
 ## Using it

@@ -47,6 +47,7 @@ programming language that asks them: it searches for devices, reads from them an
 - **Reads alarms, receives event notifications, acknowledges** (GetEventInformation, event notifications, AcknowledgeAlarm): [alarms and events](docs/alarms.md).
 - **Reads and writes schedules and calendars**, typed with their wildcards, checked before sending, and says what value a schedule has at a moment: [schedules](docs/schedules.md).
 - **Reads and writes the files of a device** (AtomicReadFile, AtomicWriteFile), whole or in pieces, with a report of how far a write came: [files](docs/files.md).
+- **Manages a device on request**: restarts and silences it, creates and deletes objects, changes single list elements ([managing](docs/managing.md)), makes and restores a backup ([backup](docs/backup.md)).
 - **Sets the clock of one device on request** (TimeSynchronization, UTCTimeSynchronization): local time and UTC apart by name, the time always yours, no answer pretended: [time](docs/time.md).
 - **Shows names, not numbers**: `description` and not `28`, `°C` and not `62`, `in-alarm` and not a bit string, as pure functions: [names](docs/names.md).
 - **Writes only when told**: one property with a priority (`Client.write`), its release (`Client.release`), or several writes in one request with a report for each (`Client.write_many`). [What changes a device](docs/features.md#what-changes-a-device) lists every function that does; none runs by itself.
@@ -249,7 +250,7 @@ you can `match` on them; `error.show()` gives a sentence for a person. The list 
 
 - **Writing is to one device at a time**, and a structure (a value with context tags) is written only as part of a schedule or a
   calendar, as far as [schedules](docs/schedules.md#writing) says. Alarms are read, received and acknowledged, never configured.
-- **No BACnet/SC or IPv6.** The library speaks BACnet/IP over IPv4. **MS/TP** is a package beside it, tried against simulators only and not
+- **No BACnet/SC or IPv6.** The library speaks BACnet/IP over IPv4. **MS/TP** is a package beside it, never tried with a real controller and not
   for use on a plant: [MS/TP](docs/mstp.md).
 - **Routers are tried against one independent router only**, the program of bacnet-stack 1.8.0: finding it, a search and
   Who-Has behind it, and reading a name. Writing and segments through a router are not tried against it, and the example's

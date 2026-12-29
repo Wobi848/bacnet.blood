@@ -31,13 +31,19 @@ needs arms for `File`, `Created`, `CreateError` and `ListError`.
   and `Client.remove_list_element` (AddListElement, RemoveListElement) with `ListElements`, values or calendar dates but no
   recipients, give a `ListOutcome` that names the first element that failed. `bacnet_reader list add` and `list remove` send only
   with `--yes`.
+- **Backup and restore of a device** (clause 19.1, [backup](docs/backup.md)), only when you call it: `Client.backup_device` reads
+  the configuration files into a `Backup` (`Backup.encode`, `Backup.decode`), `Client.restore_device` writes them back, into another
+  device only with `RestoreTarget.AnyDevice`. A `BackupError` has the step, the cause and the mode the device was left in.
+  **When the network or the program stops in the middle, the device can stay in that mode.** `bacnet_reader backup save` and
+  `backup restore` act only with `--yes`.
 - `Answer.Created`, `Answer.CreateError` and `Answer.ListError`: what `parse` gives for the answers to CreateObject and the errors
   of the two list services.
 - `Answer.File`, with `FileAck`, `FilePiece` and `FileContent`: what `parse` gives for the answers of the two file services.
 - **MS/TP, a package of its own** (`bacnet_mstp` in the folder `mstp/`, [MS/TP](docs/mstp.md)): the program is a master
-  station on the trunk and `bacnet.Wire` runs over it, so search, read and write are called as over IP. Tried over
-  pseudo-terminals against other implementations, **never on a real trunk: do not use it on a plant.** It does not set the
-  speed of the port yet, and it cannot be added from the git repository, only from a clone.
+  station on the trunk and `bacnet.Wire` runs over it, so search, read and write are called as over IP. It opens the port and
+  sets its speed (9600 to 115200 baud, 76800 too) with [serial.blood](https://github.com/Wobi848/serial.blood). Tried against
+  other implementations over pseudo-terminals and over a short line between two USB adapters, **never with a real
+  controller or on a trunk of a plant: do not use it there.** It cannot be added from the git repository, only from a clone.
 
 ## 0.3.0 - finding routers, and following one property
 

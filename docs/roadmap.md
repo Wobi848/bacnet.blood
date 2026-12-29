@@ -48,9 +48,9 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | 0.1.0 | Reading: search, all value types, many properties at once, segments, BBMD, routers, Who-Has, several devices at once | done |
 | 0.2.0 | Writing, COV, alarms, logs, schedules, setting the time, names, `bacnet.Fake` | done |
 | **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done |
-| **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | **in work**; runs against [simulators](mstp.md) |
+| **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | done but for [how users add it](#040-mstp), not released |
 | 0.5.0 Files | reading files, then writing them | done, not released |
-| 0.6.0 Managing a device | restart, silencing, backup and restore, creating and deleting objects, single list elements | restart, silencing, creating and deleting objects, single list elements done; backup and restore planned |
+| 0.6.0 Managing a device | restart, silencing, backup and restore, creating and deleting objects, single list elements | done, not released |
 | 0.7.0 Being a device | offering values of one's own to the network | planned |
 | 0.8.0 IPv6 | BACnet/IPv6 (annex U) | planned |
 | 1.0.0 | a stable public interface | when [its conditions](#before-100) are met |
@@ -84,13 +84,15 @@ Done, in the package `bacnet_mstp` ([MS/TP](mstp.md)):
 3. **`Wire` over MS/TP**, with the station in a thread of its own: search, read and write work as over IP. Checked over
    pseudo-terminals against `simulated_mstp` of bacnetio and the MS/TP programs of bacnet-stack.
 
+4. **The port**: [serial.blood](https://github.com/Wobi848/serial.blood), a library of its own that knows nothing of BACnet,
+   opens it and sets its speed, also 76800 baud.
+5. **A real line**: two USB adapters joined by a short cable ([what was tried](mstp.md#what-was-tried)).
+
 Open:
 
-4. **The port.** `serial.blood`, a library of its own, opens a port and sets its speed, also 76800 baud. It knows nothing of BACnet.
-   It goes in when it is published.
-5. **An option of the reader** for MS/TP.
 6. **How users add `bacnet_mstp`**: Blood 0.0.26 cannot fetch it from the folder of this repository, so it may need one of its own.
-7. **A test bench** with a USB RS-485 adapter: only that shows the timing of a real trunk.
+7. **An option of the reader** for MS/TP.
+8. **A real controller** on the trunk.
 
 ### 0.5.0 Files
 
