@@ -1,0 +1,162 @@
+/// The frames a device sends: I-Am, I-Have, the answers to confirmed requests and COV notifications. `station` is the
+/// destination behind a router, the source of the request that is answered; the frame then goes to the router's
+/// address. It knows no network.
+namespace bacnet
+
+priv const COMPLEX_ACK: u8 = 0x30
+priv const ERROR_PDU: u8 = 0x50
+priv const REJECT_PDU: u8 = 0x60
+priv const ABORT_PDU_FROM_SERVER: u8 = 0x71
+
+/// The BVLC function, the network header without a source (to `station` when there is one), then the APDU.
+priv fn served_frame(delivery: Delivery, station: Option<Station>, expects_reply: bool, apdu: [u8]) -> Vec<u8> {
+    let body = network_header(station, expects_reply)
+    body.push_bytes(apdu)
+    std.bytes.Bytes.into_vec(move framed(function_of(delivery), body.view_of()))
+}
+
+/// The octets of `values` as application values. Whoever gives a device a value checks it then (`Fake` does), so a
+/// value that cannot be written here is a fault of the program.
+priv fn value_octets(values: Vec<Value>) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    for value in values {
+        let written = try push_value(mut octets, value)
+        assert written is .Ok(_)
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+/// An I-Am (clause 16.10.2) of the device `device`.
+priv fn served_i_am(delivery: Delivery, station: Option<Station>, device: ObjectId, max_apdu: u64, segmentation: u64, vendor: u64) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x10, 0x00]
+    apdu.push_bytes(value_octets([Value.Object(device), Value.Unsigned(max_apdu), Value.Enumerated(segmentation), Value.Unsigned(vendor)]).view_of())
+    served_frame(delivery, station, false, apdu.view_of())
+}
+
+/// An I-Have (clause 16.9.3): the device `device` has the object `object`, which it calls `name`.
+priv fn served_i_have(delivery: Delivery, station: Option<Station>, device: ObjectId, object: ObjectId, name: str) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x10, 0x01]
+    apdu.push_bytes(value_octets([Value.Object(device), Value.Object(object), Value.Text(name.clone())]).view_of())
+    served_frame(delivery, station, false, apdu.view_of())
+}
+
+/// The service octets of the answer to a ReadProperty (clause 15.5.2).
+priv fn read_octets(object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0x0c)
+    octets.push_u32_be(object.bits())
+    push_context_number(mut octets, 1, property)
+    if index is .Some(element) { push_context_number(mut octets, 2, element) }
+    octets.push_byte(0x3e)
+    octets.push_bytes(value_octets(values).view_of())
+    octets.push_byte(0x3f)
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+// The answer to a ReadPropertyMultiple (clause 15.7.2) is built a piece at a time, so whoever builds it can stop when it
+// gets too long: for each object the start, each property with its values or its error, and the end.
+
+/// Starts the results of `object`.
+priv fn push_results_start(mut out: std.bytes.Bytes, object: ObjectId) {
+    out.push_byte(0x0c)
+    out.push_u32_be(object.bits())
+    out.push_byte(0x1e)
+}
+
+/// The values of one property of a result.
+priv fn push_read_values(mut out: std.bytes.Bytes, property: u32, index: Option<u32>, values: Vec<Value>) {
+    push_context_number(mut out, 2, property)
+    if index is .Some(element) { push_context_number(mut out, 3, element) }
+    out.push_byte(0x4e)
+    out.push_bytes(value_octets(values).view_of())
+    out.push_byte(0x4f)
+}
+
+/// Why one property of a result could not be read.
+priv fn push_read_error(mut out: std.bytes.Bytes, property: u32, index: Option<u32>, class: u64, code: u64) {
+    push_context_number(mut out, 2, property)
+    if index is .Some(element) { push_context_number(mut out, 3, element) }
+    out.push_byte(0x5e)
+    out.push_bytes(value_octets([Value.Enumerated(class), Value.Enumerated(code)]).view_of())
+    out.push_byte(0x5f)
+}
+
+/// Ends the results of an object.
+priv fn push_results_end(mut out: std.bytes.Bytes) {
+    out.push_byte(0x1f)
+}
+
+priv fn error_frame(station: Option<Station>, invoke: u8, service: u8, class: u64, code: u64) -> Vec<u8> {
+    let apdu: Vec<u8> = [ERROR_PDU, invoke, service]
+    apdu.push_bytes(value_octets([Value.Enumerated(class), Value.Enumerated(code)]).view_of())
+    served_frame(.Direct, station, false, apdu.view_of())
+}
+
+/// The Error PDU of a WritePropertyMultiple (clause 15.10.3): the error between the tags 0, and the first write that failed
+/// between the tags 1, as the object, the property and the element if there is one.
+priv fn write_many_error_frame(station: Option<Station>, invoke: u8, class: u64, code: u64, failed: ServedWrite) -> Vec<u8> {
+    let apdu: Vec<u8> = [ERROR_PDU, invoke, WRITE_PROPERTY_MULTIPLE, 0x0e]
+    apdu.push_bytes(value_octets([Value.Enumerated(class), Value.Enumerated(code)]).view_of())
+    let reference = std.bytes.Bytes.new()
+    reference.push_byte(0x1e)
+    reference.push_byte(0x0c)
+    reference.push_u32_be(failed.object.bits())
+    push_context_number(mut reference, 1, failed.property)
+    if failed.index is .Some(element) { push_context_number(mut reference, 2, element) }
+    reference.push_byte(0x1f)
+    apdu.push_byte(0x0f)
+    apdu.push_bytes(std.bytes.Bytes.into_vec(move reference).view_of())
+    served_frame(.Direct, station, false, apdu.view_of())
+}
+
+priv fn simple_ack_frame(station: Option<Station>, invoke: u8, service: u8) -> Vec<u8> {
+    let apdu: Vec<u8> = [SIMPLE_ACK, invoke, service]
+    served_frame(.Direct, station, false, apdu.view_of())
+}
+
+priv fn reject_frame(station: Option<Station>, invoke: u8, reason: u64) -> Vec<u8> {
+    let apdu: Vec<u8> = [REJECT_PDU, invoke, reason.to_u8()]
+    served_frame(.Direct, station, false, apdu.view_of())
+}
+
+priv fn abort_frame(station: Option<Station>, invoke: u8, reason: u64) -> Vec<u8> {
+    let apdu: Vec<u8> = [ABORT_PDU_FROM_SERVER, invoke, reason.to_u8()]
+    served_frame(.Direct, station, false, apdu.view_of())
+}
+
+/// A ComplexACK of `service` that holds all the service octets.
+priv fn ack_frame(station: Option<Station>, invoke: u8, service: u8, octets: [u8]) -> Vec<u8> {
+    let apdu: Vec<u8> = [COMPLEX_ACK, invoke, service]
+    apdu.push_bytes(octets)
+    served_frame(.Direct, station, false, apdu.view_of())
+}
+
+/// A COV notification (clause 13.14.6): confirmed with `invoke`, else unconfirmed.
+priv fn cov_notification_frame(station: Option<Station>, invoke: Option<u8>, notification: CovNotification) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    if invoke is .Some(id) {
+        // one APDU of at most 1476 octets is taken
+        body.push_bytes(b"\x00\x05")
+        body.push_byte(id)
+        body.push_byte(CONFIRMED_COV_NOTIFICATION)
+    } else {
+        body.push_byte(0x10)
+        body.push_byte(UNCONFIRMED_COV_NOTIFICATION)
+    }
+    push_context_number(mut body, 0, notification.process)
+    body.push_byte(0x1c)
+    body.push_u32_be(notification.device.bits())
+    body.push_byte(0x2c)
+    body.push_u32_be(notification.object.bits())
+    push_context_number(mut body, 3, notification.time_remaining_s)
+    body.push_byte(0x4e)
+    for value in notification.values {
+        push_context_number(mut body, 0, value.property)
+        if value.index is .Some(element) { push_context_number(mut body, 1, element) }
+        body.push_byte(0x2e)
+        body.push_bytes(value_octets(value.values).view_of())
+        body.push_byte(0x2f)
+    }
+    body.push_byte(0x4f)
+    served_frame(.Direct, station, invoke.is_some(), body.view_of())
+}

@@ -1,0 +1,99 @@
+/// Requests as a device gets them from a network: who sent them through a router, how they arrived, and Who-Has.
+namespace bacnet
+
+/// A BACnet/IP frame of the BVLC `function` around `npdu`.
+fn bvlc_frame(function: u8, npdu: [u8]) -> Vec<u8> {
+    let frame: Vec<u8> = [0x81, function, 0, 0]
+    frame.push_bytes(npdu)
+    frame.put_u16_be(2, frame.len().to_u16())
+    frame
+}
+
+/// The request in a frame that is expected to be one.
+fn asked_of(function: u8, npdu: [u8]) -> ServedRequest {
+    let frame = bvlc_frame(function, npdu)
+    let request = read_request(frame.view_of())
+    assert request is .Some(_)
+    match request {
+        .Some(read) => read
+        .None => other_request(.None, 0)
+    }
+}
+
+fn is_unreadable(npdu: [u8]) -> bool {
+    read_request(bvlc_frame(0x0a, npdu).view_of()) is .None
+}
+
+test "a routed request names the network and address it came from, one from this network none" {
+    // source network 5, address of one octet 9; ReadProperty of the object name of device 1001, invoke 3
+    let routed = asked_of(0x0a, b"\x01\x0c\x00\x05\x01\x09\x00\x05\x03\x0c\x0c\x02\x00\x03\xe9\x19\x4d")
+    assert routed.source == .Some(Station { network: 5, address: [9] })
+    assert routed.invoke == 3
+    assert routed.asked is .Read { object, property, .. } && object == object_of(8, 1001) && property == PROPERTY_OBJECT_NAME
+    let local = asked_of(0x0a, b"\x01\x04\x00\x05\x03\x0c\x0c\x02\x00\x03\xe9\x19\x4d")
+    assert local.source is .None
+    // with a destination too, as a router leaves a global broadcast: the hop count follows the source
+    let both = asked_of(0x0b, b"\x01\x28\xff\xff\x00\x00\x07\x02\x0a\x0b\xfe\x10\x08")
+    assert both.network == .Some(0xffff)
+    assert both.source == .Some(Station { network: 7, address: [10, 11] })
+    assert both.asked is .WhoIs { .. }
+}
+
+test "a source that no answer can be addressed to makes the frame unreadable" {
+    // network 0, the broadcast network, and an address without octets (clause 6.2.2)
+    assert is_unreadable(b"\x01\x08\x00\x00\x01\x09\x10\x08")
+    assert is_unreadable(b"\x01\x08\xff\xff\x01\x09\x10\x08")
+    assert is_unreadable(b"\x01\x08\x00\x05\x00\x10\x08")
+    // an address that is longer than the frame
+    assert is_unreadable(b"\x01\x08\x00\x05\xff\x09\x10\x08")
+}
+
+test "a request says how it arrived, and a forwarded one where it came from" {
+    assert asked_of(0x0a, b"\x01\x00\x10\x08").arrival is .Direct
+    assert asked_of(0x0b, b"\x01\x00\x10\x08").arrival is .Broadcast
+    // a Forwarded-NPDU of a BBMD: the original source 192.0.2.7:47808 stands before the NPDU
+    let forwarded = asked_of(0x04, b"\xc0\x00\x02\x07\xba\xc0\x01\x00\x10\x08")
+    assert forwarded.arrival is .Forwarded(origin) && origin.text() == "192.0.2.7:47808"
+    assert forwarded.asked is .WhoIs { .. }
+    assert read_request(bvlc_frame(0x04, b"\xc0\x00\x02").view_of()) is .None
+    // a function that carries no NPDU of its own
+    assert asked_of(0x09, b"\x01\x00\x10\x08").arrival is .Elsewhere
+}
+
+test "a Who-Has asks for an object by its identifier or by its name, within limits or not" {
+    let by_id = asked_of(0x0b, b"\x01\x00\x10\x07\x2c\x00\x80\x00\x01")
+    assert by_id.asked is .WhoHas { low, high, wanted } && low is .None && high is .None && wanted is .Object(object) && object == object_of(2, 1)
+    // limits 1000 to 1002, the name "Temp" in UTF-8
+    let by_name = asked_of(0x0b, b"\x01\x00\x10\x07\x0a\x03\xe8\x1a\x03\xea\x3d\x05\x00Temp")
+    assert by_name.asked is .WhoHas { low, high, wanted } && low == .Some(1000) && high == .Some(1002) && wanted is .Name(name) && name == "Temp"
+    // the request of the client of this library
+    let request = try who_has_for(.Broadcast, Query.everyone(), .Named("Zone temperature"))
+    assert request is .Ok(_)
+    let octets: Vec<u8> = []
+    if request is .Ok(built) { octets = built.view_of().to_vec() }
+    let sent = read_request(octets.view_of())
+    assert sent is .Some(read) && read.asked is .WhoHas { wanted, .. } && wanted is .Name(name) && name == "Zone temperature"
+}
+
+test "a Who-Has that is broken, or with a name in a character set that is not read, asks for nothing" {
+    assert is_unreadable(b"\x01\x00\x10\x07")
+    assert is_unreadable(b"\x01\x00\x10\x07\x0a\x03\xe8\x2c\x00\x80\x00\x01")
+    assert is_unreadable(b"\x01\x00\x10\x07\x2b\x00\x80\x00")
+    assert is_unreadable(b"\x01\x00\x10\x07\x3d\x20Temp")
+    assert is_unreadable(b"\x01\x00\x10\x07\x38")
+    assert is_unreadable(b"\x01\x00\x10\x07\x2c\x00\x80\x00\x01\x00")
+    assert is_unreadable(b"\x01\x00\x10\x07\x49\x00")
+    // a limit above the largest instance
+    assert is_unreadable(b"\x01\x00\x10\x07\x0c\x00\x40\x00\x00\x1c\x00\x40\x00\x00\x2c\x00\x80\x00\x01")
+    // JIS X 0208: no name of a device can be compared with it
+    assert asked_of(0x0b, b"\x01\x00\x10\x07\x3b\x02ab").asked is .Other
+}
+
+test "a service that is not known and a segmented request keep the invoke ID" {
+    let unknown = asked_of(0x0a, b"\x01\x04\x00\x05\x0b\x14\x09\x00")
+    assert unknown.invoke == 11
+    assert unknown.asked is .Unrecognized { service } && service == 20
+    let segmented = asked_of(0x0a, b"\x01\x04\x08\x05\x0c\x00\x02\x0c")
+    assert segmented.invoke == 12
+    assert segmented.asked is .SegmentedRequest
+}
