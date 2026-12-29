@@ -11,11 +11,19 @@ priv enum FileAccess {
     Record
 }
 
-priv fn FileAccess.tag(access: FileAccess) -> u8 {
+priv fn access_tag(access: FileAccess) -> u8 {
     match access {
         .Stream => 0
         .Record => 1
     }
+}
+
+/// What a device answered to a file service.
+priv enum FileAck {
+    /// AtomicReadFile: the piece that was asked for.
+    Piece(FilePiece)
+    /// AtomicWriteFile: where it was written, an octet of a stream or, with `by_record`, a record.
+    Position { by_record: bool, start: i64 }
 }
 
 /// What the answer to an AtomicReadFile holds, in the variant of `Answer`.
@@ -42,10 +50,10 @@ priv fn read_file_parameters(file: ObjectId, access: FileAccess, start: u32, cou
     // the application tag of an object identifier with its 4 octets
     parameters.push_byte(0xc4)
     parameters.push_u32_be(file.bits())
-    parameters.push_byte(access.tag() << 4 | 0x0e)
+    parameters.push_byte(access_tag(access) << 4 | 0x0e)
     push_value(mut parameters, Value.Signed(start.to_i64()))?
     push_value(mut parameters, Value.Unsigned(count.to_u64()))?
-    parameters.push_byte(access.tag() << 4 | 0x0f)
+    parameters.push_byte(access_tag(access) << 4 | 0x0f)
     std.bytes.Bytes.into_vec(move parameters)
 }
 
@@ -71,7 +79,7 @@ priv fn take_file_answer(data: [u8], mut at: u64, invoke: u8) -> Answer fails { 
     let closing = take_tag(data, mut at)?
     if closing != (Tag { number: opening.number, context: true, body: .Closing }) { fail BadMessage { why: "a file answer that is not closed" } }
     if at != data.len() { fail BadMessage { why: "a file answer with octets after its end" } }
-    .FileRead { invoke, piece: FilePiece { end_of_file, start, content } }
+    .File { invoke, ack: FileAck.Piece(FilePiece { end_of_file, start, content }) }
 }
 
 priv fn take_file_octets(data: [u8], mut at: u64) -> Vec<u8> fails { BadMessage } {

@@ -24,7 +24,7 @@ test "a count of 0 and a start beyond a signed number of 32 bits are refused" {
 priv fn answer_word(octets: [u8]) -> str {
     match try take_ack(3, ATOMIC_READ_FILE, octets) {
         .Ok(answer) => {
-            let .FileRead { piece, .. } = answer else { return "another answer" }
+            let .File { ack: .Piece(piece), .. } = answer else { return "another answer" }
             let end = if piece.end_of_file { "end" } else { "more" }
             match piece.content {
                 .Octets(found) => "$end ${piece.start} ${std.text.from_utf8_lossy(found.view_of())}"

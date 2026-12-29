@@ -1,0 +1,68 @@
+/// What the device of files_tests.blood does with AtomicWriteFile: read octet by octet, apart from the code under test.
+namespace bacnet
+
+/// The octet string at `at`, which is moved behind it.
+priv fn sent_octets(frame: [u8], mut at: u64) -> Vec<u8> {
+    let length = (frame[at] & 7).to_u64()
+    at += 1
+    if length == 5 {
+        length = frame[at].to_u64()
+        at += 1
+        if length == 254 {
+            length = number_at(frame, at, 2)
+            at += 2
+        }
+    }
+    let octets = frame[at..at + length].to_vec()
+    at += length
+    octets
+}
+
+/// The integer at `at` (application tag, two's complement), which is moved behind it.
+priv fn sent_start(frame: [u8], mut at: u64) -> i64 {
+    let length = (frame[at] & 7).to_u64()
+    let negative = frame[at + 1] >= 0x80
+    let number = number_at(frame, at + 1, length).cast_signed()
+    at += 1 + length
+    if negative { number - (1i64 << (8 * length).to_i64()) } else { number }
+}
+
+/// Puts what the request at `apdu` carries into the file and says where: the service octets of the answer.
+priv fn apply_write(mut file: SimFile, frame: [u8]) -> Vec<u8> {
+    // after the header (4 octets) and the object (5 octets) stands the opening tag
+    let at = apdu_start(frame) + 9
+    let by_record = frame[at] == 0x1e
+    at += 1
+    let asked = sent_start(frame, mut at)
+    let length = if by_record { file.records.len() } else { file.octets.len() }
+    let start = if asked < 0 { length } else { asked.to_u64() }
+    if by_record {
+        let count = number_at(frame, at + 1, (frame[at] & 7).to_u64())
+        at += 1 + (frame[at] & 7).to_u64()
+        for i in 0..count {
+            while file.records.len() <= start + i { file.records.push([]) }
+            file.records.items.set(start + i, sent_octets(frame, mut at))
+        }
+    } else {
+        let octets = sent_octets(frame, mut at)
+        for i in 0..octets.len() {
+            while file.octets.len() <= start + i { file.octets.push(0) }
+            file.octets.items.set(start + i, octets[i])
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(if by_record != file.swapped { 0x1c } else { 0x0c })
+    out.push_u32_be((start + file.shifted).to_u32())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The device's answer to the write number `number` (from 1).
+priv fn write_answer(mut file: SimFile, number: u64, frame: [u8]) -> Option<Vec<u8>> {
+    let invoke = invoke_of(frame)
+    // access-denied of the class object, and nothing is written
+    if file.refuses || number > file.refused_after { return .Some(error_ack(invoke, 1, 31)) }
+    let octets = apply_write(mut file, frame)
+    // the write is done and its answer is lost
+    if number > file.lost_after { return .None }
+    .Some(ack(invoke, 7, octets.view_of(), .None))
+}

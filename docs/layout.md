@@ -26,6 +26,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `multiple.blood` | ReadPropertyMultiple: the request, its answer, how a request is split |
 | | `range_request.blood` | ReadRange: the request, its answer, `RangeBy`, `DateTime` |
 | | `file_request.blood` | AtomicReadFile: the request, its answer (`FilePiece`, `FileContent`) |
+| | `file_write_request.blood` | AtomicWriteFile: the request (`FileStart`), its answer, and which of the two file answers a service has |
 | | `log_record.blood` | the records of a Trend Log and of a Trend Log Multiple |
 | | `event_log_record.blood` | the records of an Event Log: `EventLogRecord`, `EventLogEntry`; a notification is read by the parser of `event_notification.blood` |
 | | `cov_request.blood` | SubscribeCOV, the COV notifications and their SimpleACK, `CovNotification` |
@@ -69,6 +70,7 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `write_property.blood` | `Client.write`, `Client.release`, `WriteOutcome` |
 | | `read_range.blood` | `Client.read_range` |
 | | `file_read.blood` | `Client.read_file`, `read_record_file`, `read_file_octets`, `read_file_records` |
+| | `file_write.blood` | `Client.write_file`, `write_record_file`, `write_file_octets`, `write_file_records`, `FileWriteOutcome`, `FileWriteReport` |
 | | `trend_log.blood` | `read_log`, `read_log_records`, `LogCursor`, and the steps of the cursor that event logs share |
 | | `event_log.blood` | `read_event_log`, `read_event_log_records`, `read_next_event_records`: the same cursor and steps for an Event Log |
 | | `cov.blood` | `Client.subscribe_cov`, `cancel_cov`, `next_cov` |

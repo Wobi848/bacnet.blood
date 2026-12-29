@@ -16,7 +16,7 @@ test "changed answers to AtomicReadFile never crash the parser, and what they gi
         let rng = std.rand.seeded(seed)
         for frame in file_frames() {
             let changed = mutated(frame.view_of(), mut rng)
-            if (try parse(changed.view_of())) is .Ok(incoming) && incoming.answer is .FileRead { piece, .. } {
+            if (try parse(changed.view_of())) is .Ok(incoming) && incoming.answer is .File { ack: .Piece(piece), .. } {
                 read += 1
                 match piece.content {
                     .Octets(octets) => assert octets.len() <= changed.len()
@@ -53,5 +53,43 @@ test "a client reading a file whose answers are changed does not crash and comes
         let records = operations_reading_a_file(seed, sim_record_file(60), true)
         assert stream > 0 && stream <= OPERATION_BUDGET
         assert records > 0 && records <= OPERATION_BUDGET
+    }
+}
+
+test "changed answers to AtomicWriteFile never crash the parser" {
+    let read: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        for frame in [ack(1, 7, b"\x09\x05", .None), ack(2, 7, b"\x1c\x00\x00\x01\x00", .None)] {
+            let changed = mutated(frame.view_of(), mut rng)
+            if (try parse(changed.view_of())) is .Ok(incoming) && incoming.answer is .File { ack: .Position { .. }, .. } { read += 1 }
+        }
+    }
+    assert read > 0
+}
+
+/// A client writing `file` over a network that changes what arrives: the number of sends and receives.
+priv fn operations_writing_a_file(seed: u64) -> u64 {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    provide { Wire.Filer(sim_file(0)), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        let device = Device { id: object_of(8, PLANT_INSTANCE), address: plant_address(), station: .None, max_apdu: .Some(206) }
+        let content: Vec<u8> = [7 for _ in 0..1000]
+        try {
+            let report = client.write_file(device, object_of(10, 1), .At(0), content.view_of())?
+            assert report.written <= 1000 && report.written + report.unsettled <= 1000
+        } catch {
+            _ => assert false
+        }
+    }
+    let _ = final_count(move state)
+    final_count(move counter)
+}
+
+test "a client writing a file whose answers are changed does not crash and comes to an end" {
+    for seed in 0..SEEDS / 10 {
+        let operations = operations_writing_a_file(seed)
+        assert operations > 0 && operations <= OPERATION_BUDGET
     }
 }

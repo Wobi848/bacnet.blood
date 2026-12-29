@@ -1,0 +1,170 @@
+/// AtomicWriteFile: the file of a File object, one piece or a longer content in several, by position in octets or by
+/// record. It writes only when called, only to the one device and the one File object named, and never in segments.
+namespace bacnet
+
+/// The octets of a write's parameters around those of the file: the object (5), the two tags of the access method, the
+/// start (5) and the header of an octet string (4).
+priv const FILE_WRITE_OVERHEAD: u64 = 16
+/// The most octets that stand around one record: the header of its octet string.
+priv const RECORD_OVERHEAD: u64 = 4
+
+/// What a write of one piece came to when the device could be asked; a device that refused it is an `Error`.
+@derive(Copy, Eq)
+pub enum FileWriteOutcome {
+    /// The device did it, and says it wrote at this octet or record, counting from 0.
+    Written(u64)
+    /// Every attempt went unanswered. The write is NOT known to have failed: read the file before writing again.
+    Unconfirmed
+}
+
+/// What `Client.write_file` and `Client.write_record_file` came to. The content goes in pieces, and the first one that
+/// is not accepted ends the write, so the file then holds the first `written` octets (records) of the content, maybe
+/// those of the piece after them, and for the rest what it held before.
+pub struct FileWriteReport {
+    /// How many octets (records) of the content, from its beginning, the device said it wrote.
+    pub written: u64
+    /// Where the device put the first piece; `.None` when it accepted none.
+    pub position: Option<u64>
+    /// `Accepted`: all of it is written. `Unconfirmed` or `Refused`: what became of the piece after `written`; nothing
+    /// after it was sent. `NotSent` does not occur.
+    pub state: PieceState
+    /// How many octets (records) that piece has; 0 when all is written.
+    pub unsettled: u64
+}
+
+/// Writes `octets` to the file `file` at `start`, in one request, by stream access.
+///
+/// Nothing is sent, and the call fails, when `file` is no File object or the wildcard, when the device is the address
+/// of a broadcast or of a whole network, when `octets` is empty or the start is above 2,147,483,647
+/// (`Error.OutOfRange`), and when the request would not fit the largest APDU of the device (`Error.TooLarge`: a write
+/// is never segmented). A device that refuses fails as `Error.Device`, `Error.Rejected` or `Error.Aborted`; an answer
+/// that cannot be read, or that names another position or the other access method, is `Error.BadMessage` and says
+/// nothing of whether it was written. No answer is `FileWriteOutcome.Unconfirmed`. A write at a position is sent
+/// `Options.write_attempts` times; with `FileStart.Append` once, whatever that says.
+pub fn Client.write_file_octets(mut client: Client, device: Device, file: ObjectId, start: FileStart, octets: [u8]) -> FileWriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    let piece = file_piece(device, file, start, FileContent.Octets(octets.to_vec()))?
+    send_file_piece(mut client, device, piece)?
+}
+
+/// Writes `records` to the file `file` from the record `start` on, in one request, by record access; otherwise as
+/// `write_file_octets`.
+pub fn Client.write_file_records(mut client: Client, device: Device, file: ObjectId, start: FileStart, records: Vec<Vec<u8>>) -> FileWriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    let piece = file_piece(device, file, start, FileContent.Records(records.clone()))?
+    send_file_piece(mut client, device, piece)?
+}
+
+/// Writes `content` to the file `file` with stream access, in as many pieces as the largest APDU of the device asks
+/// for, from `start` on. With `FileStart.Append` every piece is appended. The file is not shortened: what it held
+/// after the content stays, unless the device drops it (see docs/files.md). Every piece is checked as
+/// `write_file_octets` checks its one before the first is sent; after that the call does not fail, the report says how
+/// far it came. **A write that stops in the middle leaves a mixed file in the device.**
+pub fn Client.write_file(mut client: Client, device: Device, file: ObjectId, start: FileStart, content: [u8]) -> FileWriteReport needs { Wire } fails { Error } {
+    if content.is_empty() { fail Error.OutOfRange }
+    let room = request_limit(device) - CONFIRMED_HEADER_OCTETS - FILE_WRITE_OVERHEAD
+    let pieces: Vec<FileWritePiece> = []
+    let first: u64 = 0
+    while first < content.len() {
+        let end = std.num.min(first + room, content.len())
+        let at = piece_start(start, first)?
+        pieces.push(file_piece(device, file, at, FileContent.Octets(content[first..end].to_vec()))?)
+        first = end
+    }
+    send_file_pieces(mut client, device, pieces)
+}
+
+/// `write_file` with record access: as many records in a piece as fit, and a record is never split. A record that does
+/// not fit a request alone is `Error.TooLarge`, before anything is sent.
+pub fn Client.write_record_file(mut client: Client, device: Device, file: ObjectId, start: FileStart, records: Vec<Vec<u8>>) -> FileWriteReport needs { Wire } fails { Error } {
+    if records.is_empty() { fail Error.OutOfRange }
+    let room = request_limit(device) - CONFIRMED_HEADER_OCTETS - FILE_WRITE_OVERHEAD
+    let pieces: Vec<FileWritePiece> = []
+    let first: u64 = 0
+    while first < records.len() {
+        let end = first
+        let size: u64 = 0
+        while end < records.len() && (end == first || size + records[end].len() + RECORD_OVERHEAD <= room) {
+            size += records[end].len() + RECORD_OVERHEAD
+            end += 1
+        }
+        let at = piece_start(start, first)?
+        pieces.push(file_piece(device, file, at, FileContent.Records(records[first..end].to_vec()))?)
+        first = end
+    }
+    send_file_pieces(mut client, device, pieces)
+}
+
+/// Where the piece that begins `offset` into the content goes.
+priv fn piece_start(start: FileStart, offset: u64) -> FileStart fails { Error } {
+    let .At(position) = start else { return FileStart.Append }
+    let moved = position.to_u64() + offset
+    if moved > std.i32.MAX.to_u64() { fail Error.OutOfRange }
+    FileStart.At(moved.to_u32())
+}
+
+/// One request of a write, checked and ready to go.
+priv struct FileWritePiece {
+    priv parameters: Vec<u8>
+    priv start: FileStart
+    priv by_record: bool
+    /// Its octets or records.
+    priv length: u64
+}
+
+/// The request for `content` at `start`, with everything that can be refused before it is sent.
+priv fn file_piece(device: Device, file: ObjectId, start: FileStart, content: FileContent) -> FileWritePiece fails { Error } {
+    check_write_target(device, file)?
+    if file.kind() != FILE_OBJECT_TYPE || file.instance() == ANY_DEVICE.instance() { fail Error.OutOfRange }
+    if has_unsendable_station(device) { fail Error.TooLarge }
+    let by_record = content is .Records(_)
+    let length = match content {
+        .Octets(octets) => octets.len()
+        .Records(records) => records.len()
+    }
+    let parameters = write_file_parameters(file, start, content)?
+    if !fits_apdu(parameters, request_limit(device)) { fail Error.TooLarge }
+    FileWritePiece { parameters, start, by_record, length }
+}
+
+/// Sends one piece. What the device says is not trusted: the answer must be of the same access method and name the
+/// position asked for, or any position that exists when the piece was appended.
+priv fn send_file_piece(mut client: Client, device: Device, piece: FileWritePiece) -> FileWriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    let request = Request.FileWrite { parameters: piece.parameters.clone(), append: piece.start == FileStart.Append }
+    match move exchange(mut client, device, request)? {
+        .File(.Position { by_record, start }) => {
+            let asked = if piece.start is .At(position) { start == position.to_i64() } else { start >= 0 }
+            if by_record != piece.by_record || !asked { fail Error.BadMessage { why: "the device names another place than the one written to" } }
+            FileWriteOutcome.Written(start.cast_unsigned())
+        }
+        .Failed(Error.NoAnswer) => FileWriteOutcome.Unconfirmed
+        .Failed(error) => fail error
+        _ => fail unasked_answer()
+    }
+}
+
+/// The pieces one after the other, until one is not accepted.
+priv fn send_file_pieces(mut client: Client, device: Device, pieces: Vec<FileWritePiece>) -> FileWriteReport needs { Wire } {
+    let report = FileWriteReport { written: 0, position: .None, state: PieceState.Accepted, unsettled: 0 }
+    for piece in pieces {
+        let position: Option<u64> = .None
+        let state = try {
+            match send_file_piece(mut client, device, piece)? {
+                .Written(at) => {
+                    position = .Some(at)
+                    PieceState.Accepted
+                }
+                .Unconfirmed => PieceState.Unconfirmed
+            }
+        } catch {
+            std.sys.IoError { .. } => PieceState.Unconfirmed
+            error => failed_piece_state(move error)
+        }
+        if state != PieceState.Accepted {
+            report.state = state
+            report.unsettled = piece.length
+            break
+        }
+        report.written += piece.length
+        if report.position is .None { report.position = position }
+    }
+    report
+}

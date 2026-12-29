@@ -1,0 +1,243 @@
+namespace bacnet
+
+// `Client.write_file` and its neighbours against the file in memory of simulated/files_tests.blood.
+
+priv fn patterned(length: u64) -> Vec<u8> {
+    let octets: Vec<u8> = []
+    for i in 0..length { octets.push((200 - i % 199).to_u8()) }
+    octets
+}
+
+priv fn state_text(state: PieceState) -> str {
+    match state {
+        .Accepted => "accepted"
+        .Unconfirmed => "unconfirmed"
+        .Refused(error) => "refused: ${error.show()}"
+        .NotSent => "not sent"
+    }
+}
+
+priv fn report_word(report: FileWriteReport) -> str {
+    let at = if report.position is .Some(position) { " at $position" } else { "" }
+    "${report.written} written$at, ${state_text(report.state)} ${report.unsettled}"
+}
+
+priv fn outcome_word(outcome: FileWriteOutcome) -> str {
+    match outcome {
+        .Written(position) => "written at $position"
+        .Unconfirmed => "unconfirmed"
+    }
+}
+
+/// One piece of octets written to `file`, or why not.
+priv fn piece_of(mut client: Client, device: Device, file: ObjectId, start: FileStart, octets: [u8]) -> str needs { Wire } {
+    try {
+        outcome_word(client.write_file_octets(device, file, start, octets)?)
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+/// What a write of `content` as a whole comes to, or why nothing of it is sent.
+priv fn whole_report(mut client: Client, device: Device, start: FileStart, content: [u8]) -> str needs { Wire } {
+    try {
+        report_word(client.write_file(device, file_object(), start, content)?)
+    } catch {
+        error => error.show()
+    }
+}
+
+priv fn records_report(mut client: Client, device: Device, start: FileStart, records: Vec<Vec<u8>>) -> str needs { Wire } {
+    try {
+        report_word(client.write_record_file(device, file_object(), start, records)?)
+    } catch {
+        error => error.show()
+    }
+}
+
+/// What stands for a file that could not be read; no test writes it.
+priv fn unreadable() -> Vec<u8> { b"unreadable".to_vec() }
+
+/// What the file holds now.
+priv fn held_octets(mut client: Client) -> Vec<u8> needs { Wire } {
+    let found: Vec<u8> = []
+    try {
+        found = client.read_file(file_device(.Some(206)), file_object(), 100_000)?
+    } catch {
+        std.sys.IoError { .. } => found = unreadable()
+        error => found = std.bytes.of_str(error.show())
+    }
+    found
+}
+
+priv fn held_records(mut client: Client) -> Vec<Vec<u8>> needs { Wire } {
+    let found: Vec<Vec<u8>> = []
+    try {
+        found = client.read_record_file(file_device(.Some(206)), file_object(), 100_000)?
+    } catch {
+        std.sys.IoError { .. } => found = [unreadable()]
+        error => found = [std.bytes.of_str(error.show())]
+    }
+    found
+}
+
+priv fn record_piece_of(mut client: Client, device: Device, start: FileStart, records: Vec<Vec<u8>>) -> str needs { Wire } {
+    try {
+        outcome_word(client.write_file_records(device, file_object(), start, records)?)
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+/// The three records of `sim_record_file(3)` after the writes of the test of records.
+priv fn record_file_after() -> Vec<Vec<u8>> {
+    let records: Vec<Vec<u8>> = []
+    records.push([])
+    records.push(b"b".to_vec())
+    records.push([2, 2])
+    records.push(b"d".to_vec())
+    records.push([])
+    records
+}
+
+/// The write of `content` as a whole, and what the file holds afterwards.
+priv fn written_whole(file: SimFile, start: FileStart, content: Vec<u8>) -> (str, Vec<u8>) {
+    let word = ""
+    let holds: Vec<u8> = []
+    provide { Wire.Filer(file) } {
+        let client = Client.new()
+        client.options.attempts = 1
+        let device = file_device(.Some(206))
+        word = whole_report(mut client, device, start, content.view_of())
+        holds = held_octets(mut client)
+    }
+    (word, holds)
+}
+
+/// The starts and lengths of the pieces that `frames` carry: what stands before the octets has 15 octets of APDU here.
+priv fn write_frames(move log: std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>>) -> Vec<Vec<u8>> {
+    [frame.clone() for frame in frames_sent(move log) if is_request_for(frame.view_of(), 7)]
+}
+
+test "one piece is written where it was asked to, and at the end with Append" {
+    let log = sent_nothing()
+    provide { Wire.Filer(sim_file(10)), Wire.Recorded(log) } {
+        let client = Client.new()
+        let device = file_device(.Some(206))
+        assert piece_of(mut client, device, file_object(), .At(4), b"abc") == "written at 4"
+        assert piece_of(mut client, device, file_object(), .Append, b"xy") == "written at 10"
+        assert held_octets(mut client) == b"\x00\x01\x02\x03abc\x07\x08\x09xy".to_vec()
+    }
+    assert write_frames(move log).len() == 2
+}
+
+test "records are written by record, one piece or whole" {
+    provide { Wire.Filer(sim_record_file(3)) } {
+        let client = Client.new()
+        let device = file_device(.Some(206))
+        assert record_piece_of(mut client, device, .At(1), [b"b".to_vec()]) == "written at 1"
+        let more: Vec<Vec<u8>> = [b"d".to_vec()]
+        more.push([])
+        assert records_report(mut client, device, .Append, more) == "2 written at 3, accepted 0"
+        assert held_records(mut client) == record_file_after()
+    }
+}
+
+test "a longer content goes in pieces that fit the APDU of the device" {
+    let log = sent_nothing()
+    let content = patterned(500)
+    provide { Wire.Filer(sim_file(0)), Wire.Recorded(log) } {
+        let client = Client.new()
+        let device = file_device(.Some(206))
+        assert whole_report(mut client, device, .At(0), content.view_of()) == "500 written at 0, accepted 0"
+        assert held_octets(mut client) == content
+    }
+    let frames = write_frames(move log)
+    assert frames.len() == 3
+    for frame in frames { assert frame.len() - apdu_start(frame.view_of()) <= 206 }
+}
+
+test "records are never split between requests, and as many go in one as fit" {
+    let log = sent_nothing()
+    let records: Vec<Vec<u8>> = [patterned(80) for _ in 0..5]
+    provide { Wire.Filer(sim_record_file(0)), Wire.Recorded(log) } {
+        let client = Client.new()
+        let device = file_device(.Some(206))
+        assert records_report(mut client, device, .At(0), records) == "5 written at 0, accepted 0"
+        assert held_records(mut client) == records
+    }
+    let frames = write_frames(move log)
+    assert frames.len() == 3
+    for frame in frames { assert frame.len() - apdu_start(frame.view_of()) <= 206 }
+}
+
+test "a piece with no answer stops the write, is not sent again and is Unconfirmed" {
+    for start in [FileStart.At(0), FileStart.Append] {
+        let file = sim_file(0)
+        file.lost_after = 1
+        let (word, holds) = written_whole(file, start, patterned(500))
+        assert word == "186 written at 0, unconfirmed 186"
+        // the piece without an answer was done, and nothing after it was sent
+        assert holds.len() == 372
+    }
+}
+
+/// The writes a client sends for one piece whose answer is lost, with `write_attempts` at 3.
+priv fn sends_without_answer(start: FileStart) -> u64 {
+    let log = sent_nothing()
+    let file = sim_file(0)
+    file.lost_after = 0
+    provide { Wire.Filer(file), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.write_attempts = 3
+        assert piece_of(mut client, file_device(.Some(206)), file_object(), start, b"a") == "unconfirmed"
+    }
+    write_frames(move log).len()
+}
+
+test "a piece with no answer is sent again only when write_attempts says so, and appending never" {
+    assert sends_without_answer(.At(0)) == 3
+    assert sends_without_answer(.Append) == 1
+}
+
+test "a refusal stops the write and says what was written before it" {
+    let file = sim_file(0)
+    file.refused_after = 2
+    let (word, holds) = written_whole(file, .At(0), patterned(500))
+    assert word.starts_with("372 written at 0, refused: ") && word.ends_with(" 128")
+    assert holds.len() == 372
+}
+
+test "an answer that names another position or the other access method does not count" {
+    for spoil in 0..2 {
+        let file = sim_file(10)
+        if spoil == 0 { file.shifted = 1 } else { file.swapped = true }
+        provide { Wire.Filer(file) } {
+            let client = Client.new()
+            let device = file_device(.Some(206))
+            assert piece_of(mut client, device, file_object(), .At(2), b"a").starts_with("the answer cannot be read")
+            assert whole_report(mut client, device, .At(2), b"a") == "0 written, unconfirmed 1"
+        }
+    }
+}
+
+test "nothing is sent for what is not a File, the wildcard or a broadcast, nothing to write, or a request too long for the device" {
+    let log = sent_nothing()
+    provide { Wire.Filer(sim_file(10)), Wire.Recorded(log) } {
+        let client = Client.new()
+        let device = file_device(.Some(206))
+        let broadcast = Device { id: device.id, address: std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse("255.255.255.255") ?? std.sys.Ipv4Addr.UNSPECIFIED, 47808), station: .None, max_apdu: .Some(206) }
+        let out = Error.OutOfRange.show()
+        assert piece_of(mut client, device, object_of(2, 1), .At(0), b"a") == out
+        assert piece_of(mut client, device, object_of(10, 4_194_303), .At(0), b"a") == out
+        assert piece_of(mut client, broadcast, file_object(), .At(0), b"a") == out
+        assert piece_of(mut client, device, file_object(), .At(0), []) == out
+        assert piece_of(mut client, device, file_object(), .At(0), patterned(400).view_of()) == Error.TooLarge.show()
+        assert whole_report(mut client, device, .At(2_147_483_600), patterned(400).view_of()) == out
+        assert records_report(mut client, device, .At(0), [b"a".to_vec(), patterned(300)]) == Error.TooLarge.show()
+        assert whole_report(mut client, broadcast, .At(0), b"a") == out
+    }
+    assert frames_sent(move log).len() == 0
+}
