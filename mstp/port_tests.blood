@@ -1,21 +1,60 @@
 namespace bacnet_mstp
 
+/// A pseudo-terminal of the test's own: opening it makes a new one, whose other end nobody opens. `serial` locks
+/// the file that was opened, which here is the same for all of them: the tests take turns (`own_pty`).
+priv const OWN_PTY: str = "/dev/ptmx"
+priv const TURN_WAIT_NS: u64 = 20_000_000_000
+
+priv fn own_pty(baud: u64) -> OpenPort needs { serial.System, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let end = std.sys.Clock.now() + TURN_WAIT_NS
+    loop {
+        match move (try port_open(Port.serial(OWN_PTY, baud))) {
+            .Ok(open) => return move open
+            .Err(error) => {
+                if error.kind != (std.sys.IoKind.Other { code: std.os.EBUSY }) || std.sys.Clock.now() >= end { fail error.clone() }
+                std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000 })
+            }
+        }
+    }
+}
+
+priv fn memory_line(capacity: u64) -> (OpenPort, PortPeer) needs { serial.System, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let PortPair { port, peer } = memory_port(capacity)
+    match move (try port_open(move port)) {
+        .Ok(open) => (move open, move peer)
+        .Err(error) => {
+            release_peer(move peer)
+            fail error.clone()
+        }
+    }
+}
+
+priv fn open_refusal(path: str) -> Option<(str, std.sys.IoKind)> needs { serial.System, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let port = port_open(Port.serial(path, 38400))?
+        port_close(move port, 0)
+        .None
+    } catch {
+        std.sys.IoError { path: at, kind } => .Some((at.clone(), kind))
+    }
+}
+
 test "what the peer sends is read, and nothing within the time is no error" {
-    provide { std.sys.Host } {
-        let PortPair { port, peer } = memory_port(1)
-        defer port_close(move port)
+    provide { std.sys.Host, serial.System } {
+        let (port, peer) = memory_line(1)?
+        defer port_close(move port, 0)
         defer release_peer(move peer)
         let into = std.bytes.Bytes.new()
-        assert !port_read(port, mut into, 0)?
+        assert !port_read(mut port, mut into, 0)?
         let _ = peer.to_station.try_send([1, 2])
-        assert port_read(port, mut into, 0)?
+        assert port_read(mut port, mut into, 0)?
         assert into.view_of() == [1, 2]
     }
 }
 
-priv fn write_refusal(port: Port) -> Option<std.sys.IoKind> needs { std.sys.Fs } {
+priv fn write_refusal(mut port: OpenPort) -> Option<std.sys.IoKind> needs { serial.System, std.sys.Fs, std.sys.Poll } {
     try {
-        port_write(port, [1])?
+        port_write(mut port, [1])?
         .None
     } catch {
         std.sys.IoError { kind, .. } => .Some(kind)
@@ -23,19 +62,19 @@ priv fn write_refusal(port: Port) -> Option<std.sys.IoKind> needs { std.sys.Fs }
 }
 
 test "a line that takes nothing is an error and not a wait" {
-    provide { std.sys.Host } {
-        let PortPair { port, peer } = memory_port(1)
-        defer port_close(move port)
+    provide { std.sys.Host, serial.System } {
+        let (port, peer) = memory_line(1)?
+        defer port_close(move port, 0)
         defer release_peer(move peer)
-        assert write_refusal(port).is_none()
-        assert write_refusal(port) == .Some(.WouldBlock)
+        assert write_refusal(mut port).is_none()
+        assert write_refusal(mut port) == .Some(.WouldBlock)
     }
 }
 
-priv fn read_fails(port: Port) -> bool needs { std.sys.Fs, std.sys.Poll } {
+priv fn read_fails(mut port: OpenPort) -> bool needs { serial.System, std.sys.Fs, std.sys.Poll } {
     let into = std.bytes.Bytes.new()
     try {
-        let _ = port_read(port, mut into, 0)?
+        let _ = port_read(mut port, mut into, 0)?
         false
     } catch {
         std.sys.IoError { .. } => true
@@ -43,10 +82,74 @@ priv fn read_fails(port: Port) -> bool needs { std.sys.Fs, std.sys.Poll } {
 }
 
 test "a line that is gone is an error" {
-    provide { std.sys.Host } {
-        let PortPair { port, peer } = memory_port(1)
-        defer port_close(move port)
+    provide { std.sys.Host, serial.System } {
+        let (port, peer) = memory_line(1)?
+        defer port_close(move port, 0)
         release_peer(move peer)
-        assert read_fails(port)
+        assert read_fails(mut port)
+    }
+}
+
+test "a port by name that is not there or is no terminal is not opened, and the reason is told with its path" {
+    provide { std.sys.Host, serial.System } {
+        assert open_refusal("/dev/bacnet-mstp-none") == .Some(("/dev/bacnet-mstp-none", .NotFound))
+        assert open_refusal("/dev/null") == .Some(("/dev/null", .Other { code: std.os.ENOTTY }))
+    }
+}
+
+test "each reason for which a port is not used has a kind of its own" {
+    let kinds: Vec<std.sys.IoKind> = [.NotFound, .Denied, .Other { code: std.os.EBUSY }, .Other { code: std.os.ENOTTY }, .Invalid, .UnexpectedEof, .WouldBlock, .Other { code: 71 }]
+    let reasons: Vec<serial.Error> = [.NotFound, .Denied, .InUse, .NotSerial, .Refused { setting: .Speed }, .Disconnected, .WriteTimeout { written: 3 }, .System { code: 71 }]
+    for i in 0..reasons.len() {
+        let told = serial_error("/dev/ttyS9", reasons[i])
+        assert told.kind == kinds[i]
+        assert told.path == "/dev/ttyS9"
+    }
+}
+
+test "a port by name is read within a time and written" {
+    provide { std.sys.Host, serial.System } {
+        let port = own_pty(38400)?
+        defer port_close(move port, 0)
+        let into = std.bytes.Bytes.new()
+        assert !port_read(mut port, mut into, 1_000_000)?
+        assert write_refusal(mut port).is_none()
+    }
+}
+
+/// How often one octet is written to a pseudo-terminal that nobody reads before the line is full, at most.
+priv const MORE_THAN_A_LINE_HOLDS: u64 = 200_000
+
+test "a port by name that takes nothing is an error and not a wait, and its end does not wait either" {
+    provide { std.sys.Host, serial.System } {
+        let port = own_pty(38400)?
+        let refused: Option<std.sys.IoKind> = .None
+        let octets: [u8; 512] = [0x55; 512]
+        for _ in 0..MORE_THAN_A_LINE_HOLDS / 512 {
+            refused = block_refusal(mut port, octets)
+            if refused.is_some() { break }
+        }
+        assert refused == .Some(.WouldBlock)
+        let start = std.sys.Clock.now()
+        port_close(move port, start)
+        assert std.sys.Clock.now() - start < 2_000_000_000
+    }
+}
+
+priv fn block_refusal(mut port: OpenPort, octets: [u8]) -> Option<std.sys.IoKind> needs { serial.System, std.sys.Fs, std.sys.Poll } {
+    try {
+        port_write(mut port, octets)?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind)
+    }
+}
+
+test "the end of a port by name waits until the last frame has had time to leave the adapter" {
+    provide { std.sys.Host, serial.System } {
+        let port = own_pty(9600)?
+        let start = std.sys.Clock.now()
+        port_close(move port, start + 300_000_000)
+        assert std.sys.Clock.now() - start >= 300_000_000 + ADAPTER_HOLD_NS
     }
 }

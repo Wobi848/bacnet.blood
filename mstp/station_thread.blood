@@ -21,9 +21,14 @@ pub struct StationOptions {
     pub echo: bool = false
 }
 
-/// What the thread is started with. It releases all of it when it ends.
+/// What the thread is started with: the port that it opens, and all that it needs to drive it.
 priv linear struct Job {
     priv port: Port
+    priv station: Station
+}
+
+/// The station without its port. The thread releases all of it when it ends.
+priv linear struct Station {
     priv master: Master
     priv options: StationOptions
     priv outgoing: std.sync.Channel<Outbound>
@@ -34,8 +39,13 @@ priv linear struct Job {
 }
 
 priv fn release_job(move job: Job) needs { std.sys.Fs } {
-    let Job { port, master, options, outgoing, delivery, ready, failure, monitor } = move job
-    port_close(move port)
+    let Job { port, station } = move job
+    port_discard(move port)
+    release_station(move station)
+}
+
+priv fn release_station(move station: Station) {
+    let Station { master, options, outgoing, delivery, ready, failure, monitor } = move station
     std.sync.Channel.release(move outgoing)
     std.sync.Sink.release(move ready)
     std.sync.Shared.release_mutex<Option<std.sys.IoError>>(move failure)
@@ -44,26 +54,37 @@ priv fn release_job(move job: Job) needs { std.sys.Fs } {
     release_delivery(move delivery)
 }
 
-priv fn run_station(move job: Job) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn run_station(move job: Job) needs { serial.System, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Job { port, station } = move job
+    match move (try port_open(move port)) {
+        .Ok(open) => drive(move open, move station)
+        .Err(error) => {
+            let _ = station.ready.try_send(.Some(error.clone()))
+            release_station(move station)
+        }
+    }
+}
+
+priv fn drive(move port: OpenPort, move station: Station) needs { serial.System, std.sys.Fs, std.sys.Poll, std.sys.Clock } {
     let started: Option<std.sys.IoError> = .None
     let heard = std.bytes.Bytes.new()
     try {
-        port_prepare(job.port)?
         // a port that cannot be read fails here, while the start still waits
-        let _ = port_read(job.port, mut heard, 0)?
+        let _ = port_read(mut port, mut heard, 0)?
     } catch {
         std.sys.IoError { path, kind } => started = .Some(std.sys.IoError { path: path.clone(), kind })
     }
     let usable = started.is_none()
-    let _ = job.ready.try_send(move started)
+    let _ = station.ready.try_send(move started)
     if usable {
         try {
-            take_part(mut job, mut heard)?
+            take_part(mut station, mut port, mut heard)?
         } catch {
-            std.sys.IoError { path, kind } => record_failure(job.failure, std.sys.IoError { path: path.clone(), kind })
+            std.sys.IoError { path, kind } => record_failure(station.failure, std.sys.IoError { path: path.clone(), kind })
         }
     }
-    release_job(move job)
+    port_close(move port, station.master.sent_until_ns)
+    release_station(move station)
 }
 
 /// Keeps the error that ended the station, for every later call of the layer.
@@ -71,55 +92,55 @@ priv fn record_failure(failure: std.sync.Shared<std.sync.Mutex<Option<std.sys.Io
     std.sync.Shared.with_mutex<Option<std.sys.IoError>, ()>(failure) { mut kept => kept = .Some(error.clone()) }
 }
 
-priv fn take_part(mut job: Job, mut heard: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+priv fn take_part(mut station: Station, mut port: OpenPort, mut heard: std.bytes.Bytes) needs { serial.System, std.sys.Fs, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let started_ns = std.sys.Clock.now()
     let echo = new_echo()
     let backlog = new_backlog()
     let leave_at: Option<u64> = .None
-    if !job.options.listen_only { job.master.join() }
+    if !station.options.listen_only { station.master.join() }
     loop {
         while backlog.waiting.len() < BACKLOG_CAPACITY {
-            let .Ok(next) = move job.outgoing.try_recv() else { break }
+            let .Ok(next) = move station.outgoing.try_recv() else { break }
             backlog.waiting.push(next.clone())
         }
         let now = std.sys.Clock.now()
-        note_dropped(job.monitor, hand_over(mut job.master, mut backlog, now))
-        let step = job.master.wake(now)
-        carry_out(job, mut echo, step, now)?
-        note_station(job.monitor, trunk_state(job.master.status(), in_ring(job.master), job.master.heard_frame, now - started_ns), job.master.token_count_received)
-        if job.outgoing.is_closed() {
+        note_dropped(station.monitor, hand_over(mut station.master, mut backlog, now))
+        let step = station.master.wake(now)
+        carry_out(station, mut port, mut echo, step, now)?
+        note_station(station.monitor, trunk_state(station.master.status(), in_ring(station.master), station.master.heard_frame, now - started_ns), station.master.token_count_received)
+        if station.outgoing.is_closed() {
             if leave_at.is_none() { leave_at = .Some(now + CLOSE_LIMIT_NS) }
-            let done = backlog.waiting.is_empty() && job.outgoing.len() == 0 && !master_busy(job.master)
+            let done = backlog.waiting.is_empty() && station.outgoing.len() == 0 && !master_busy(station.master)
             if done || (leave_at is .Some(limit) && now >= limit) { return }
         }
         let wake = step.wake_at_ns ?? now + LONGEST_WAIT_NS
         heard.clear()
-        let arrived = port_read(job.port, mut heard, std.num.min(wake.saturating_sub(now), LONGEST_WAIT_NS))?
-        if !arrived && !job.options.echo { continue }
+        let arrived = port_read(mut port, mut heard, std.num.min(wake.saturating_sub(now), LONGEST_WAIT_NS))?
+        if !arrived && !station.options.echo { continue }
         let at = std.sys.Clock.now()
         let octets: Vec<u8> = echo_filter(mut echo, heard.view_of(), at)
-        let after = job.master.hear(octets.view_of(), at)
-        carry_out(job, mut echo, after, at)?
+        let after = station.master.hear(octets.view_of(), at)
+        carry_out(station, mut port, mut echo, after, at)?
     }
 }
 
 /// Writes the frame of a step to the port and passes on what it brought.
-priv fn carry_out(job: Job, mut echo: Echo, step: Step, now_ns: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn carry_out(station: Station, mut port: OpenPort, mut echo: Echo, step: Step, now_ns: u64) needs { serial.System, std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
     if step.send is .Some(octets) {
-        if job.options.echo {
-            let on_the_line = bit_times_ns(octets.len() * BITS_PER_OCTET, job.master.settings.baud)
+        if station.options.echo {
+            let on_the_line = bit_times_ns(octets.len() * BITS_PER_OCTET, station.master.settings.baud)
             echo_sent(mut echo, octets.view_of(), now_ns + on_the_line + ECHO_LATENCY_NS)
         }
-        port_write(job.port, octets.view_of())?
+        port_write(mut port, octets.view_of())?
     }
     for event in step.events {
         match event {
             .Data { source, data, .. } => {
                 let datagram = bacnet.Datagram { from: address_of(source), frame: datagram_of(data.view_of()) }
-                if deliver(job.delivery, move datagram) { note_dropped(job.monitor, 1) }
+                if deliver(station.delivery, move datagram) { note_dropped(station.monitor, 1) }
             }
             .AddressInUse => {
-                note_station(job.monitor, .AddressInUse, job.master.token_count_received)
+                note_station(station.monitor, .AddressInUse, station.master.token_count_received)
                 fail std.sys.IoError { path: "another station has this MS/TP address", kind: .Other { code: std.os.EADDRINUSE } }
             }
         }

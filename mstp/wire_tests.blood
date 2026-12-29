@@ -73,7 +73,7 @@ priv fn kind_of_failure(error: std.sys.IoError) -> std.sys.IoKind {
 }
 
 test "data expecting a reply when the NPDU says so, else not, and what the peer sends arrives" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let peer = new_peer(PEER)?
         let PortPair { port, peer: line } = memory_port(64)
         defer release_peer(move line)
@@ -102,7 +102,7 @@ test "data expecting a reply when the NPDU says so, else not, and what the peer 
 }
 
 test "an answer to a request goes as the reply when in time, else as data with the token" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let peer = new_peer(PEER)?
         let PortPair { port, peer: line } = memory_port(64)
         defer release_peer(move line)
@@ -148,7 +148,7 @@ priv fn receive_refusal(timeout_ns: u64) -> Option<std.sys.IoKind> needs { bacne
 }
 
 test "a station that only listens sends nothing, not even to a poll" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let peer = new_peer(PEER)?
         let PortPair { port, peer: line } = memory_port(64)
         defer release_peer(move line)
@@ -165,7 +165,7 @@ test "a station that only listens sends nothing, not even to a poll" {
 }
 
 /// How the layer fares on a trunk whose adapter echoes: what receive says, and the state.
-priv fn on_an_echoing_line(echo: bool) -> (Option<std.sys.IoKind>, TrunkState) needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, BadSettings } {
+priv fn on_an_echoing_line(echo: bool) -> (Option<std.sys.IoKind>, TrunkState) needs { serial.System, std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, BadSettings } {
     let peer = new_peer(PEER)?
     peer.echoes = true
     let PortPair { port, peer: line } = memory_port(64)
@@ -183,7 +183,7 @@ priv fn on_an_echoing_line(echo: bool) -> (Option<std.sys.IoKind>, TrunkState) n
 }
 
 test "the echo is taken out when the caller says that the adapter echoes" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let (refused, state) = on_an_echoing_line(true)?
         assert refused.is_none()
         assert state == .Joined
@@ -191,7 +191,7 @@ test "the echo is taken out when the caller says that the adapter echoes" {
 }
 
 test "without that the own echo looks like a second station" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let (refused, state) = on_an_echoing_line(false)?
         assert refused == .Some(.Other { code: std.os.EADDRINUSE })
         assert state == .AddressInUse
@@ -199,7 +199,7 @@ test "without that the own echo looks like a second station" {
 }
 
 test "a second station with the address is told by receive, send and the monitor" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let PortPair { port, peer: line } = memory_port(64)
         defer release_peer(move line)
         let monitor = Monitor.new()
@@ -215,7 +215,7 @@ test "a second station with the address is told by receive, send and the monitor
 }
 
 test "a trunk without another station is a state of its own" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let PortPair { port, peer: line } = memory_port(0)
         defer release_peer(move line)
         let monitor = Monitor.new()

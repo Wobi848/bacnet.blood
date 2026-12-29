@@ -1,11 +1,26 @@
-/// The serial port as the station's thread sees it: read what arrived within a time, write, close. This is the
-/// only file that knows what a port is, so another kind of port (the planned package `serial`) goes in here.
-/// Today: a descriptor that is already open and set, and a port in memory for the tests.
+/// The serial port as the station's thread sees it: open, read what arrived within a time, write, close. This is the
+/// only file that knows what a port is. Three kinds: a port of the package `serial`, named by path and speed, a
+/// descriptor that is already open and set, and a port in memory for the tests.
 namespace bacnet_mstp
 
 priv const PORT_TOKEN: u64 = 1
+/// How long a port of `serial` may take nothing before a write fails: a line that takes nothing must not hold the
+/// station.
+priv const WRITE_LIMIT_NS: u64 = 10_000_000
+/// How much longer than its speed says an adapter may hold the end of a frame (about 70 ms were measured at 9600
+/// baud).
+priv const ADAPTER_HOLD_NS: u64 = 100_000_000
 
+/// A port that the caller names. It can be given to another thread; the station's thread opens it.
 pub linear enum Port {
+    Serial { path: str, baud: u64 }
+    Descriptor(std.os.Fd)
+    Memory { incoming: std.sync.Channel<Vec<u8>>, outgoing: std.sync.Sink<Vec<u8>> }
+}
+
+/// The port that the station drives. An open `serial.Port` cannot be moved to another thread, so it is opened here.
+priv linear enum OpenPort {
+    Serial { line: serial.Port, path: str }
     Descriptor(std.os.Fd)
     Memory { incoming: std.sync.Channel<Vec<u8>>, outgoing: std.sync.Sink<Vec<u8>> }
 }
@@ -19,6 +34,12 @@ priv linear struct PortPeer {
 priv linear struct PortPair {
     priv port: Port
     priv peer: PortPeer
+}
+
+/// The serial port at `path` (such as `/dev/ttyUSB0`) at `baud` bits per second, 8N1, which the station opens and
+/// sets itself. `baud` is the speed of the station's `Settings`; with another one the start fails.
+pub fn Port.serial(path: str, baud: u64) -> Port {
+    Port.Serial { path: path.clone(), baud }
 }
 
 /// A serial device that the caller has opened for reading and writing and set to its speed, raw mode and
@@ -43,19 +64,81 @@ priv fn release_peer(move peer: PortPeer) {
     std.sync.Channel.release(move from_station)
 }
 
-/// Makes the port ready for a station that must never wait for it.
-priv fn port_prepare(port: Port) needs { std.sys.Net } fails { std.sys.IoError } {
+/// Whether the port can carry a station that counts its times with `baud`.
+priv fn port_has_speed(port: Port, baud: u64) -> bool {
     match port {
-        .Descriptor(fd) => std.sys.Net.set_nonblocking(fd, true)?
-        .Memory { .. } => {}
+        .Serial { baud: of_port, .. } => of_port == baud
+        .Descriptor(_) | .Memory { .. } => true
     }
 }
 
+/// Closes a port that was never opened by the station.
+priv fn port_discard(move port: Port) needs { std.sys.Fs } {
+    match move port {
+        .Serial { .. } => {}
+        .Descriptor(fd) => std.sys.Fs.close_quiet(move fd)
+        .Memory { incoming, outgoing } => release_memory(move incoming, move outgoing)
+    }
+}
+
+/// Makes the port ready for a station that must never wait for it. A port that cannot be used is closed.
+priv fn port_open(move port: Port) -> OpenPort needs { serial.System, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    match move port {
+        .Serial { path, baud } => open_serial(path, baud)?
+        .Descriptor(fd) => {
+            errdefer std.sys.Fs.close_quiet(move fd)
+            std.sys.Net.set_nonblocking(fd, true)?
+            OpenPort.Descriptor(move fd)
+        }
+        .Memory { incoming, outgoing } => OpenPort.Memory { incoming: move incoming, outgoing: move outgoing }
+    }
+}
+
+priv fn open_serial(path: str, baud: u64) -> OpenPort needs { serial.System, std.sys.Poll } fails { std.sys.IoError } {
+    try {
+        let line = serial.open(path, serial.Settings { baud: baud.to_u32() })?
+        OpenPort.Serial { line: move line, path: path.clone() }
+    } catch { error => fail serial_error(path, error) }
+}
+
+/// What `serial` says, as the error of the layer: the kind tells the reason, the path the port.
+priv fn serial_error(path: str, error: serial.Error) -> std.sys.IoError {
+    let kind: std.sys.IoKind = match error {
+        .NotFound => .NotFound
+        .Denied => .Denied
+        .InUse => .Other { code: std.os.EBUSY }
+        .NotSerial => .Other { code: std.os.ENOTTY }
+        .Refused { .. } => .Invalid
+        .Disconnected => .UnexpectedEof
+        .WriteTimeout { .. } => .WouldBlock
+        .System { code } => .Other { code }
+    }
+    std.sys.IoError { path: path.clone(), kind }
+}
+
 /// Appends what arrived to `into`; false when nothing arrives for `timeout_ns`. Fails when the line is gone.
-priv fn port_read(port: Port, mut into: std.bytes.Bytes, timeout_ns: u64) -> bool needs { std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
-    match port {
-        .Descriptor(fd) => read_descriptor(fd, mut into, timeout_ns)?
-        .Memory { incoming, .. } => read_memory(incoming, mut into, timeout_ns)?
+priv fn port_read(mut port: OpenPort, mut into: std.bytes.Bytes, timeout_ns: u64) -> bool needs { serial.System, std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    // a `serial.Port` is changed by a read, and `match` cannot change what it looks at: take it out, put it back
+    match move port {
+        .Serial { line, path } => {
+            let own = move line
+            let read = try own.read(mut into, timeout_ns)
+            port = OpenPort.Serial { line: move own, path: path.clone() }
+            match read {
+                .Ok(count) => count > 0
+                .Err(error) => fail serial_error(path, error)
+            }
+        }
+        .Descriptor(fd) => {
+            let read = try read_descriptor(fd, mut into, timeout_ns)
+            port = OpenPort.Descriptor(move fd)
+            read?
+        }
+        .Memory { incoming, outgoing } => {
+            let read = try read_memory(incoming, mut into, timeout_ns)
+            port = OpenPort.Memory { incoming: move incoming, outgoing: move outgoing }
+            read?
+        }
     }
 }
 
@@ -84,23 +167,59 @@ priv fn read_memory(incoming: std.sync.Channel<Vec<u8>>, mut into: std.bytes.Byt
 
 /// Writes all of `octets` at once, or fails: a line that takes nothing must not hold the station. A part of a
 /// frame may have gone out then.
-priv fn port_write(port: Port, octets: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    match port {
-        .Descriptor(fd) => std.sys.Fs.write_all(fd, octets)?
-        .Memory { outgoing, .. } => match outgoing.try_send(octets.to_vec()) {
-            .Ok(_) => {}
-            .Err(.Full { .. }) => fail std.sys.IoError { path: "the serial port takes nothing", kind: .WouldBlock }
-            .Err(.Closed { .. }) => fail std.sys.IoError { path: "the serial port was closed", kind: .BrokenPipe }
+priv fn port_write(mut port: OpenPort, octets: [u8]) needs { serial.System, std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    match move port {
+        .Serial { line, path } => {
+            let own = move line
+            let written = try own.write(octets, WRITE_LIMIT_NS)
+            port = OpenPort.Serial { line: move own, path: path.clone() }
+            if written is .Err(error) { fail serial_error(path, error) }
+        }
+        .Descriptor(fd) => {
+            let written = try std.sys.Fs.write_all(fd, octets)
+            port = OpenPort.Descriptor(move fd)
+            written?
+        }
+        .Memory { incoming, outgoing } => {
+            let written = try write_memory(outgoing, octets)
+            port = OpenPort.Memory { incoming: move incoming, outgoing: move outgoing }
+            written?
         }
     }
 }
 
-priv fn port_close(move port: Port) needs { std.sys.Fs } {
-    match move port {
-        .Descriptor(fd) => std.sys.Fs.close_quiet(move fd)
-        .Memory { incoming, outgoing } => {
-            std.sync.Sink.release(move outgoing)
-            std.sync.Channel.release(move incoming)
-        }
+priv fn write_memory(outgoing: std.sync.Sink<Vec<u8>>, octets: [u8]) fails { std.sys.IoError } {
+    match outgoing.try_send(octets.to_vec()) {
+        .Ok(_) => {}
+        .Err(.Full { .. }) => fail std.sys.IoError { path: "the serial port takes nothing", kind: .WouldBlock }
+        .Err(.Closed { .. }) => fail std.sys.IoError { path: "the serial port was closed", kind: .BrokenPipe }
     }
+}
+
+/// Closes the port. `sent_until_ns` is when the last frame has left, counted from its length and the speed
+/// (`drain` returns early with adapters, and has no limit).
+priv fn port_close(move port: OpenPort, sent_until_ns: u64) needs { serial.System, std.sys.Fs, std.sys.Poll, std.sys.Clock } {
+    match move port {
+        .Serial { line, .. } => close_serial(move line, sent_until_ns)
+        .Descriptor(fd) => std.sys.Fs.close_quiet(move fd)
+        .Memory { incoming, outgoing } => release_memory(move incoming, move outgoing)
+    }
+}
+
+/// What is still not sent once the last frame has had its time is dropped, or the close would wait for an adapter
+/// that takes nothing. Drivers that cannot drop it (`ch341`) wait for the kernel's own limit all the same.
+priv fn close_serial(move line: serial.Port, sent_until_ns: u64) needs { serial.System, std.sys.Poll, std.sys.Clock } {
+    let left_at = sent_until_ns.saturating_add(ADAPTER_HOLD_NS)
+    let wait_ns = left_at.saturating_sub(std.sys.Clock.now())
+    std.sys.Clock.sleep(std.time.Duration { ns: wait_ns.to_i64() })
+    // An error changes nothing: the port is closed next.
+    match try line.discard_output() {
+        .Ok(_) | .Err(_) => {}
+    }
+    line.close()
+}
+
+priv fn release_memory(move incoming: std.sync.Channel<Vec<u8>>, move outgoing: std.sync.Sink<Vec<u8>>) {
+    std.sync.Sink.release(move outgoing)
+    std.sync.Channel.release(move incoming)
 }

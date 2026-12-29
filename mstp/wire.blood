@@ -19,13 +19,15 @@ priv linear struct Link {
     priv monitor: Monitor
 }
 
-/// The station on the open serial `port`, which the layer closes. `monitor` tells what the station sees.
+/// The station on the serial `port`, which the layer closes. `monitor` tells what the station sees.
 ///
-/// It fails at the start on settings out of their range and on a port that cannot be used. Later `send` and
+/// It fails at the start on settings out of their range (also a `Port.serial` of another speed) and on a port that
+/// cannot be opened or used; the kind of that `IoError` tells the reason (docs/mstp.md). Later `send` and
 /// `receive` fail when the port fails, takes nothing or is gone, and with the kind
 /// `.Other { code: std.os.EADDRINUSE }` when another station has the address. The end of the layer sends what
-/// waits and passes the token on, within a second.
-pub layer Mstp(move port: Port, settings: Settings, options: StationOptions, monitor: view Monitor): bacnet.Wire needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, BadSettings } {
+/// waits and passes the token on, within a second; then it closes the port (docs/mstp.md says how long that can
+/// take).
+pub layer Mstp(move port: Port, settings: Settings, options: StationOptions, monitor: view Monitor): bacnet.Wire needs { serial.System, std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, BadSettings } {
     let link: Link = start(move port, settings, options, monitor)?
     defer stop(move link)
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
@@ -57,20 +59,24 @@ pub layer Mstp(move port: Port, settings: Settings, options: StationOptions, mon
 }
 
 /// Starts the thread and waits until it has tried the port.
-priv fn start(move port: Port, settings: Settings, options: StationOptions, monitor: Monitor) -> Link needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, BadSettings } {
+priv fn start(move port: Port, settings: Settings, options: StationOptions, monitor: Monitor) -> Link needs { serial.System, std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, BadSettings } {
     let master: Master = match try Master.new(settings, std.sys.Clock.now()) {
         .Ok(made) => made
         .Err(bad) => {
-            port_close(move port)
+            port_discard(move port)
             fail bad
         }
+    }
+    if !port_has_speed(port, settings.baud) {
+        port_discard(move port)
+        fail BadSettings.Baud
     }
     let outgoing: std.sync.Channel<Outbound> = std.sync.Channel.new(OUTGOING_CAPACITY)
     let InboxEnds { inbox, delivery } = new_inbox(INCOMING_CAPACITY)
     let ready: std.sync.Channel<Option<std.sys.IoError>> = std.sync.Channel.new(1)
     let failure = std.sync.Shared.new_mutex<Option<std.sys.IoError>>(.None)
     let sink = outgoing.sink()
-    let job = Job { port: move port, master: move master, options, outgoing: move outgoing, delivery: move delivery, ready: ready.sink(), failure: failure.share(), monitor: monitor.share() }
+    let job = Job { port: move port, station: Station { master: move master, options, outgoing: move outgoing, delivery: move delivery, ready: ready.sink(), failure: failure.share(), monitor: monitor.share() } }
     let thread: std.sys.Thread<()> = match std.sys.Thread.spawn(move job, { move j => run_station(move j) }) {
         .Ok(started) => move started
         .Err(refused) => {

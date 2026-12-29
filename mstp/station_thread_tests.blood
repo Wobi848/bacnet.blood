@@ -1,7 +1,7 @@
 /// The life of the station's thread: its start, its end and the faults of its port, through the layer that starts it.
 namespace bacnet_mstp
 
-priv fn start_refusal(move port: Port, settings: Settings) -> str needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn start_refusal(move port: Port, settings: Settings) -> str needs { serial.System, std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let monitor = Monitor.new()
     defer monitor.release()
     try {
@@ -14,7 +14,7 @@ priv fn start_refusal(move port: Port, settings: Settings) -> str needs { std.sy
 }
 
 test "a port that fails, and settings out of range, fail the start" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let null = std.sys.Fs.open("/dev/null", .ReadWrite)?
         assert start_refusal(Port.descriptor(move null), station_settings()) == "port"
         let PortPair { port, peer: line } = memory_port(1)
@@ -26,6 +26,26 @@ test "a port that fails, and settings out of range, fail the start" {
     }
 }
 
+test "a port by name is opened by the thread of the station: one that cannot be opened fails the start" {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
+        assert start_refusal(Port.serial("/dev/bacnet-mstp-none", 38400), station_settings()) == "port"
+        assert start_refusal(Port.serial("/dev/null", 38400), station_settings()) == "port"
+        // the speed of the port is not the one the station counts its times with
+        assert start_refusal(Port.serial(OWN_PTY, 9600), station_settings()) == "settings"
+        assert start_on_own_pty() == "started"
+    }
+}
+
+/// The start on a pseudo-terminal of the test's own, once no other test holds one (`own_pty`).
+priv fn start_on_own_pty() -> str needs { serial.System, std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let end = std.sys.Clock.now() + TURN_WAIT_NS
+    loop {
+        let outcome = start_refusal(Port.serial(OWN_PTY, 38400), station_settings())
+        if outcome != "port" || std.sys.Clock.now() >= end { return outcome }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000 })
+    }
+}
+
 priv fn release_plugged(move plugged: Option<PortPeer>) {
     match move plugged {
         .Some(line) => release_peer(move line)
@@ -34,7 +54,7 @@ priv fn release_plugged(move plugged: Option<PortPeer>) {
 }
 
 test "a port that is unplugged is told by receive and send" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let monitor = Monitor.new()
         defer monitor.release()
         let PortPair { port, peer: line } = memory_port(64)
@@ -50,7 +70,7 @@ test "a port that is unplugged is told by receive and send" {
 }
 
 test "a line that takes nothing ends the station with an error, and the layer ends" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         // nobody reads: the second frame of the station finds no room
         let PortPair { port, peer: line } = memory_port(1)
         defer release_peer(move line)
@@ -63,7 +83,7 @@ test "a line that takes nothing ends the station with an error, and the layer en
 }
 
 test "the end of the layer sends what waits" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let PortPair { port, peer: line } = memory_port(1024)
         defer release_peer(move line)
         let monitor = Monitor.new()
