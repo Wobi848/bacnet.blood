@@ -1,4 +1,4 @@
-/// The `read` command: the objects of a device, with their names and present values.
+/// The `read` command: the objects of a device, with their names and present values, and the value in words.
 namespace bacnet_reader
 
 priv fn list_objects(address: str, bind: str, port: u16, batch: Option<u64>, one_by_one: bool, max_apdu: Option<u64>) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
@@ -25,7 +25,7 @@ priv fn list_in_few_requests(mut client: bacnet.Client, device: bacnet.Device, b
     // line by line as the batches come, so a device that stops answering has shown what it gave
     let cursor = bacnet.EntryCursor.new(list.objects.clone())
     while !cursor.is_finished() {
-        for entry in client.read_next_entries(device, mut cursor, batch)? { write_entry(entry)? }
+        write_entries(mut client, device, client.read_next_entries(device, mut cursor, batch)?)?
     }
     list.objects.len()
 }
@@ -39,13 +39,59 @@ priv fn report_list_progress(list: bacnet.ListCursor) needs { std.sys.Stdio } {
 /// One request for the length, one for each index, two for each object.
 priv fn list_one_by_one(mut client: bacnet.Client, device: bacnet.Device) -> u64 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     let count = client.count_objects(device)?
-    for index in 1..=count { write_entry(client.read_entry(device, index.to_u32())?)? }
+    for index in 1..=count { write_entries(mut client, device, [client.read_entry(device, index.to_u32())?])? }
     count
 }
 
-priv fn write_entry(entry: bacnet.Entry) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    report_problems(entry.problems)
-    if entry.object is .Some(object) {
-        write_row([object.show(), (entry.name ?? "").clone(), bacnet.Value.show_list(entry.present_value)])?
+/// The unit of an analog object, as the symbol a person reads.
+priv struct Unit {
+    object: bacnet.ObjectId
+    symbol: str
+}
+
+/// The object types that have units: analog input, analog output and analog value.
+priv fn has_units(kind: u32) -> bool {
+    kind <= 2
+}
+
+/// The units of the analog objects among `entries`, read with one request.
+priv fn read_units(mut client: bacnet.Client, device: bacnet.Device, entries: Vec<bacnet.Entry>) -> Vec<Unit> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let specs: Vec<bacnet.ReadSpec> = []
+    for entry in entries {
+        if entry.object is .Some(object) && has_units(object.kind()) {
+            specs.push(bacnet.ReadSpec { object, properties: [bacnet.PropertyRef { property: bacnet.PROPERTY_UNITS, index: .None }] })
+        }
+    }
+    let units: Vec<Unit> = []
+    if specs.len() == 0 { return units }
+    for found in client.read_many(device, specs)? {
+        for result in found.results {
+            if result.outcome is .Values(values) && values.len() == 1 && values[0] is .Enumerated(number) {
+                units.push(Unit { object: found.object, symbol: bacnet.unit_symbol(number) })
+            }
+        }
+    }
+    units
+}
+
+/// The present value as a person reads it: the states by name, and the unit behind a number.
+priv fn words_of(entry: bacnet.Entry, object: bacnet.ObjectId, units: Vec<Unit>) -> str {
+    let words = bacnet.Value.show_property_list(entry.present_value, object.kind(), bacnet.PROPERTY_PRESENT_VALUE)
+    if words == "" { return words }
+    for unit in units {
+        if unit.object == object && unit.symbol != "" { return "$words ${unit.symbol}" }
+    }
+    words
+}
+
+/// A line for each entry: the object, the name, the present value, and the present value in words (the first three
+/// are what the reader always wrote; scripts read those).
+priv fn write_entries(mut client: bacnet.Client, device: bacnet.Device, entries: Vec<bacnet.Entry>) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let units = read_units(mut client, device, entries)?
+    for entry in entries {
+        report_problems(entry.problems)
+        if entry.object is .Some(object) {
+            write_row([object.show(), (entry.name ?? "").clone(), bacnet.Value.show_list(entry.present_value), words_of(entry, object, units)])?
+        }
     }
 }

@@ -98,7 +98,7 @@ pub enum Command {
         value: str
         @cli.Command(help: "Priority 1 (highest) to 16, for an object with a priority array; leave it out for one without (an object with one takes that as priority 16)")
         priority: Option<u8>
-        @cli.Command(help: "The property: a number, or present-value", default: "present-value")
+        @cli.Command(help: "The property: its name in the standard (present-value, relinquish-default, units) or its number", default: "present-value")
         property: str
         @cli.Command(help: "Really write. Without it nothing is written: the command reads and says what it would write")
         yes: bool
