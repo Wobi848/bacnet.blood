@@ -38,6 +38,12 @@ test "a server sends ten I-Am and I-Have in a second, announcements among them" 
         assert (try server.announce()) is .Ok(_)
     }
     assert frames_sent(move log).is_empty()
-    // a read is still answered: the two bounds are apart, as long as the hundred are not used up
-    assert ask(server, server_frame(0x0a, 4, READ_AI1).view_of()) is .Some(_)
+    // searches that are not answered take nothing of the hundred: ninety reads are still answered
+    for _ in 0..200u64 { assert ask(server, who_is.view_of()) is .None }
+    let read = server_frame(0x0a, 4, READ_AI1)
+    let reads: u64 = 0
+    for _ in 0..100u64 {
+        if ask(server, read.view_of()) is .Some(_) { reads += 1 }
+    }
+    assert reads == 90
 }

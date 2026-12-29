@@ -61,7 +61,7 @@ test "a server needs an instance, a name and a maximum APDU that can be used" {
             assert false }
         .Err(error) => assert error is .OutOfRange
     }
-    for octets in [49u64, 1477] {
+    for octets in [49u64, 100, 1477] {
         let options = server_options()
         options.max_apdu = octets
         match move try Server.new(options) {
@@ -192,10 +192,15 @@ test "acknowledgements, answers and notifications of clock and value are left al
 }
 
 test "beside a client the server leaves the notifications that are meant for it" {
-    let server = plant_server()?
+    let options = server_options()
+    options.max_apdu = 50
+    let server = Server.new(options)?
     defer Server.close(move server)
-    for service in [1u8, 2] {
-        let frame = server_frame(0x0a, 4, [0x00, 0x05, 0x02, service, 0x09, 0x00])
+    // the client may take more than the server does, so a long one is left alone too
+    for (service, length) in [(1u8, 0u64), (2, 0), (1, 100), (2, 100)] {
+        let apdu: Vec<u8> = [0x00, 0x05, 0x02, service, 0x09, 0x00]
+        for _ in 0..length { apdu.push(0) }
+        let frame = server_frame(0x0a, 4, apdu.view_of())
         let layered = std.sync.Shared.with_mutex<ServerState, Option<Outgoing>>(server.state) { mut state => server_answer(mut state, address_of(10), frame.view_of(), 0, true) }
         assert layered is .None
         assert ask(server, frame.view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { .. }

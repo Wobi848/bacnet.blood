@@ -24,7 +24,7 @@ pub struct ServerOptions {
     pub address: std.sys.SocketAddr
     /// Where an I-Am that is broadcast goes, the broadcast address of the subnet or 255.255.255.255.
     pub broadcast: std.sys.SocketAddr
-    /// The largest APDU the server takes and sends, 50 to 1476; less on a network that is smaller, as MS/TP (480).
+    /// The largest APDU the server takes and sends: 50, 128, 206, 480, 1024 or 1476 (the sizes of clause 20.1.2.5); less on a network that is smaller, as MS/TP (480).
     pub max_apdu: u64 = MAX_APDU_OCTETS
 }
 
@@ -45,15 +45,23 @@ pub linear struct Server {
 }
 
 /// A device without objects. It fails with `Error.OutOfRange` for an instance above 4,194,302, a name that is empty, a
-/// text above 255 octets and a `max_apdu` that is not 50 to 1476.
+/// text above 255 octets and a `max_apdu` that is none of its sizes.
 pub fn Server.new(options: ServerOptions) -> Server fails { Error } {
     if options.instance >= MAX_OBJECT_INSTANCE || options.name.is_empty() { fail Error.OutOfRange }
     for text in [options.name.clone(), options.vendor_name.clone(), options.model_name.clone(), options.firmware_revision.clone(), options.application_software_version.clone(), options.description.clone()] {
         if text.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
     }
-    if options.max_apdu < MIN_APDU_OCTETS || options.max_apdu > MAX_APDU_OCTETS { fail Error.OutOfRange }
+    if !is_apdu_size(options.max_apdu) { fail Error.OutOfRange }
     let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND) }
     Server { state: std.sync.Shared.new_mutex<ServerState>(state) }
+}
+
+/// Whether a request or an I-Am can name `octets` as the size of an APDU.
+priv fn is_apdu_size(octets: u64) -> bool {
+    for size in APDU_SIZES {
+        if size == octets { return true }
+    }
+    false
 }
 
 /// Ends the server and frees what it holds.
@@ -101,7 +109,7 @@ pub fn Server.set_value(server: Server, object: ObjectId, value: Value) fails { 
 pub fn Server.announce(server: Server) needs { Wire } fails { std.sys.IoError } {
     let now = Wire.now()
     let outgoing = std.sync.Shared.with_mutex<ServerState, Option<Outgoing>>(server.state) { mut state =>
-        if !rate_allows(mut state.replies, now) || !rate_allows(mut state.announcements, now) { return .None }
+        if !rate_allows(mut state.announcements, now) || !rate_allows(mut state.replies, now) { return .None }
         .Some(Outgoing { to: state.options.broadcast, frame: i_am_of(state, .Broadcast, .None) })
     }
     if outgoing is .Some(datagram) { Wire.send(datagram.to, datagram.frame.view_of())? }

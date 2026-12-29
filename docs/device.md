@@ -60,7 +60,8 @@ ConfirmedEventNotification are left to the client. A client cannot talk to the s
 A datagram of more than 1500 octets is dropped, as are one from the server's own address or a broadcast address and one from a station behind a router whose
 address is longer than 7 octets. A
 confirmed request that was broadcast or forwarded by a BBMD is not answered. At most 100 datagrams are sent in a
-second, ten of them I-Am and I-Have; the rest are dropped. No request is kept: each is answered before the next is
+second, ten of them I-Am and I-Have; the rest are dropped. These bounds hold for all senders together: they keep the
+server from flooding others, but **one sender that floods it can use them up**, and nobody else is answered then. No request is kept: each is answered before the next is
 read, and an answer is given up as soon as it is too long.
 
 No conformance is claimed: nothing is tested by a laboratory, and the lists of properties were not compared with

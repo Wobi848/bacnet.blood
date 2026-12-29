@@ -35,7 +35,7 @@ priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [
     }
     if request.asked is .WhoIs { .. } || request.asked is .WhoHas { .. } {
         let .Some(found) = search_answer(state, request, asker) else { return .None }
-        if !rate_allows(mut state.replies, now) || !rate_allows(mut state.announcements, now) { return .None }
+        if !rate_allows(mut state.announcements, now) || !rate_allows(mut state.replies, now) { return .None }
         return .Some(found)
     }
     // a confirmed request comes to one device only: never by broadcast, never through a BBMD
@@ -49,12 +49,12 @@ priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [
 priv fn confirmed_answer(state: ServerState, request: ServedRequest, layered: bool) -> Option<Vec<u8>> {
     let too_long = request.apdu_octets > state.options.max_apdu
     match request.asked {
+        .Unrecognized { service } if layered && (service == CONFIRMED_COV_NOTIFICATION || service == CONFIRMED_EVENT_NOTIFICATION_SERVICE) => .None
         .Read { .. } | .ReadMany(_) | .Write(_) | .WriteMany(_) | .Subscribe(_) | .Unrecognized { .. } | .SegmentedRequest if too_long => {
             .Some(reject_frame(request.source, request.invoke, REJECT_REASON_BUFFER_OVERFLOW))
         }
         .Read { object, property, index } => .Some(read_answer(state, request, object, property, index))
         .ReadMany(specs) => .Some(read_many_answer(state, request, specs))
-        .Unrecognized { service } if layered && (service == CONFIRMED_COV_NOTIFICATION || service == CONFIRMED_EVENT_NOTIFICATION_SERVICE) => .None
         .Write(_) | .WriteMany(_) | .Subscribe(_) | .Unrecognized { .. } => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
         .SegmentedRequest => .Some(abort_frame(request.source, request.invoke, ABORT_REASON_SEGMENTATION_NOT_SUPPORTED))
         _ => .None
