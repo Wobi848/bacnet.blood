@@ -6,10 +6,21 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ### New
 
-- **A program can be a BACnet device** that others find and read ([being a device](docs/device.md)): `Server`, `ServerOptions` and
-  `ServerObject` (Analog and Binary Input, Output and Value) answer Who-Is, Who-Has, ReadProperty and ReadPropertyMultiple, with
-  bounds against floods. Nothing can be written or subscribed yet. `Wire.Serving` puts the server beside a client of the same
-  program. `examples/device` is a small program around it.
+- **A program can be a BACnet device** ([being a device](docs/device.md)) that others find, read, write and follow: `Server` with
+  `ServerOptions` and `ServerObject` (Analog and Binary Input, Output and Value) answers Who-Is, Who-Has, ReadProperty and
+  ReadPropertyMultiple, with bounds against floods. `examples/device` is a small program around it.
+- **Written**, only where the program allows it (`ServerObject.writable`, with `lowest` and `highest`): WriteProperty of the
+  Present_Value, for outputs with the priority array and its release. `Server.serve` hands each accepted write to the program as
+  a `ServerWrite`. **BACnet/IP has no authentication: anyone who reaches the port can write what is writable.**
+- **Followed**: SubscribeCOV, confirmed and unconfirmed, with a COV_Increment, for at most eight hours unless
+  `ServerOptions.endless_subscriptions` says otherwise; at most 32 subscriptions.
+- `Wire.Serving` puts the server beside a client of the same program.
+
+### Known limits
+
+- Tried against bacnetio and the client programs of bacnet-stack 1.8.0, never with real equipment or a building management system.
+- The lists of properties were not compared with the text of the standard; no conformance is claimed.
+- No segmentation, WritePropertyMultiple, SubscribeCOVProperty, alarms or schedules in the server.
 
 ## 0.4.1 - two faults of receiving and sending
 

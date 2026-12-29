@@ -9,7 +9,7 @@ A BACnet client library written entirely in [Blood](https://github.com/anomalyco
 an example. In the long run a complete BACnet browser in Blood is to be built on it, using only the
 public interface; that is not planned yet.
 
-Not goals for now: being a BACnet device (server objects), a port of another library, use on real
+Not goals for now: a port of another library, use on real
 plants while Blood is pre-alpha.
 
 ## Decisions
@@ -49,7 +49,7 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | 0.2.0 | Writing, COV, alarms, logs, schedules, setting the time, names, `bacnet.Fake` | done |
 | **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done |
 | **0.4.0 MS/TP, files, managing a device** | devices on an RS-485 trunk; reading and writing files; restart, silencing, backup and restore, creating and deleting objects, single list elements | done; [open points](#040-mstp-files-managing-a-device) |
-| **0.5.0 Being a device** | offering values of one's own to the network | planned |
+| **0.5.0 Being a device** | offering values of one's own to the network: found, read, written where allowed, followed | done, not released |
 | 0.6.0 IPv6 | BACnet/IPv6 (annex U) | planned |
 | 1.0.0 | a stable public interface | a long way off: only when everything is finished and tested ([conditions](#before-100)) |
 
@@ -107,12 +107,11 @@ Open:
 
 ### 0.5.0 Being a device
 
-A plan of its own comes first. The first step is small: a device object and a few values that others can find, read and follow; writing
-to it only where the program allows it. `bacnet.Fake` is not that: it answers only what a client of this library asks, in
-memory, and opens nothing. What `Fake` knows about answering is reused where it fits.
+Done ([being a device](device.md); the [plan](device-plan.md) has the reasons): a device object and analog and binary points that others find,
+read, write only where the program allows it, and follow. `bacnet.Fake` is not that: it is test equipment in memory.
 
-The plan is in [being a device](device-plan.md): first the parsers and frames move out of `Fake`, then a device that is found and
-read, then writing and SubscribeCOV.
+Open: comparing the lists of properties with the text of clause 12, multi-state objects, WritePropertyMultiple and SubscribeCOVProperty in
+the server.
 
 ### 0.6.0 IPv6
 

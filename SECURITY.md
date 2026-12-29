@@ -15,6 +15,8 @@ person. The fix is made before the problem is made public.
 
 ## What counts
 
+- In a program that [is a device](docs/device.md): a write that is taken for an object the program did not make writable or outside its
+  limits, or a flood of answers beyond the documented bounds.
 - A frame from the network that makes the program **crash**, **hang**, or use **unbounded memory**.
   The library checks every length it reads from the network; a frame that gets past those checks is a
   security problem, not only a bug.
