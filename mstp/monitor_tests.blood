@@ -1,0 +1,43 @@
+namespace bacnet_mstp
+
+
+test "a station counts as joined only once it is in the ring" {
+    assert trunk_state(.Joined, false, true, SECOND_NS) == .Listening
+    assert trunk_state(.Joined, true, true, SECOND_NS) == .Joined
+    assert trunk_state(.Listening, false, true, 3 * SECOND_NS) == .Listening
+}
+
+test "a trunk without another station is told after two seconds" {
+    assert trunk_state(.Listening, false, false, SECOND_NS) == .Listening
+    assert trunk_state(.Joined, true, false, SECOND_NS) == .Listening
+    assert trunk_state(.Joined, true, false, 3 * SECOND_NS) == .NoOtherStation
+    assert trunk_state(.Listening, false, false, 3 * SECOND_NS) == .NoOtherStation
+    assert trunk_state(.AddressInUse, false, false, 3 * SECOND_NS) == .AddressInUse
+}
+
+test "waiting for the ring ends when the station is in it, or with the time" {
+    provide { std.sys.Host } {
+        let monitor = Monitor.new()
+        defer monitor.release()
+        assert monitor.wait_joined(20_000_000) == .Listening
+        note_station(monitor, .Joined, 1)
+        assert monitor.wait_joined(SECOND_NS) == .Joined
+        note_station(monitor, .AddressInUse, 1)
+        assert monitor.wait_joined(SECOND_NS) == .AddressInUse
+    }
+}
+
+test "both handles of a monitor see what the station noted" {
+    let monitor = Monitor.new()
+    let other = monitor.share()
+    for state in [TrunkState.Listening, .NoOtherStation, .Joined, .AddressInUse] {
+        note_station(other, state, 7)
+        assert monitor.trunk() == state
+    }
+    assert monitor.tokens() == 7
+    note_dropped(other, 2)
+    note_dropped(other, 1)
+    assert monitor.dropped() == 3
+    other.release()
+    monitor.release()
+}

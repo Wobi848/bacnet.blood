@@ -1,0 +1,58 @@
+namespace bacnet_mstp
+
+priv const LATER_NS: u64 = 1_000
+
+priv fn came_back(mut echo: Echo, octets: [u8], now_ns: u64) -> Vec<u8> {
+    echo_filter(mut echo, octets, now_ns)
+}
+
+test "exactly the octets that were sent are taken out, in any pieces" {
+    let echo = new_echo()
+    echo_sent(mut echo, [0x55, 0xff, 0x00, 0x05], LATER_NS)
+    assert came_back(mut echo, [0x55], 1).is_empty()
+    assert came_back(mut echo, [0xff, 0x00], 2).is_empty()
+    assert came_back(mut echo, [0x05, 0x55, 0xff], 3).view_of() == [0x55, 0xff]
+}
+
+test "nothing is taken out when nothing was sent" {
+    let echo = new_echo()
+    assert came_back(mut echo, [0x55, 0xff, 0x00], 1).view_of() == [0x55, 0xff, 0x00]
+}
+
+test "a frame that only begins like the sent one is passed on whole" {
+    let echo = new_echo()
+    echo_sent(mut echo, [0x55, 0xff, 0x00, 0x05], LATER_NS)
+    assert came_back(mut echo, [0x55, 0xff], 1).is_empty()
+    assert came_back(mut echo, [0x01], 2).view_of() == [0x55, 0xff, 0x01]
+    // the echo still comes
+    assert came_back(mut echo, [0x55, 0xff, 0x00, 0x05], 3).is_empty()
+}
+
+test "an octet of noise before the echo does not let the echo through" {
+    let echo = new_echo()
+    echo_sent(mut echo, [0x55, 0xff, 0x00], LATER_NS)
+    assert came_back(mut echo, [0x00, 0x55, 0x55, 0xff, 0x00], 1).view_of() == [0x00, 0x55]
+}
+
+test "two frames on their way back are taken out in order" {
+    let echo = new_echo()
+    echo_sent(mut echo, [1, 2], LATER_NS)
+    echo_sent(mut echo, [3, 4], LATER_NS)
+    assert came_back(mut echo, [1, 2, 3, 4, 5], 1).view_of() == [5]
+}
+
+test "an echo that never came is given up, with what was held back" {
+    let echo = new_echo()
+    echo_sent(mut echo, [1, 2, 3], LATER_NS)
+    assert came_back(mut echo, [1], 1).is_empty()
+    assert came_back(mut echo, [], LATER_NS + 1).view_of() == [1]
+    assert came_back(mut echo, [1, 2, 3], LATER_NS + 2).view_of() == [1, 2, 3]
+}
+
+test "only the last frames are kept, however many never come back" {
+    let echo = new_echo()
+    for i in 0u64..1000 {
+        echo_sent(mut echo, [i.to_u8() % 200, 1], LATER_NS)
+    }
+    assert echo.frames.len() == MAX_ECHOES
+}

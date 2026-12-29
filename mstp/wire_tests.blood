@@ -1,0 +1,228 @@
+/// The layer against a peer: a second master node that the test drives itself over a port in memory.
+namespace bacnet_mstp
+
+priv const PEER: u8 = 2
+priv const STATION: u8 = 1
+/// The longest a test waits for the trunk.
+priv const PATIENCE_NS: u64 = 5_000 * MS
+
+priv fn station_settings() -> Settings {
+    Settings { address: STATION, baud: 38400, max_master: 3 }
+}
+
+priv struct Peer {
+    priv master: Master
+    priv receiver: Receiver
+    /// The frames of the station, tokens and polls left out, as "kind:first octet after the NPDU header".
+    priv seen: Vec<str>
+    /// What the master node of the peer handed up.
+    priv data: Vec<str>
+    priv echoes: bool
+}
+
+priv fn new_peer(address: u8) -> Peer needs { std.sys.Clock } fails { BadSettings } {
+    let settings = Settings { address, baud: 38400, max_master: 3 }
+    let master = Master.new(settings, std.sys.Clock.now())?
+    master.join()
+    let seen: Vec<str> = []
+    let data: Vec<str> = []
+    Peer { master, receiver: Receiver.new(100 * MS), seen, data, echoes: false }
+}
+
+priv fn note_frames(mut peer: Peer, octets: [u8]) needs { std.sys.Clock } {
+    for received in peer.receiver.push(octets, std.sys.Clock.now()) {
+        let .Frame(frame) = received else { continue }
+        match frame.kind {
+            .DataExpectingReply => peer.seen.push("expecting:${frame.data[2]}")
+            .DataNotExpectingReply => peer.seen.push("data:${frame.data[2]}")
+            .ReplyPostponed => peer.seen.push("postponed")
+            _ => {}
+        }
+    }
+}
+
+priv fn peer_step(mut peer: Peer, line: PortPeer, step: Step) {
+    if step.send is .Some(octets) { let _ = line.to_station.try_send(octets.clone()) }
+    for event in step.events {
+        if event is .Data { data, .. } { peer.data.push("${data[2]}") }
+    }
+}
+
+/// Lets the peer take part in the trunk until `done` or the time is up.
+priv fn pump(mut peer: Peer, line: PortPeer, for_ns: u64, done: (Peer) -> bool) needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + for_ns
+    while std.sys.Clock.now() < end && !done(peer) {
+        peer_step(mut peer, line, peer.master.wake(std.sys.Clock.now()))
+        if line.from_station.recv_timeout(MS) is .Ok(octets) {
+            if peer.echoes { let _ = line.to_station.try_send(octets.clone()) }
+            note_frames(mut peer, octets.view_of())
+            peer_step(mut peer, line, peer.master.hear(octets.view_of(), std.sys.Clock.now()))
+        }
+    }
+}
+
+/// An NPDU as the datagram the client sends: version, control, then `tail`.
+priv fn datagram(control: u8, tail: [u8]) -> Vec<u8> {
+    let npdu: Vec<u8> = [0x01, control]
+    for octet in tail { npdu.push(octet) }
+    datagram_of(npdu.view_of())
+}
+
+priv fn kind_of_failure(error: std.sys.IoError) -> std.sys.IoKind {
+    error.kind
+}
+
+test "data expecting a reply when the NPDU says so, else not, and what the peer sends arrives" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let peer = new_peer(PEER)?
+        let PortPair { port, peer: line } = memory_port(64)
+        defer release_peer(move line)
+        let monitor = Monitor.new()
+        defer monitor.release()
+        provide { Mstp(move port, station_settings(), StationOptions {}, monitor) } {
+            pump(mut peer, line, 1_000 * MS) { _ => false }
+            assert send_refusal().is_none()
+            pump(mut peer, line, PATIENCE_NS) { p => p.seen.len() >= 1 }
+            bacnet.Wire.send(address_of(PEER), datagram(0x04, [0x00]).view_of())?
+            pump(mut peer, line, PATIENCE_NS) { p => p.data.len() >= 2 }
+            assert peer.seen[0] == "data:16"
+            assert peer.seen[1] == "expecting:0"
+            peer.master.send(STATION, [0x01, 0x00, 0x42], false)?
+            // the peer waits for a reply until Reply Postponed, then for the token
+            pump(mut peer, line, 600 * MS) { _ => false }
+            let arrived = bacnet.Wire.receive(PATIENCE_NS)?
+            assert arrived.is_some()
+            let .Some(got) = move arrived else { return }
+            assert got.from == address_of(PEER)
+            assert got.frame.view_of() == datagram(0x00, [0x42]).view_of()
+            assert monitor.trunk() == .Joined
+            assert monitor.tokens() > 0
+        }
+    }
+}
+
+test "an answer to a request goes as the reply when in time, else as data with the token" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let peer = new_peer(PEER)?
+        let PortPair { port, peer: line } = memory_port(64)
+        defer release_peer(move line)
+        let monitor = Monitor.new()
+        defer monitor.release()
+        provide { Mstp(move port, station_settings(), StationOptions {}, monitor) } {
+            pump(mut peer, line, 1_000 * MS) { _ => false }
+            for late in [false, true] {
+                peer.seen.clear()
+                peer.master.send(STATION, [0x01, 0x04, 0x07], true)?
+                pump(mut peer, line, 100 * MS) { _ => false }
+                assert bacnet.Wire.receive(PATIENCE_NS)?.is_some()
+                if late { pump(mut peer, line, 300 * MS) { _ => false } }
+                // a SimpleACK
+                bacnet.Wire.send(address_of(PEER), datagram(0x00, [0x20]).view_of())?
+                pump(mut peer, line, PATIENCE_NS) { p => p.seen.contains("data:32") }
+                if late {
+                    assert peer.seen.view_of() == ["postponed", "data:32"]
+                } else {
+                    assert peer.seen.view_of() == ["data:32"]
+                }
+            }
+        }
+    }
+}
+
+priv fn send_refusal() -> Option<std.sys.IoKind> needs { bacnet.Wire } {
+    try {
+        bacnet.Wire.send(address_of(PEER), datagram(0x00, [0x10]).view_of())?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind)
+    }
+}
+
+priv fn receive_refusal(timeout_ns: u64) -> Option<std.sys.IoKind> needs { bacnet.Wire } {
+    try {
+        let _ = bacnet.Wire.receive(timeout_ns)?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind)
+    }
+}
+
+test "a station that only listens sends nothing, not even to a poll" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let peer = new_peer(PEER)?
+        let PortPair { port, peer: line } = memory_port(64)
+        defer release_peer(move line)
+        let monitor = Monitor.new()
+        defer monitor.release()
+        provide { Mstp(move port, station_settings(), StationOptions { listen_only: true }, monitor) } {
+            assert send_refusal() == .Some(.NotPermitted)
+            pump(mut peer, line, 1_500 * MS) { _ => false }
+            assert monitor.trunk() == .Listening
+            assert monitor.tokens() == 0
+        }
+        assert peer.seen.is_empty()
+    }
+}
+
+/// How the layer fares on a trunk whose adapter echoes: what receive says, and the state.
+priv fn on_an_echoing_line(echo: bool) -> (Option<std.sys.IoKind>, TrunkState) needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, BadSettings } {
+    let peer = new_peer(PEER)?
+    peer.echoes = true
+    let PortPair { port, peer: line } = memory_port(64)
+    defer release_peer(move line)
+    let monitor = Monitor.new()
+    defer monitor.release()
+    let refused: Option<std.sys.IoKind> = .None
+    let state: TrunkState = .Listening
+    provide { Mstp(move port, station_settings(), StationOptions { echo }, monitor) } {
+        pump(mut peer, line, 1_500 * MS) { _ => false }
+        refused = receive_refusal(0)
+        state = monitor.trunk()
+    }
+    (refused, state)
+}
+
+test "the echo is taken out when the caller says that the adapter echoes" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let (refused, state) = on_an_echoing_line(true)?
+        assert refused.is_none()
+        assert state == .Joined
+    }
+}
+
+test "without that the own echo looks like a second station" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let (refused, state) = on_an_echoing_line(false)?
+        assert refused == .Some(.Other { code: std.os.EADDRINUSE })
+        assert state == .AddressInUse
+    }
+}
+
+test "a second station with the address is told by receive, send and the monitor" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let PortPair { port, peer: line } = memory_port(64)
+        defer release_peer(move line)
+        let monitor = Monitor.new()
+        defer monitor.release()
+        provide { Mstp(move port, station_settings(), StationOptions {}, monitor) } {
+            let twin = Frame { kind: .Token, destination: PEER, source: STATION, data: [] }
+            let _ = line.to_station.try_send(twin.encode()?)
+            assert receive_refusal(PATIENCE_NS) == .Some(.Other { code: std.os.EADDRINUSE })
+            assert send_refusal() == .Some(.Other { code: std.os.EADDRINUSE })
+            assert monitor.trunk() == .AddressInUse
+        }
+    }
+}
+
+test "a trunk without another station is a state of its own" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let PortPair { port, peer: line } = memory_port(0)
+        defer release_peer(move line)
+        let monitor = Monitor.new()
+        defer monitor.release()
+        provide { Mstp(move port, station_settings(), StationOptions {}, monitor) } {
+            assert receive_refusal(2_500 * MS).is_none()
+            assert monitor.trunk() == .NoOtherStation
+        }
+    }
+}

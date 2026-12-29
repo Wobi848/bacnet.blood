@@ -1,0 +1,46 @@
+/// What the layer has to know of an NPDU (ASHRAE 135, clause 6) to choose the frame that carries it. The NPDU
+/// comes from the client or from the network, so every length is checked. Pure.
+namespace bacnet_mstp
+
+priv const NETWORK_MESSAGE: u8 = 0x80
+priv const HAS_DESTINATION: u8 = 0x20
+priv const HAS_SOURCE: u8 = 0x08
+priv const EXPECTS_REPLY: u8 = 0x04
+/// Version and control octet.
+priv const NPDU_FIXED_OCTETS: u64 = 2
+/// Network number and address length before an address.
+priv const ADDRESS_HEAD_OCTETS: u64 = 3
+/// The APDU types SimpleACK (2) to Abort (7) answer a request (clause 20.1).
+priv const FIRST_ANSWER_TYPE: u8 = 2
+priv const LAST_ANSWER_TYPE: u8 = 7
+
+priv fn expects_reply(npdu: [u8]) -> bool {
+    npdu.len() >= NPDU_FIXED_OCTETS && npdu[1] & EXPECTS_REPLY != 0
+}
+
+/// Whether the NPDU carries an APDU that answers a request.
+priv fn is_answer(npdu: [u8]) -> bool {
+    if npdu.len() < NPDU_FIXED_OCTETS { return false }
+    let control = npdu[1]
+    if control & NETWORK_MESSAGE != 0 { return false }
+    let at: u64 = NPDU_FIXED_OCTETS
+    if control & HAS_DESTINATION != 0 {
+        let .Some(after) = after_address(npdu, at) else { return false }
+        at = after
+    }
+    if control & HAS_SOURCE != 0 {
+        let .Some(after) = after_address(npdu, at) else { return false }
+        at = after
+    }
+    // the hop count follows the addresses
+    if control & HAS_DESTINATION != 0 { at += 1 }
+    if at >= npdu.len() { return false }
+    let kind = npdu[at] >> 4
+    kind >= FIRST_ANSWER_TYPE && kind <= LAST_ANSWER_TYPE
+}
+
+/// Where the octets after the network address at `at` begin.
+priv fn after_address(npdu: [u8], at: u64) -> Option<u64> {
+    if at + ADDRESS_HEAD_OCTETS > npdu.len() { return .None }
+    .Some(at + ADDRESS_HEAD_OCTETS + npdu[at + 2].to_u64())
+}

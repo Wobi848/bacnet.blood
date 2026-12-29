@@ -1,0 +1,40 @@
+namespace bacnet_mstp
+
+priv fn numbered(number: u8) -> bacnet.Datagram {
+    bacnet.Datagram { from: address_of(number), frame: [number] }
+}
+
+priv fn first_octet(taken: Taken) -> u8 {
+    match taken {
+        .Datagram(datagram) => datagram.frame[0]
+        .Nothing => 100
+        .Closed => 101
+    }
+}
+
+test "a full inbox drops the oldest and says so" {
+    provide { std.sys.Host } {
+        let ends = new_inbox(2)
+        let InboxEnds { inbox, delivery } = move ends
+        assert !deliver(delivery, numbered(1))
+        assert !deliver(delivery, numbered(2))
+        assert deliver(delivery, numbered(3))
+        assert first_octet(next_datagram(inbox, 0)) == 2
+        assert first_octet(next_datagram(inbox, 0)) == 3
+        assert first_octet(next_datagram(inbox, 0)) == 100
+        release_delivery(move delivery)
+        release_inbox(move inbox)
+    }
+}
+
+test "what was delivered is read before the closed inbox says that it is closed" {
+    provide { std.sys.Host } {
+        let ends = new_inbox(2)
+        let InboxEnds { inbox, delivery } = move ends
+        let _ = deliver(delivery, numbered(1))
+        release_delivery(move delivery)
+        assert first_octet(next_datagram(inbox, 1_000_000_000)) == 1
+        assert first_octet(next_datagram(inbox, 1_000_000_000)) == 101
+        release_inbox(move inbox)
+    }
+}

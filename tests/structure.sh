@@ -31,8 +31,11 @@ layers=(
 mstp_layers=(
     "mstp/crc.blood mstp/timing.blood mstp/settings.blood"
     "mstp/frame.blood"
-    "mstp/receiver.blood mstp/bvlc.blood mstp/queue.blood"
+    "mstp/receiver.blood mstp/bvlc.blood mstp/queue.blood mstp/npdu.blood mstp/echo.blood"
     "mstp/master.blood mstp/on_frame.blood mstp/on_time.blood mstp/with_token.blood mstp/token_ring.blood"
+    "mstp/feed.blood mstp/monitor.blood mstp/port.blood mstp/inbox.blood"
+    "mstp/station_thread.blood"
+    "mstp/wire.blood"
 )
 
 problems=0

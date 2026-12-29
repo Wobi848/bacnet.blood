@@ -1,0 +1,111 @@
+/// What a caller can ask about the station while it runs in its thread: the thread writes, the program reads.
+namespace bacnet_mstp
+
+/// After this long without a frame of another station, the trunk counts as one without any: longer than
+/// T_no_token and the slot of every address, after which another station would have made a token.
+priv const ALONE_AFTER_NS: u64 = 2_000_000_000
+/// How often `wait_joined` looks.
+priv const LOOK_AGAIN_NS: i64 = 10_000_000
+
+/// The state of the station on its trunk.
+@derive(Copy, Eq)
+pub enum TrunkState {
+    /// The station is not in the ring: it listens, or waits to be polled, or only listens.
+    Listening
+    /// No frame of another station has been heard since the start, for 2 s: nothing is connected, the speed or
+    /// the wiring is wrong, or there is no other station.
+    NoOtherStation
+    /// The station is in the ring of a trunk with others.
+    Joined
+    /// Another station has this address. This one sends nothing any more.
+    AddressInUse
+}
+
+pub linear struct Monitor {
+    priv trunk: std.sync.Shared<std.sync.Atomic<u64>>
+    priv tokens: std.sync.Shared<std.sync.Atomic<u64>>
+    priv dropped: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+pub fn Monitor.new() -> Monitor {
+    Monitor { trunk: std.sync.Shared.new_atomic<u64>(0), tokens: std.sync.Shared.new_atomic<u64>(0), dropped: std.sync.Shared.new_atomic<u64>(0) }
+}
+
+/// A second handle on the same station.
+pub fn Monitor.share(monitor: Monitor) -> Monitor {
+    Monitor { trunk: monitor.trunk.share(), tokens: monitor.tokens.share(), dropped: monitor.dropped.share() }
+}
+
+pub fn Monitor.release(move monitor: Monitor) {
+    let Monitor { trunk, tokens, dropped } = move monitor
+    std.sync.Shared.release_atomic<u64>(move trunk)
+    std.sync.Shared.release_atomic<u64>(move tokens)
+    std.sync.Shared.release_atomic<u64>(move dropped)
+}
+
+pub fn Monitor.trunk(monitor: Monitor) -> TrunkState {
+    state_of(load(monitor.trunk))
+}
+
+/// How often this station has received the token. It grows while the station keeps its place in the ring.
+pub fn Monitor.tokens(monitor: Monitor) -> u64 {
+    load(monitor.tokens)
+}
+
+/// How many NPDUs were dropped, in either direction: a queue was full, or data waited too long for the token.
+pub fn Monitor.dropped(monitor: Monitor) -> u64 {
+    load(monitor.dropped)
+}
+
+/// Waits until the station is in the ring, or cannot get there, for `timeout_ns` at most. What is sent before
+/// that waits for the token and is dropped when it does not come in time. A trunk with one other station can
+/// take 5 s to poll every address.
+pub fn Monitor.wait_joined(monitor: Monitor, timeout_ns: u64) -> TrunkState needs { std.sys.Clock } {
+    let end = std.sys.Clock.now().saturating_add(timeout_ns)
+    loop {
+        let state = monitor.trunk()
+        if state == .Joined || state == .AddressInUse || std.sys.Clock.now() >= end { return state }
+        std.sys.Clock.sleep(std.time.Duration { ns: LOOK_AGAIN_NS })
+    }
+}
+
+priv fn trunk_state(status: Status, in_ring: bool, heard_another: bool, listened_ns: u64) -> TrunkState {
+    if status == .AddressInUse { return .AddressInUse }
+    if !heard_another && listened_ns >= ALONE_AFTER_NS { return .NoOtherStation }
+    if in_ring && heard_another { .Joined } else { .Listening }
+}
+
+priv fn number_of(state: TrunkState) -> u64 {
+    match state {
+        .Listening => 0
+        .NoOtherStation => 1
+        .Joined => 2
+        .AddressInUse => 3
+    }
+}
+
+priv fn state_of(number: u64) -> TrunkState {
+    if number == 0 { return .Listening }
+    if number == 1 { return .NoOtherStation }
+    if number == 2 { .Joined } else { .AddressInUse }
+}
+
+priv fn load(counter: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    std.sync.Shared.with<std.sync.Atomic<u64>, u64>(counter) { c => c.load(std.sync.Ordering.Relaxed) }
+}
+
+priv fn store(counter: std.sync.Shared<std.sync.Atomic<u64>>, value: u64) {
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(counter) { c => c.store(value, std.sync.Ordering.Relaxed) }
+}
+
+priv fn note_station(monitor: Monitor, state: TrunkState, tokens: u64) {
+    store(monitor.trunk, number_of(state))
+    store(monitor.tokens, tokens)
+}
+
+priv fn note_dropped(monitor: Monitor, count: u64) {
+    if count == 0 { return }
+    std.sync.Shared.with<std.sync.Atomic<u64>, ()>(monitor.dropped) { c =>
+        let _ = c.fetch_add(count, std.sync.Ordering.Relaxed)
+    }
+}
