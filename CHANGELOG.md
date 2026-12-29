@@ -5,7 +5,7 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 ## Unreleased
 
 No public name of 0.3.0 was renamed or removed, and no signature changed. A `match` that names every variant of `Answer`
-needs an arm for `File`.
+needs arms for `File`, `Created` and `CreateError`.
 
 ### New
 
@@ -23,6 +23,11 @@ needs an arm for `File`.
   `Client.enable_communication` (DeviceCommunicationControl). Silencing always has a time limit. An optional password of 1 to
   20 characters goes unencrypted into the request, and no error holds it. `bacnet_reader restart`, `silence` and `wake` send only
   with `--yes`.
+- **Creating and deleting objects** ([managing](docs/managing.md#creating-and-deleting-objects)), only when you call it:
+  `Client.create_object` (CreateObject) by type or identifier (`NewObject`) with `InitialValue`s gives a `CreateOutcome`:
+  created, refused with the first value that failed, or not known; `Client.delete_object` (DeleteObject).
+  `bacnet_reader object create` and `object delete` send only with `--yes`.
+- `Answer.Created` and `Answer.CreateError`: what `parse` gives for the answers to CreateObject.
 - `Answer.File`, with `FileAck`, `FilePiece` and `FileContent`: what `parse` gives for the answers of the two file services.
 - **MS/TP, a package of its own** (`bacnet_mstp` in the folder `mstp/`, [MS/TP](docs/mstp.md)): the program is a master
   station on the trunk and `bacnet.Wire` runs over it, so search, read and write are called as over IP. Tried over
