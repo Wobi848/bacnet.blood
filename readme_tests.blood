@@ -346,7 +346,7 @@ priv fn documents() -> Vec<str> {
         "docs/fake.md"
         "docs/features.md", "docs/files.md"
         "docs/first-issues.md"
-        "docs/install.md"
+        "docs/install.md", "docs/ipv6-plan.md"
         "docs/layout.md", "docs/managing.md", "docs/mstp.md"
         "docs/names.md"
         "docs/network-layer.md"
