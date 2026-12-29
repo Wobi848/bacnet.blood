@@ -5,9 +5,22 @@
 // "DIR" and "DIR/mstp" as members, and depend on `.Path { path: "DIR/mstp" }` with the caps below. A `.Git` source for `bacnet`
 // here would serve users (with one `Grant`), but this repository's own workspace would then fail, because
 // two packages claim the name `bacnet`; for that, `bacnet_mstp` would need a repository of its own.
+//
+// The path to `serial` is only for the time before serial.blood is published; a `.Git` source with a tag
+// replaces it then (`.Git { url: "https://github.com/Wobi848/serial.blood.git", tag: "v0.1.0" }`), and the line
+// of `.scratch/serial.blood` in workspace.blood goes away. Until then nobody can build a fresh clone of this
+// repository, so this state is neither merged nor pushed. To make the copy (docs/testing.md), clone serial.blood
+// to .scratch/serial.blood at commit 9760fce without its `readme_tests.blood`. What Blood 0.0.26 accepts:
+// a `.Path` dependency must be a member of the workspace (so serial's test files are checked and run here), and
+// its readme_tests.blood is refused in a member that is not the root, for its `main`. A `.Git` source takes only
+// `https://`, or an absolute path, which cannot be committed. Every `Dep` on the way to `serial` says
+// `allow_ffi: true`.
 Package {
     name: "bacnet_mstp"
     version: "0.3.0"
     caps: [.Fs, .Net, .Clock, .Scheduler]
-    deps: [Dep { name: "bacnet", source: .Path { path: ".." }, caps: [.Net, .Clock] }]
+    deps: [
+        Dep { name: "bacnet", source: .Path { path: ".." }, caps: [.Net, .Clock] },
+        Dep { name: "serial", source: .Path { path: "../.scratch/serial.blood" }, caps: [.Fs], allow_ffi: true },
+    ]
 }

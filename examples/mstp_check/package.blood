@@ -5,6 +5,6 @@ Package {
     caps: [.Fs, .Net, .Clock, .Stdio, .Env, .Scheduler]
     deps: [
         Dep { name: "bacnet", source: .Path { path: "../.." }, caps: [.Net, .Clock] },
-        Dep { name: "bacnet_mstp", source: .Path { path: "../../mstp" }, caps: [.Fs, .Net, .Clock, .Scheduler] },
+        Dep { name: "bacnet_mstp", source: .Path { path: "../../mstp" }, caps: [.Fs, .Net, .Clock, .Scheduler], allow_ffi: true },
     ]
 }

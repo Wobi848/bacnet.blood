@@ -51,11 +51,11 @@ code_of() { grep -v '^[[:space:]]*//' "$1" | sed 's|[[:space:]]//.*$||'; }
 while IFS= read -r file; do
     lines=$(wc -l <"$file")
     [ "$lines" -le "$max_lines" ] || complain "$file has $lines lines, at most $max_lines are allowed: split it by what it is responsible for"
-done < <(find . \( -name '*.blood' -o -name '*.sh' \) -not -path './.git/*' | sed 's|^\./||' | sort)
+done < <(find . \( -name '*.blood' -o -name '*.sh' \) -not -path './.git/*' -not -path './.scratch/*' | sed 's|^\./||' | sort)
 
 # 2
 mapfile -t library < <(find . -name '*.blood' -not -name '*_tests.blood' -not -name package.blood -not -name workspace.blood \
-    -not -path './examples/*' -not -path './.git/*' | sed 's|^\./||' | sort)
+    -not -path './examples/*' -not -path './.git/*' -not -path './.scratch/*' | sed 's|^\./||' | sort)
 # The first part of the name of every item that a file defines ("bacnet.Client.read" is "Client").
 defined=$(blood map --sig --all --json | jq -r '.sigs[] | "\(.file) \(.name | sub("^bacnet(_mstp)?\\."; "") | split(".")[0])"' | sort -u)
 declare -A in_a_layer
