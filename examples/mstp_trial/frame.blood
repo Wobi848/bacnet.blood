@@ -1,0 +1,129 @@
+/// The frame of BACnet MS/TP (ASHRAE 135, clause 9.3) as octets: preamble 55 FF, type, destination, source, length,
+/// header CRC, and when there is data, the data and its CRC. Pure functions; only the frames the trial needs.
+namespace mstp_trial
+
+pub const TOKEN: u8 = 0
+pub const POLL_FOR_MASTER: u8 = 1
+pub const REPLY_TO_POLL_FOR_MASTER: u8 = 2
+pub const DATA_EXPECTING_REPLY: u8 = 5
+pub const DATA_NOT_EXPECTING_REPLY: u8 = 6
+pub const REPLY_POSTPONED: u8 = 7
+/// The destination of a frame to every station.
+pub const BROADCAST: u8 = 255
+
+priv const PREAMBLE_FIRST: u8 = 0x55
+priv const PREAMBLE_SECOND: u8 = 0xff
+/// The preamble, the five octets of the header and its CRC.
+priv const HEADER_OCTETS: u64 = 8
+priv const DATA_CRC_OCTETS: u64 = 2
+/// The most data a frame that is not of the extended types carries.
+priv const MAX_DATA: u64 = 501
+
+pub struct Frame {
+    pub kind: u8
+    pub destination: u8
+    pub source: u8
+    pub data: Vec<u8>
+}
+
+/// The header CRC as it is sent: the ones' complement of the CRC-8 of annex G.
+pub fn header_crc(header: [u8]) -> u8 {
+    let crc: u16 = 0xff
+    for octet in header {
+        let mixed: u16 = (crc ^ octet.to_u16()) & 0xff
+        let wide: u16 = mixed ^ (mixed << 1) ^ (mixed << 2) ^ (mixed << 3) ^ (mixed << 4) ^ (mixed << 5) ^ (mixed << 6) ^ (mixed << 7)
+        crc = (wide & 0xfe) ^ ((wide >> 8) & 1)
+    }
+    (crc ^ 0xff).to_u8()
+}
+
+/// The data CRC as it is sent (low octet first): CRC-16/X-25, the polynomial of annex G.
+pub fn data_crc(data: [u8]) -> u16 {
+    let crc: u16 = 0xffff
+    for octet in data {
+        let low: u16 = (crc & 0xff) ^ octet.to_u16()
+        crc = (crc >> 8) ^ ((low << 8) & 0xffff) ^ ((low << 3) & 0xffff) ^ ((low << 12) & 0xffff) ^ (low >> 4) ^ (low & 0x0f) ^ ((low & 0x0f) << 7)
+    }
+    crc ^ 0xffff
+}
+
+/// The octets of a frame. `data` is at most 501 octets.
+pub fn encode(kind: u8, destination: u8, source: u8, data: [u8]) -> Vec<u8> {
+    let length = data.len()
+    let header: Vec<u8> = [kind, destination, source, (length >> 8).to_u8(), (length & 0xff).to_u8()]
+    let frame: Vec<u8> = [PREAMBLE_FIRST, PREAMBLE_SECOND]
+    for octet in header { frame.push(octet) }
+    frame.push(header_crc(header.view_of()))
+    if length == 0 { return frame }
+    for octet in data { frame.push(octet) }
+    let crc = data_crc(data)
+    frame.push((crc & 0xff).to_u8())
+    frame.push((crc >> 8).to_u8())
+    frame
+}
+
+/// The octets that arrived and are not yet a frame.
+pub struct Receiver {
+    priv octets: Vec<u8>
+}
+
+pub fn Receiver.new() -> Receiver {
+    let octets: Vec<u8> = []
+    Receiver { octets }
+}
+
+pub fn Receiver.push(mut receiver: Receiver, octets: [u8]) {
+    for octet in octets { receiver.octets.push(octet) }
+}
+
+/// Whether a frame was begun and is not complete: a silence then ends it (T_frame_abort).
+pub fn Receiver.is_within_frame(receiver: Receiver) -> bool {
+    !receiver.octets.is_empty()
+}
+
+/// Forgets a frame that was begun.
+pub fn Receiver.abort(mut receiver: Receiver) {
+    receiver.octets.clear()
+}
+
+/// The next whole and undamaged frame, or `.None` until more octets arrive. A damaged one is dropped.
+pub fn Receiver.next_frame(mut receiver: Receiver) -> Option<Frame> {
+    loop {
+        receiver.skip_to_preamble()
+        if receiver.octets.len() < HEADER_OCTETS { return .None }
+        let header = receiver.copy_of(2, 7)
+        let length = header[3].to_u64() * 256 + header[4].to_u64()
+        if header_crc(header.view_of()) != receiver.octets[7] || length > MAX_DATA {
+            receiver.drop_first(1)
+            continue
+        }
+        let total = if length == 0 { HEADER_OCTETS } else { HEADER_OCTETS + length + DATA_CRC_OCTETS }
+        if receiver.octets.len() < total { return .None }
+        let data = receiver.copy_of(HEADER_OCTETS, HEADER_OCTETS + length)
+        let damaged = length > 0 && data_crc(data.view_of()) != receiver.octets[total - 2].to_u16() + receiver.octets[total - 1].to_u16() * 256
+        receiver.drop_first(total)
+        if damaged { continue }
+        return .Some(Frame { kind: header[0], destination: header[1], source: header[2], data })
+    }
+}
+
+priv fn Receiver.skip_to_preamble(mut receiver: Receiver) {
+    let start: u64 = 0
+    while start < receiver.octets.len() {
+        let first = receiver.octets[start] == PREAMBLE_FIRST
+        if first && (start + 1 == receiver.octets.len() || receiver.octets[start + 1] == PREAMBLE_SECOND) { break }
+        start += 1
+    }
+    receiver.drop_first(start)
+}
+
+priv fn Receiver.copy_of(receiver: Receiver, from: u64, to: u64) -> Vec<u8> {
+    let copy: Vec<u8> = []
+    for i in from..to { copy.push(receiver.octets[i]) }
+    copy
+}
+
+priv fn Receiver.drop_first(mut receiver: Receiver, count: u64) {
+    if count == 0 { return }
+    receiver.octets = receiver.copy_of(count, receiver.octets.len())
+}

@@ -190,7 +190,7 @@ test "a silent device and a refused property are tried in a few lines" {
 
 ## How it is tested itself
 
-`fake_tests.blood`, `fake_writes_tests.blood`, `fake_write_many_tests.blood` `fake_faults_tests.blood` and `fake_cov_tests.blood` read it through the client; `fake_frames_tests.blood`
+`fake_tests.blood`, `fake_writes_tests.blood`, `fake_write_many_tests.blood`, `fake_faults_tests.blood` and `fake_cov_tests.blood` read it through the client; `fake_frames_tests.blood`
 sends requests by hand (the network, the client's APDU size, services it does not know) and `fake_mutation_tests.blood` sends it
 cut, flipped and random requests. Some frames are checked octet by octet against the standard, so the fake does not only agree with the client that was written beside it. It
 is not compared with the reference devices: it imitates the two of them where the library has been compared with them

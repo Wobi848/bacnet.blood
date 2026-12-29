@@ -1,0 +1,20 @@
+/// A serial port as `std` offers it: a device file, opened and waited on. The speed, raw mode and `clocal` are
+/// set before with `stty`; `std` has no call for them, none to open with O_NOCTTY and none to open a tty
+/// non-blocking. A read follows only after the poller saw octets, so it does not block.
+namespace mstp_trial
+
+const PORT_TOKEN: u64 = 1
+
+/// Appends what arrived on `port` to `into`; false when nothing arrives for `timeout_ns`. It fails when the
+/// other end of the line is gone.
+pub fn read_within(port: std.os.Fd, mut into: std.bytes.Bytes, timeout_ns: u64) -> bool needs { std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    std.sys.Poll.register_fd(mut poller, port.borrow(), std.sys.Token { raw: PORT_TOKEN }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut poller, mut events, .Some(timeout_ns))? == 0 { return false }
+    if std.sys.Fs.read_some(port, mut into)? == 0 {
+        fail std.sys.IoError { path: "serial port closed", kind: .Other { code: 0 } }
+    }
+    true
+}
