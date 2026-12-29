@@ -38,6 +38,7 @@ pub fn Client.remove_list_element(mut client: Client, device: Device, object: Ob
 }
 
 priv fn change_list(mut client: Client, device: Device, service: u8, object: ObjectId, property: u32, index: Option<u32>, elements: ListElements) -> ListOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    check_write_target(device, device.id)?
     check_write_target(device, object)?
     let count = element_count(elements)
     let parameters = list_element_parameters(object, property, index, elements)?

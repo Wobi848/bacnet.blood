@@ -5,7 +5,7 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 ## Unreleased
 
 No public name of 0.3.0 was renamed or removed, and no signature changed. A `match` that names every variant of `Answer`
-needs arms for `File`, `Created` and `CreateError`.
+needs arms for `File`, `Created`, `CreateError` and `ListError`.
 
 ### New
 
@@ -27,7 +27,12 @@ needs arms for `File`, `Created` and `CreateError`.
   `Client.create_object` (CreateObject) by type or identifier (`NewObject`) with `InitialValue`s gives a `CreateOutcome`:
   created, refused with the first value that failed, or not known; `Client.delete_object` (DeleteObject).
   `bacnet_reader object create` and `object delete` send only with `--yes`.
-- `Answer.Created` and `Answer.CreateError`: what `parse` gives for the answers to CreateObject.
+- **Single elements of a list** ([managing](docs/managing.md#single-list-elements)), only when you call it: `Client.add_list_element`
+  and `Client.remove_list_element` (AddListElement, RemoveListElement) with `ListElements`, values or calendar dates but no
+  recipients, give a `ListOutcome` that names the first element that failed. `bacnet_reader list add` and `list remove` send only
+  with `--yes`.
+- `Answer.Created`, `Answer.CreateError` and `Answer.ListError`: what `parse` gives for the answers to CreateObject and the errors
+  of the two list services.
 - `Answer.File`, with `FileAck`, `FilePiece` and `FileContent`: what `parse` gives for the answers of the two file services.
 - **MS/TP, a package of its own** (`bacnet_mstp` in the folder `mstp/`, [MS/TP](docs/mstp.md)): the program is a master
   station on the trunk and `bacnet.Wire` runs over it, so search, read and write are called as over IP. Tried over
