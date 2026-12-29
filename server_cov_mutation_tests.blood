@@ -1,0 +1,37 @@
+/// Writes, subscriptions and answers to notifications that are cut, repeated, flipped or random: the server does not
+/// trap, its tables stay within their bounds, and it sends frames within their size. The seeds are fixed.
+namespace bacnet
+
+priv const COV_MUTATION_SEEDS: u64 = 4000
+
+test "changed writes and subscriptions never trap and keep the server within its bounds" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    let requests: Vec<Vec<u8>> = [
+        subscribe_frame(1, 1, setpoint, minutes(false))
+        subscribe_frame(2, 2, ObjectId.new(1, 1)?, minutes(true))
+        subscribe_frame(3, 1, setpoint, .None)
+        write_request(setpoint, PROPERTY_PRESENT_VALUE, .None, [.Real(12.0)], .None)
+        write_request(ObjectId.new(1, 1)?, PROPERTY_PRESENT_VALUE, .None, [.Null], .Some(8))
+        server_frame(0x0a, 0, [SIMPLE_ACK, 0, CONFIRMED_COV_NOTIFICATION].to_vec().view_of())
+        server_frame(0x0a, 0, b"\x50\x00\x01\x91\x05\x91\x1f")
+    ]
+    let sent: u64 = 0
+    for seed in 0..COV_MUTATION_SEEDS {
+        let rng = std.rand.seeded(seed)
+        let changed = mutated(requests[rng.below(requests.len())].view_of(), mut rng)
+        let now = seed * NANOS_PER_SECOND / 10
+        let from = address_of(10 + rng.below(8).to_u8())
+        let _ = ask_at(server, from, changed.view_of(), now)
+        for datagram in due_at(server, now) {
+            sent += 1
+            assert datagram.frame.len() <= 1500
+        }
+        assert held_by(server) <= MAX_SUBSCRIPTIONS
+        assert std.sync.Shared.with_mutex<ServerState, u64>(server.state) { mut state => state.writes.len() } <= MAX_SERVER_WRITES
+        let value = server.present_value(setpoint)?
+        assert value is .Real(number) && number >= 10.0 && number <= 30.0
+    }
+    assert sent > 100
+}

@@ -10,9 +10,20 @@ pub layer Wire.Serving(server: Server): Wire needs { Wire } {
         Wire.send(to, frame)?
     }
     fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
-        let datagram = Wire.receive(timeout_ns)?
-        if datagram is .Some(arrived) { answer_datagram(server, arrived, true) }
-        datagram
+        let end = deadline(Wire.now(), timeout_ns)
+        loop {
+            // notifications that become due while the client waits are sent then
+            let wake = send_due(server)
+            let now = Wire.now()
+            let until = if wake is .Some(at) && at < end { at } else { end }
+            let datagram = Wire.receive(if until > now { until - now } else { 0 })?
+            if datagram is .Some(arrived) {
+                answer_datagram(server, arrived, true)
+                let _ = send_due(server)
+                return datagram
+            }
+            if until >= end { return .None }
+        }
     }
     fn now() -> u64 {
         Wire.now()

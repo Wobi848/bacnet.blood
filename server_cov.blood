@@ -1,0 +1,155 @@
+/// The subscriptions of a server (SubscribeCOV, clause 13.14): a table of bounded size, and the
+/// Active_COV_Subscriptions of the device. Anyone can ask for one. Pure: no `Wire`.
+namespace bacnet
+
+priv const MAX_SUBSCRIPTIONS: u64 = 32
+priv const MAX_SUBSCRIPTIONS_OF_ONE_ADDRESS: u64 = 8
+/// The longest lifetime taken: eight hours.
+priv const MAX_LIFETIME_S: u32 = 28_800
+priv const PROPERTY_ACTIVE_COV_SUBSCRIPTIONS: u32 = 152
+/// The `expires` of a subscription without an end.
+priv const ENDLESS: u64 = std.u64.MAX
+
+/// A confirmed notification that has no SimpleACK yet.
+priv struct CovWaiting {
+    priv invoke: u8
+    priv frame: Vec<u8>
+    priv retry_at: u64
+    priv retries_left: u64
+}
+
+/// One subscription: who is told, about which object, and what it was told last.
+priv struct Subscription {
+    priv from: std.sys.SocketAddr
+    priv station: Option<Station>
+    priv process: u32
+    priv object: ObjectId
+    priv confirmed: bool
+    priv expires: u64
+    /// The present value of the last notification; `.None` until one is sent.
+    priv reported: Option<Value>
+    priv last_sent: Option<u64>
+    priv waiting: Option<CovWaiting>
+}
+
+priv fn drop_ended(mut state: ServerState, now: u64) {
+    let live: Vec<Subscription> = []
+    for subscription in state.subscriptions {
+        if now < subscription.expires { live.push(subscription.clone()) }
+    }
+    state.subscriptions = live
+}
+
+/// The place of the subscription that a request of this subscriber with this process identifier means.
+priv fn subscription_of(state: ServerState, from: std.sys.SocketAddr, station: Option<Station>, process: u32, object: ObjectId) -> Option<u64> {
+    for place in 0..state.subscriptions.len() {
+        let known = state.subscriptions[place].clone()
+        if known.from == from && known.station == station && known.process == process && known.object == object { return .Some(place) }
+    }
+    .None
+}
+
+priv fn is_table_full(state: ServerState, from: std.sys.SocketAddr) -> bool {
+    if state.subscriptions.len() >= MAX_SUBSCRIPTIONS { return true }
+    let of_address: u64 = 0
+    for known in state.subscriptions {
+        if known.from.ip() == from.ip() { of_address += 1 }
+    }
+    of_address >= MAX_SUBSCRIPTIONS_OF_ONE_ADDRESS
+}
+
+/// The answer to a SubscribeCOV from `from`, after the subscription was taken, renewed or cancelled, or refused. The
+/// first notification follows from `due_notifications`.
+priv fn subscribe_answer(mut state: ServerState, from: std.sys.SocketAddr, request: ServedRequest, asked: ServedSubscribe, now: u64) -> Vec<u8> {
+    // SubscribeCOVProperty is not served
+    if asked.property is .Some(_) { return reject_frame(request.source, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE) }
+    drop_ended(mut state, now)
+    let known = subscription_of(state, from, request.source, asked.process, asked.object)
+    let .Some(terms) = asked.terms else {
+        if known is .Some(found) { forget_subscriber(mut state, found) }
+        return simple_ack_frame(request.source, request.invoke, SUBSCRIBE_COV)
+    }
+    let refused: Option<(u64, u64)> = if server_place(state, asked.object) is .None {
+        let code = if numbers_of(state, asked.object) is .Some(_) { ERROR_CODE_OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED } else { ERROR_CODE_UNKNOWN_OBJECT }
+        .Some((ERROR_CLASS_OBJECT, code))
+    } else if terms.lifetime_s > MAX_LIFETIME_S || (terms.lifetime_s == 0 && !state.options.endless_subscriptions) {
+        .Some((ERROR_CLASS_SERVICES, ERROR_CODE_VALUE_OUT_OF_RANGE))
+    } else if known is .None && is_table_full(state, from) {
+        .Some((ERROR_CLASS_RESOURCES, ERROR_CODE_NO_SPACE_TO_ADD_LIST_ELEMENT))
+    } else {
+        .None
+    }
+    if refused is .Some(why) { return error_frame(request.source, request.invoke, SUBSCRIBE_COV, why.0, why.1) }
+    let expires = if terms.lifetime_s == 0 { ENDLESS } else { now + terms.lifetime_s.to_u64() * NANOS_PER_SECOND }
+    let subscription = Subscription { from, station: request.source.clone(), process: asked.process, object: asked.object, confirmed: terms.confirmed, expires, reported: .None, last_sent: .None, waiting: .None }
+    if known is .Some(found) {
+        // a renewal does not let a second notification through sooner
+        subscription.last_sent = state.subscriptions[found].last_sent
+        state.subscriptions[found] = subscription.clone()
+    } else {
+        state.subscriptions.push(subscription.clone())
+    }
+    simple_ack_frame(request.source, request.invoke, SUBSCRIBE_COV)
+}
+
+priv fn forget_subscriber(mut state: ServerState, place: u64) {
+    let others: Vec<Subscription> = []
+    for other in 0..state.subscriptions.len() {
+        if other != place { others.push(state.subscriptions[other].clone()) }
+    }
+    state.subscriptions = others
+}
+
+/// The seconds a subscription still runs, rounded up; 0 for one without an end.
+priv fn seconds_left(subscription: Subscription, now: u64) -> u32 {
+    if subscription.expires == ENDLESS || subscription.expires <= now { return 0 }
+    ((subscription.expires - now + NANOS_PER_SECOND - 1) / NANOS_PER_SECOND).to_u32()
+}
+
+/// The octets of the Active_COV_Subscriptions (clause 21, BACnetCOVSubscription), at the time `state.now`.
+priv fn active_subscriptions(state: ServerState) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    for subscription in state.subscriptions {
+        if state.now >= subscription.expires { continue }
+        push_recipient(mut octets, subscription.from, subscription.station)
+        push_context_number(mut octets, 1, subscription.process)
+        // the end of the recipient process, then the monitored property
+        octets.push_bytes(b"\x0f\x1e\x0c")
+        octets.push_u32_be(subscription.object.bits())
+        push_context_number(mut octets, 1, PROPERTY_PRESENT_VALUE)
+        octets.push_bytes(b"\x1f\x29")
+        octets.push_byte(if subscription.confirmed { 1 } else { 0 })
+        push_context_number(mut octets, 3, seconds_left(subscription, state.now))
+        if server_place(state, subscription.object) is .Some(place) && is_analog_type(subscription.object.kind()) {
+            octets.push_byte(0x4c)
+            octets.push_u32_be(std.f32.to_bits(state.objects[place].cov_increment))
+        }
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+/// The opening of a recipient process and its recipient, an address (clause 21, BACnetRecipientProcess).
+priv fn push_recipient(mut out: std.bytes.Bytes, from: std.sys.SocketAddr, station: Option<Station>) {
+    let mac: Vec<u8> = []
+    let network: u16 = 0
+    if station is .Some(behind) {
+        network = behind.network
+        mac = behind.address.clone()
+    } else {
+        // a server has an IPv4 address, so who asks has one too
+        if from.ip() is .V4(ip) {
+            for octet in std.sys.Ipv4Addr.octets(ip) { mac.push(octet) }
+        }
+        mac.push((from.port() >> 8).to_u8())
+        mac.push((from.port() & 0xff).to_u8())
+    }
+    // opening 0 (recipient process), opening 0 (recipient), opening 1 (address)
+    out.push_bytes(b"\x0e\x0e\x1e")
+    let address = std.bytes.Bytes.new()
+    let written = try push_value(mut address, Value.Unsigned(network.to_u64()))
+    assert written is .Ok(_)
+    let named = try push_value(mut address, Value.OctetString(mac))
+    assert named is .Ok(_)
+    out.push_bytes(std.bytes.Bytes.into_vec(move address).view_of())
+    out.push_bytes(b"\x1f\x0f")
+}

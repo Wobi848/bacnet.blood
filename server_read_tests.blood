@@ -58,8 +58,8 @@ test "the device object says what it is and can do, and the wildcard is the devi
         (PROPERTY_APDU_TIMEOUT, .Unsigned(3000))
         (PROPERTY_NUMBER_OF_APDU_RETRIES, .Unsigned(3))
         (PROPERTY_DATABASE_REVISION, .Unsigned(4))
-        // readProperty 12, readPropertyMultiple 14, who-Has 33, who-Is 34
-        (PROPERTY_SERVICES_SUPPORTED, .BitString { unused: 7, octets: [0x00, 0x0a, 0x00, 0x00, 0x60, 0x00] })
+        // subscribeCOV 5, readProperty 12, readPropertyMultiple 14, writeProperty 15, who-Has 33, who-Is 34
+        (PROPERTY_SERVICES_SUPPORTED, .BitString { unused: 7, octets: [0x04, 0x0b, 0x00, 0x00, 0x60, 0x00] })
         // analog input, output, value, binary input, output, value, device
         (PROPERTY_OBJECT_TYPES_SUPPORTED, .BitString { unused: 1, octets: [0xfc, 0x80, 0, 0, 0, 0, 0] })
     ]
@@ -104,15 +104,15 @@ test "ALL, REQUIRED and OPTIONAL name the properties of the object, without the 
     defer Server.close(move server)
     let ai = ObjectId.new(0, 1)?
     assert read_many_of(server, [every(ai, PROPERTY_REQUIRED)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [75u32, 77, 79, 85, 111, 36, 81, 117]
-    assert read_many_of(server, [every(ai, PROPERTY_OPTIONAL)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [28u32]
-    assert read_many_of(server, [every(ai, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [75u32, 77, 79, 85, 111, 36, 81, 117, 28]
-    assert read_many_of(server, [every(ANY_DEVICE, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && results[0].object.instance() == 1001 && results[0].results.len() == 20 && results[0].results.filter { r => r.outcome is .Failed(_) }.is_empty()
+    assert read_many_of(server, [every(ai, PROPERTY_OPTIONAL)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [28u32, 22]
+    assert read_many_of(server, [every(ai, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [75u32, 77, 79, 85, 111, 36, 81, 117, 28, 22]
+    assert read_many_of(server, [every(ANY_DEVICE, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && results[0].object.instance() == 1001 && results[0].results.len() == 21 && results[0].results.filter { r => r.outcome is .Failed(_) }.is_empty()
 }
 
 test "the property list names what an object has besides its identifier, name, type and itself" {
     let server = plant_server()?
     defer Server.close(move server)
-    assert server_read_of(server, ObjectId.new(0, 1)?, PROPERTY_PROPERTY_LIST, .None)? == .Ok(value_octets([Value.Enumerated(85), Value.Enumerated(111), Value.Enumerated(36), Value.Enumerated(81), Value.Enumerated(117), Value.Enumerated(28)]))
+    assert server_read_of(server, ObjectId.new(0, 1)?, PROPERTY_PROPERTY_LIST, .None)? == .Ok(value_octets([Value.Enumerated(85), Value.Enumerated(111), Value.Enumerated(36), Value.Enumerated(81), Value.Enumerated(117), Value.Enumerated(28), Value.Enumerated(22)]))
 }
 
 test "what cannot be read is an error of that property alone" {

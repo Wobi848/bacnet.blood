@@ -1,0 +1,115 @@
+/// SubscribeCOV at a server: what is taken and refused, the bounds of the table, and Active_COV_Subscriptions.
+namespace bacnet
+
+fn subscribe_frame(invoke: u8, process: u32, object: ObjectId, terms: Option<CovTerms>) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x00, 0x05, invoke, SUBSCRIBE_COV]
+    apdu.push_bytes(subscribe_cov_parameters(object, process, terms).view_of())
+    server_frame(0x0a, 4, apdu.view_of())
+}
+
+/// The answer to a subscription from `from` at `now`: `.None` for a SimpleACK, else the error.
+fn subscribe_as(server: Server, from: std.sys.SocketAddr, process: u32, object: ObjectId, terms: Option<CovTerms>, now: u64) -> Option<(u64, u64)> fails { BadMessage } {
+    let reply = ask_at(server, from, subscribe_frame(1, process, object, terms).view_of(), now)
+    assert reply is .Some(_)
+    let sent = reply ?? Outgoing { to: address_of(0), frame: [] }
+    match parse(sent.frame.view_of())?.answer {
+        .SimpleAck { .. } => .None
+        .Error { class, code, .. } => .Some((class, code))
+        _ => .Some((999, 999))
+    }
+}
+
+fn held_by(server: Server) -> u64 {
+    std.sync.Shared.with_mutex<ServerState, u64>(server.state) { mut state => state.subscriptions.len() }
+}
+
+fn minutes(confirmed: bool) -> Option<CovTerms> {
+    .Some(CovTerms { lifetime_s: 60, confirmed })
+}
+
+fn peer(last: u8, port: u16) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, last]), port)
+}
+
+test "a subscription is taken, renewed and cancelled" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let supply = ObjectId.new(0, 1)?
+    assert subscribe_as(server, address_of(10), 7, supply, minutes(false), 0)? is .None
+    assert subscribe_as(server, address_of(10), 7, supply, minutes(true), 0)? is .None
+    assert held_by(server) == 1
+    assert subscribe_as(server, address_of(10), 8, supply, minutes(false), 0)? is .None
+    assert held_by(server) == 2
+    assert subscribe_as(server, address_of(10), 7, supply, .None, 0)? is .None
+    assert subscribe_as(server, address_of(10), 7, supply, .None, 0)? is .None
+    assert held_by(server) == 1
+    // after its lifetime it is gone
+    assert ask_at(server, address_of(10), server_frame(0x0a, 4, READ_AI1).view_of(), 61 * NANOS_PER_SECOND) is .Some(_)
+    assert held_by(server) == 0
+}
+
+test "a lifetime is 1 s to 8 h, without an end only when the program allows it" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let supply = ObjectId.new(0, 1)?
+    let refused: Option<(u64, u64)> = .Some((ERROR_CLASS_SERVICES, ERROR_CODE_VALUE_OUT_OF_RANGE))
+    assert subscribe_as(server, address_of(10), 1, supply, .Some(CovTerms { lifetime_s: 0, confirmed: false }), 0)? == refused
+    assert subscribe_as(server, address_of(10), 1, supply, .Some(CovTerms { lifetime_s: 28_801, confirmed: false }), 0)? == refused
+    assert held_by(server) == 0
+    assert subscribe_as(server, address_of(10), 1, supply, .Some(CovTerms { lifetime_s: 28_800, confirmed: false }), 0)? is .None
+    let options = server_options()
+    options.endless_subscriptions = true
+    let open = Server.new(options)?
+    defer Server.close(move open)
+    open.add(point(0, 1, "x", .Real(1.0))?)?
+    assert subscribe_as(open, address_of(10), 1, supply, .Some(CovTerms { lifetime_s: 0, confirmed: false }), 0)? is .None
+}
+
+test "only an object with a present value of the program can be followed" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    assert subscribe_as(server, address_of(10), 1, ObjectId.new(8, 1001)?, minutes(false), 0)? == .Some((ERROR_CLASS_OBJECT, ERROR_CODE_OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED))
+    assert subscribe_as(server, address_of(10), 1, ObjectId.new(0, 9)?, minutes(false), 0)? == .Some((ERROR_CLASS_OBJECT, ERROR_CODE_UNKNOWN_OBJECT))
+    // SubscribeCOVProperty is rejected
+    let apdu: Vec<u8> = [0x00, 0x05, 0x02, 28, 0x09, 0x01, 0x1c, 0x00, 0x00, 0x00, 0x01, 0x29, 0x00, 0x39, 0x3c, 0x4e, 0x09, 0x55, 0x4f]
+    assert ask(server, server_frame(0x0a, 4, apdu.view_of()).view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { .. }
+    assert held_by(server) == 0
+}
+
+test "the table holds 32 subscriptions, 8 of one address whatever its port" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let supply = ObjectId.new(0, 1)?
+    let full: Option<(u64, u64)> = .Some((ERROR_CLASS_RESOURCES, ERROR_CODE_NO_SPACE_TO_ADD_LIST_ELEMENT))
+    let now: u64 = 0
+    for process in 0..8u32 {
+        assert subscribe_as(server, peer(20, 47808 + process.to_u16()), process, supply, minutes(false), now)? is .None
+    }
+    assert subscribe_as(server, peer(20, 40000), 99, supply, minutes(false), now)? == full
+    // a renewal of one that is there still works
+    assert subscribe_as(server, peer(20, 47808), 0, supply, minutes(false), now)? is .None
+    for last in 21..24u8 {
+        for process in 0..8u32 { assert subscribe_as(server, peer(last, 47808), process, supply, minutes(false), now)? is .None }
+    }
+    assert subscribe_as(server, peer(30, 47808), 1, supply, minutes(false), now)? == full
+    assert held_by(server) == 32
+}
+
+test "the device lists its subscriptions" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        assert client.read(device, device.id, 152, .None)?.is_empty()
+        client.subscribe_cov(device, ObjectId.new(0, 1)?, 7, 60, true)?
+        let listed = client.read(device, device.id, 152, .None)?
+        // recipient process, property reference, confirmed, time remaining, increment
+        assert listed.len() == 5
+        assert listed[0] is .Constructed { number: 0, .. } && listed[1] is .Constructed { number: 1, .. }
+        assert listed[2] is .Tagged { number: 2, .. } && listed[3] is .Tagged { number: 3, octets } && octets == [60]
+        assert listed[4] is .Tagged { number: 4, .. }
+        let indexed: Option<Vec<Value>> = try client.read(device, device.id, 152, .Some(1))
+        assert indexed is .None
+    }
+}

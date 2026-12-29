@@ -42,13 +42,18 @@ priv fn served_i_have(delivery: Delivery, station: Option<Station>, device: Obje
 
 /// The service octets of the answer to a ReadProperty (clause 15.5.2).
 priv fn read_octets(object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>) -> Vec<u8> {
+    read_octets_around(object, property, index, value_octets(values).view_of())
+}
+
+/// The same around a value that is written already.
+priv fn read_octets_around(object: ObjectId, property: u32, index: Option<u32>, value: [u8]) -> Vec<u8> {
     let octets = std.bytes.Bytes.new()
     octets.push_byte(0x0c)
     octets.push_u32_be(object.bits())
     push_context_number(mut octets, 1, property)
     if index is .Some(element) { push_context_number(mut octets, 2, element) }
     octets.push_byte(0x3e)
-    octets.push_bytes(value_octets(values).view_of())
+    octets.push_bytes(value)
     octets.push_byte(0x3f)
     std.bytes.Bytes.into_vec(move octets)
 }
@@ -65,10 +70,15 @@ priv fn push_results_start(mut out: std.bytes.Bytes, object: ObjectId) {
 
 /// The values of one property of a result.
 priv fn push_read_values(mut out: std.bytes.Bytes, property: u32, index: Option<u32>, values: Vec<Value>) {
+    push_read_encoded(mut out, property, index, value_octets(values).view_of())
+}
+
+/// The same for a value that is written already.
+priv fn push_read_encoded(mut out: std.bytes.Bytes, property: u32, index: Option<u32>, value: [u8]) {
     push_context_number(mut out, 2, property)
     if index is .Some(element) { push_context_number(mut out, 3, element) }
     out.push_byte(0x4e)
-    out.push_bytes(value_octets(values).view_of())
+    out.push_bytes(value)
     out.push_byte(0x4f)
 }
 

@@ -26,6 +26,8 @@ pub struct ServerOptions {
     pub broadcast: std.sys.SocketAddr
     /// The largest APDU the server takes and sends: 50, 128, 206, 480, 1024 or 1476 (the sizes of clause 20.1.2.5); less on a network that is smaller, as MS/TP (480).
     pub max_apdu: u64 = MAX_APDU_OCTETS
+    /// Whether a subscription without an end is taken; else one has to say how long it runs, at most eight hours.
+    pub endless_subscriptions: bool = false
 }
 
 priv struct ServerState {
@@ -35,6 +37,15 @@ priv struct ServerState {
     priv revision: u64
     priv replies: Rate
     priv announcements: Rate
+    /// The priority array of each object, at its place; empty but for outputs.
+    priv commands: Vec<Vec<Value>>
+    /// The writes the program has not taken yet, the oldest first.
+    priv writes: Vec<ServerWrite>
+    priv subscriptions: Vec<Subscription>
+    priv notifications: Rate
+    priv next_invoke: u8
+    /// The time of the last datagram or look for notifications.
+    priv now: u64
 }
 
 /// The handle of a device. Build it with `Server.new` and `add`, answer with `serve` (or `Wire.Serving`), and end it with
@@ -52,7 +63,7 @@ pub fn Server.new(options: ServerOptions) -> Server fails { Error } {
         if text.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
     }
     if !is_apdu_size(options.max_apdu) { fail Error.OutOfRange }
-    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND) }
+    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND), commands: [], writes: [], subscriptions: [], notifications: new_rate(MAX_NOTIFICATIONS_A_SECOND), next_invoke: 0, now: 0 }
     Server { state: std.sync.Shared.new_mutex<ServerState>(state) }
 }
 
@@ -75,18 +86,22 @@ pub fn Server.close(move server: Server) {
 
 /// Adds an object. It fails with `Error.OutOfRange` for a type that is not served, an instance above 4,194,302, a name
 /// that is empty, above 255 octets or in use, an identifier in use, a description above 255 octets, a present value of
-/// the wrong type and for a 257th object; with `Error.Unwritable` for a number that is not finite.
+/// the wrong type and for a 257th object; also for a writable input, limits without a writable analog object, limits
+/// that leave the present value outside, and a `cov_increment` below 0 or on a binary object. With `Error.Unwritable`
+/// for a number that is not finite.
 pub fn Server.add(server: Server, object: ServerObject) fails { Error } {
     let kind = object.id.kind()
     if !is_served_type(kind) || object.id.instance() >= MAX_OBJECT_INSTANCE { fail Error.OutOfRange }
     if object.name.is_empty() || object.name.len() > MAX_SERVER_TEXT || object.description.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
     check_present_value(kind, object.present_value)?
+    check_written(object)?
     std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
         if state.objects.len() >= MAX_SERVER_OBJECTS || state.options.name == object.name { return .Err(Error.OutOfRange) }
         for known in state.objects {
             if known.id == object.id || known.name == object.name { return .Err(Error.OutOfRange) }
         }
         state.objects.push(object.clone())
+        state.commands.push(new_commands(kind))
         state.revision += 1
         .Ok(())
     }?
@@ -105,6 +120,15 @@ pub fn Server.set_value(server: Server, object: ObjectId, value: Value) fails { 
     }?
 }
 
+/// The Present_Value of an object as others read it: for an output what its priority array decides. It fails with
+/// `Error.OutOfRange` for an object the server does not have.
+pub fn Server.present_value(server: Server, object: ObjectId) -> Value fails { Error } {
+    std.sync.Shared.with_mutex<ServerState, Result<Value, Error>>(server.state) { mut state =>
+        let .Some(place) = server_place(state, object) else { return .Err(Error.OutOfRange) }
+        .Ok(commanded_value(state.objects[place].clone(), state.commands[place].clone()))
+    }?
+}
+
 /// Sends one I-Am to the broadcast address, unless ten I-Am and I-Have were sent in the second before.
 pub fn Server.announce(server: Server) needs { Wire } fails { std.sys.IoError } {
     let now = Wire.now()
@@ -115,15 +139,44 @@ pub fn Server.announce(server: Server) needs { Wire } fails { std.sys.IoError } 
     if outgoing is .Some(datagram) { Wire.send(datagram.to, datagram.frame.view_of())? }
 }
 
-/// Receives and answers until `timeout_ns` have passed on the clock of the `Wire`. While the program does not call it,
-/// nobody is answered. An answer that cannot be sent is lost, like one on the network; a `Wire` that cannot receive fails.
-pub fn Server.serve(server: Server, timeout_ns: u64) needs { Wire } fails { std.sys.IoError } {
-    let start = Wire.now()
-    let end = if timeout_ns > std.u64.MAX - start { std.u64.MAX } else { start + timeout_ns }
+/// Receives and answers until `timeout_ns` have passed on the clock of the `Wire`, sends the notifications that are
+/// due, and returns sooner with a write that was accepted: the oldest of those not taken yet, also one accepted beside
+/// a client (`Wire.Serving`). While the program does not call it, nobody is answered. An answer that cannot be sent is
+/// lost, like one on the network; a `Wire` that cannot receive fails.
+pub fn Server.serve(server: Server, timeout_ns: u64) -> Option<ServerWrite> needs { Wire } fails { std.sys.IoError } {
+    let end = deadline(Wire.now(), timeout_ns)
     loop {
+        let wake = send_due(server)
+        let written = std.sync.Shared.with_mutex<ServerState, Option<ServerWrite>>(server.state) { mut state => next_write(mut state) }
+        if written is .Some(_) { return written }
         let now = Wire.now()
-        if now >= end { return }
-        if Wire.receive(end - now)? is .Some(datagram) { answer_datagram(server, datagram, false) }
+        if now >= end { return .None }
+        let until = if wake is .Some(at) && at < end { at } else { end }
+        if Wire.receive(if until > now { until - now } else { 0 })? is .Some(datagram) { answer_datagram(server, datagram, false) }
+    }
+}
+
+priv fn deadline(start: u64, timeout_ns: u64) -> u64 {
+    if timeout_ns > std.u64.MAX - start { std.u64.MAX } else { start + timeout_ns }
+}
+
+/// Sends the notifications that are due, and says when there may be more.
+priv fn send_due(server: Server) -> Option<u64> needs { Wire } {
+    let now = Wire.now()
+    let (due, wake) = std.sync.Shared.with_mutex<ServerState, (Vec<Outgoing>, Option<u64>)>(server.state) { mut state =>
+        let due = due_notifications(mut state, now)
+        (due, next_wake(state, now))
+    }
+    for notification in due { send_quietly(notification) }
+    wake
+}
+
+/// Sends a datagram that may be lost: the sender of a request may be made up, and its address one that cannot be
+/// sent to.
+priv fn send_quietly(datagram: Outgoing) needs { Wire } {
+    match try Wire.send(datagram.to, datagram.frame.view_of()) {
+        .Ok(_) => {}
+        .Err(_) => {}
     }
 }
 
@@ -133,11 +186,5 @@ priv fn answer_datagram(server: Server, datagram: Datagram, layered: bool) needs
     let outgoing = std.sync.Shared.with_mutex<ServerState, Option<Outgoing>>(server.state) { mut state =>
         server_answer(mut state, datagram.from, datagram.frame.view_of(), now, layered)
     }
-    // the sender of a request may be made up, and its address one that cannot be sent to
-    if outgoing is .Some(reply) {
-        match try Wire.send(reply.to, reply.frame.view_of()) {
-            .Ok(_) => {}
-            .Err(_) => {}
-        }
-    }
+    if outgoing is .Some(reply) { send_quietly(reply) }
 }

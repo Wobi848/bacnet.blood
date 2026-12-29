@@ -1,0 +1,159 @@
+/// The notifications of a server: the first one, changes, the increment, the pace, confirmed ones sent again.
+namespace bacnet
+
+fn due_at(server: Server, now: u64) -> Vec<Outgoing> {
+    std.sync.Shared.with_mutex<ServerState, Vec<Outgoing>>(server.state) { mut state => due_notifications(mut state, now) }
+}
+
+fn wake_at(server: Server, now: u64) -> Option<u64> {
+    std.sync.Shared.with_mutex<ServerState, Option<u64>>(server.state) { mut state => next_wake(state, now) }
+}
+
+fn notification_in(datagram: Outgoing) -> CovNotification fails { BadMessage } {
+    match parse(datagram.frame.view_of())?.answer {
+        .CovNotification { notification, .. } => notification
+        _ => fail BadMessage { why: "no notification" }
+    }
+}
+
+fn invoke_in(datagram: Outgoing) -> u8 {
+    datagram.frame[8]
+}
+
+fn followed_server(confirmed: bool) -> Server fails { Error, ObjectIdError, BadMessage } {
+    let server = Server.new(server_options())?
+    errdefer Server.close(move server)
+    server.add(ServerObject { id: ObjectId.new(0, 1)?, name: "Temperature", present_value: .Real(20.0), cov_increment: 1.0 })?
+    assert subscribe_as(server, address_of(10), 7, ObjectId.new(0, 1)?, .Some(CovTerms { lifetime_s: 100, confirmed }), 0)? is .None
+    server
+}
+
+const SECOND: u64 = 1_000_000_000
+
+test "a subscription is told the value at once, then changes of at least the increment, at most once a second" {
+    let server = followed_server(false)?
+    defer Server.close(move server)
+    let temperature = ObjectId.new(0, 1)?
+    let first = due_at(server, 0)
+    assert first.len() == 1 && first[0].to == address_of(10)
+    let told = notification_in(first[0].clone())?
+    assert told.process == 7 && told.object == temperature && !told.confirmed && told.time_remaining_s == 100 && told.values.len() == 2
+    assert value_octets(told.values[0].values) == value_octets([Value.Real(20.0)])
+    assert due_at(server, 2 * SECOND).is_empty()
+    server.set_value(temperature, .Real(20.9))?
+    assert due_at(server, 3 * SECOND).is_empty()
+    server.set_value(temperature, .Real(21.0))?
+    let second = due_at(server, 4 * SECOND)
+    assert second.len() == 1 && notification_in(second[0].clone())?.time_remaining_s == 96
+    server.set_value(temperature, .Real(30.0))?
+    assert due_at(server, 4 * SECOND + SECOND / 2).is_empty()
+    assert wake_at(server, 4 * SECOND + SECOND / 2) == .Some(5 * SECOND)
+    assert due_at(server, 5 * SECOND).len() == 1
+    // after the lifetime, nothing
+    server.set_value(temperature, .Real(1.0))?
+    assert due_at(server, 101 * SECOND).is_empty()
+    assert wake_at(server, 101 * SECOND) is .None
+}
+
+test "a write that changes an output is notified" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    assert subscribe_as(server, address_of(10), 1, ObjectId.new(1, 1)?, minutes(false), 0)? is .None
+    assert due_at(server, 0).len() == 1
+    assert write_of(server, ObjectId.new(1, 1)?, .Real(80.0), .Some(8))? is .None
+    let after = due_at(server, 2 * SECOND)
+    assert after.len() == 1 && value_octets(notification_in(after[0].clone())?.values[0].values) == value_octets([Value.Real(80.0)])
+}
+
+test "a confirmed notification is sent again three times and given up" {
+    let server = followed_server(true)?
+    defer Server.close(move server)
+    let first = due_at(server, 0)
+    assert first.len() == 1 && notification_in(first[0].clone())?.confirmed
+    // while one waits, a change makes no second one
+    server.set_value(ObjectId.new(0, 1)?, .Real(40.0))?
+    assert due_at(server, 2 * SECOND).is_empty()
+    for attempt in 1..4u64 {
+        let again = due_at(server, attempt * 3 * SECOND)
+        assert again.len() == 1 && again[0].frame == first[0].frame
+    }
+    // given up, so the change is told now
+    let next = due_at(server, 12 * SECOND)
+    assert next.len() == 1 && invoke_in(next[0].clone()) != invoke_in(first[0].clone())
+}
+
+test "a SimpleACK or an error ends the wait, only from the subscriber with the invoke ID" {
+    let server = followed_server(true)?
+    defer Server.close(move server)
+    let first = due_at(server, 0)
+    let invoke = invoke_in(first[0].clone())
+    for wrong in [(address_of(11), invoke), (address_of(10), invoke.wrapping_add(1))] {
+        let apdu: Vec<u8> = [SIMPLE_ACK, wrong.1, CONFIRMED_COV_NOTIFICATION]
+        assert ask_at(server, wrong.0, server_frame(0x0a, 0, apdu.view_of()).view_of(), SECOND) is .None
+    }
+    assert due_at(server, 3 * SECOND).len() == 1
+    let ack: Vec<u8> = [SIMPLE_ACK, invoke, CONFIRMED_COV_NOTIFICATION]
+    assert ask_at(server, address_of(10), server_frame(0x0a, 0, ack.view_of()).view_of(), 4 * SECOND) is .None
+    assert due_at(server, 20 * SECOND).is_empty()
+    // an Error, a Reject and an Abort end it too
+    for (place, apdu) in [(0u64, [0x50u8, 0, 1, 0x91, 5, 0x91, 0x1f].to_vec()), (1u64, [0x60u8, 0, 9].to_vec()), (2u64, [0x70u8, 0, 4].to_vec())] {
+        server.set_value(ObjectId.new(0, 1)?, .Real(50.0 + place.to_f64().to_f32() * 10.0))?
+        let start = (30 + place * 20) * SECOND
+        let sent = due_at(server, start)
+        assert sent.len() == 1
+        let answer = apdu.clone()
+        answer[1] = invoke_in(sent[0].clone())
+        assert ask_at(server, address_of(10), server_frame(0x0a, 0, answer.view_of()).view_of(), start + SECOND) is .None
+        assert due_at(server, start + 10 * SECOND).is_empty()
+    }
+}
+
+test "notifications are bounded in all" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let supply = ObjectId.new(0, 1)?
+    for last in 20..24u8 {
+        for process in 0..8u32 { assert subscribe_as(server, peer(last, 47808), process, supply, minutes(false), 0)? is .None }
+    }
+    assert due_at(server, 0).len() == 32
+    // cancelled and asked again, a new subscription has not been told yet: the bound holds it back
+    assert subscribe_as(server, peer(20, 47808), 0, supply, .None, 0)? is .None
+    assert subscribe_as(server, peer(20, 47808), 0, supply, minutes(false), 0)? is .None
+    assert due_at(server, 0).is_empty()
+    assert wake_at(server, 0) is .Some(_)
+    assert due_at(server, SECOND).len() == 1
+}
+
+test "serve sends what is due, and wakes for what the pace holds back" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let supply = ObjectId.new(0, 1)?
+    assert subscribe_as(server, address_of(10), 1, supply, minutes(false), 0)? is .None
+    let log = sent_nothing()
+    provide { Wire.Memory(.Healthy), Wire.Recorded(log) } {
+        assert (try server.serve(SECOND / 2)) is .Ok(.None)
+        assert (try server.set_value(supply, .Real(25.0))) is .Ok(_)
+        assert (try server.serve(SECOND)) is .Ok(.None)
+        assert Wire.now() == SECOND + SECOND / 2
+    }
+    assert frames_sent(move log).len() == 2
+}
+
+test "beside a client the server notifies while the client only waits" {
+    for confirmed in [false, true] {
+        let server = plant_server()?
+        defer Server.close(move server)
+        let supply = ObjectId.new(0, 1)?
+        provide { Wire.Served(server), Wire.Serving(server) } {
+            let client = Client.new()
+            let device = client.identify(address_of(5))?
+            client.subscribe_cov(device, supply, 7, 60, confirmed)?
+            assert client.next_cov(SECOND)? is .Some(first) && first.confirmed == confirmed
+            server.set_value(supply, .Real(25.0))?
+            assert client.next_cov(3 * SECOND)? is .Some(second) && value_octets(second.values[0].values) == value_octets([Value.Real(25.0)])
+            client.cancel_cov(device, supply, 7)?
+            server.set_value(supply, .Real(35.0))?
+            assert client.next_cov(3 * SECOND)? is .None
+        }
+    }
+}

@@ -57,6 +57,8 @@ priv enum Asked {
     Subscribe(ServedSubscribe)
     /// The SimpleACK of a confirmed COV notification.
     NotificationAcknowledged
+    /// An Error, Reject or Abort that answers what has this invoke ID, the device's confirmed notification.
+    NotificationRefused
     /// The client has the segments up to `sequence` of the answer to `invoke`.
     SegmentAcknowledged { sequence: u64 }
     /// A confirmed request for a service that is not read here.
@@ -147,6 +149,12 @@ priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>) -> ServedReque
         let invoke = take_number(frame, mut at, 1)?.to_u8()
         if take_number(frame, mut at, 1)? != CONFIRMED_COV_NOTIFICATION.to_u64() || at != frame.len() { return other_request(network, frame.len() - start) }
         return plain_request(invoke, .NotificationAcknowledged, network, frame.len() - start)
+    }
+    if kind >= 5 && kind <= 7 {
+        let invoke = take_number(frame, mut at, 1)?.to_u8()
+        // an Error names the service it answers
+        if kind == 5 && take_number(frame, mut at, 1)? != CONFIRMED_COV_NOTIFICATION.to_u64() { return other_request(network, frame.len() - start) }
+        return plain_request(invoke, .NotificationRefused, network, frame.len() - start)
     }
     if kind == 4 {
         let invoke = take_number(frame, mut at, 1)?.to_u8()
