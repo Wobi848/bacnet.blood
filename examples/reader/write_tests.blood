@@ -33,7 +33,14 @@ test "a property that holds a type this command does not write is refused" {
     assert shown_like(bacnet.Value.Unsupported("x"), "1") == "no"
 }
 
-test "the property is a number or the present value" {
+test "the property is a name of the standard, a number, or the present value" {
+    assert property_of(.Some("relinquish-default")) == .Some(104)
+    assert property_of(.Some("out-of-service")) == .Some(81)
+    assert property_of(.Some("512")) == .Some(512)
+    assert property_text(104) == "relinquish-default"
+    assert property_text(85) == "present-value"
+    assert property_text(512) == "property 512"
+
     assert property_of(.None) == .Some(bacnet.PROPERTY_PRESENT_VALUE)
     assert property_of(.Some("present-value")) == .Some(bacnet.PROPERTY_PRESENT_VALUE)
     assert property_of(.Some("104")) == .Some(104)

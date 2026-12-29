@@ -1,0 +1,22 @@
+namespace bacnet_reader
+
+fn entry_with(move present_value: Vec<bacnet.Value>) -> bacnet.Entry {
+    bacnet.Entry { object: .None, name: .None, present_value, problems: [] }
+}
+
+test "the present value of an analog object is shown with its unit, and that of a binary object by its state" {
+    let analog = bacnet.ObjectId.new(0, 1)?
+    let binary = bacnet.ObjectId.new(3, 1)?
+    let units: Vec<Unit> = [Unit { object: analog, symbol: "°C" }]
+    assert words_of(entry_with([bacnet.Value.Real(21.5)]), analog, units) == "21.5 °C"
+    assert words_of(entry_with([bacnet.Value.Enumerated(1)]), binary, units) == "active"
+    assert words_of(entry_with([bacnet.Value.Real(21.5)]), bacnet.ObjectId.new(0, 2)?, units) == "21.5"
+    assert words_of(entry_with(empty_values()), analog, units) == ""
+}
+
+test "only analog input, output and value have units" {
+    assert has_units(0) && has_units(1) && has_units(2)
+    assert !has_units(3) && !has_units(13) && !has_units(20)
+}
+
+fn empty_values() -> Vec<bacnet.Value> { [] }

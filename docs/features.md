@@ -30,6 +30,11 @@ Part of the [README](../README.md); the short list of limits is there, the full 
 - Read Schedule and Calendar objects as typed values (week, exceptions, effective period, default, the objects it controls;
   a calendar's dates; wildcards kept), by index or by position when a device cannot send a property whole, and work
   out the value of a schedule at a moment by the rules of clause 12.24, without a network ([schedules](schedules.md)).
+- Show what a device sends in words, without a network: the name of a property and back (all properties of the standard, a vendor's number stays a
+  number), engineering units as `°C` or by name, the states of the standard where the property says which enumeration it is (event state,
+  reliability, polarity, notify type, system status, segmentation, binary present value, object type and more), the bits that are set in the
+  status flags, the event and limit enables and the supported services and object types, and all error classes, error codes, reject and abort
+  reasons ([names](names.md)).
 - Write one property of one object (WriteProperty, with a priority of 1 to 16 if you want one) and release a priority
   (a write of Null), to one device only: [writing](writing.md). Null, boolean, unsigned, signed, real, double, octet
   and bit strings, UTF-8 text, enumerated, date, time and object identifiers are written; what cannot be written as it
@@ -74,4 +79,6 @@ Shown as such (never guessed), or ignored:
   `Outcome` for them, and an answer of more than `MAX_ANSWER_OCTETS` is `TooLarge`.
 - **The fake has no COV, alarms, trend logs or schedules**, no Who-Has, routers or BBMD, and does not misbehave on
   purpose beyond the few behaviours it names ([fake](fake.md#what-is-missing)).
+- **Names are not read from the device.** The state texts of a multi-state object and the active and inactive texts of a binary one are
+  properties to read yourself ([names](names.md#what-is-deliberately-not-named)); life safety, access control, lift and lighting enumerations stay numbers.
 - IPv6.

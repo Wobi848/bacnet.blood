@@ -1,0 +1,50 @@
+namespace bacnet
+
+test "error classes and error codes are named by the standard" {
+    assert error_class_name(0) == "device"
+    assert error_class_name(2) == "property"
+    assert error_class_name(7) == "communication"
+    assert error_code_name(0) == "other"
+    assert error_code_name(9) == "invalid-data-type"
+    assert error_code_name(31) == "unknown-object"
+    assert error_code_name(32) == "unknown-property"
+    assert error_code_name(40) == "write-access-denied"
+    assert error_code_name(83) == "communication-disabled"
+    assert error_code_name(151) == "node-duplicate-vmac"
+}
+
+test "reject and abort reasons are named by the standard" {
+    assert reject_reason_name(0) == "other"
+    assert reject_reason_name(9) == "unrecognized-service"
+    assert reject_reason_name(10) == "invalid-data-encoding"
+    assert abort_reason_name(0) == "other"
+    assert abort_reason_name(4) == "segmentation-not-supported"
+    assert abort_reason_name(11) == "apdu-too-long"
+}
+
+test "a number without a name, or of a vendor, is shown as the number" {
+    assert error_class_name(8) == "8"
+    assert error_class_name(64) == "64"
+    assert error_code_name(8) == "inconsistent-selection-criterion"
+    assert error_code_name(33) == "33"
+    assert error_code_name(152) == "152"
+    assert error_code_name(256) == "256"
+    assert reject_reason_name(11) == "11"
+    assert reject_reason_name(64) == "64"
+    assert abort_reason_name(12) == "12"
+    assert abort_reason_name(64) == "64"
+}
+
+test "an error says the name of each class and code, and the number of what has no name" {
+    assert Error.Device { class: 5, code: 29 }.show() == "error class services, code service-request-denied"
+    assert Error.Device { class: 3, code: 33 }.show() == "error class resources, code 33"
+    assert Error.Device { class: 99, code: 999 }.show() == "error class 99, code 999"
+    assert Error.Device { class: 1, code: 31 }.show() == "error class object, code unknown-object"
+}
+
+test "a reject or an abort says its number first, then its name when it has one" {
+    assert Error.Rejected { reason: 9 }.show() == "the device rejected the request, reason 9 (unrecognized-service)"
+    assert Error.Rejected { reason: 99 }.show() == "the device rejected the request, reason 99"
+    assert Error.Aborted { reason: 4 }.show() == "the device aborted the request, reason 4 (segmentation-not-supported)"
+    assert Error.Aborted { reason: 99 }.show() == "the device aborted the request, reason 99"
+}

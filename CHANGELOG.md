@@ -4,6 +4,32 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Names instead of numbers ([names](docs/names.md)); nothing was renamed or removed, and `Value.show` is as it was:
+
+- New: `property_name` and `property_number` (all 486 properties of the standard by name and back; a vendor's number stays a number),
+  `unit_name`, `unit_number` and `unit_symbol` (`62` is `degrees-celsius` and `°C`), `state_name` and `state_value` (the enumeration that a
+  property holds: event state, reliability, polarity, notify type, system status, segmentation, binary values, object type, units and more),
+  `error_class_name`, `error_code_name`, `reject_reason_name` and `abort_reason_name`, `Value.show_property` and `Value.show_property_list` (a value in
+  words, given the object type and the property; the status flags, event enable, limit enable and the supported services and object types as the
+  names of the bits that are set).
+- New constants for the properties most programs need: `PROPERTY_DESCRIPTION`, `PROPERTY_UNITS`, `PROPERTY_STATUS_FLAGS`, `PROPERTY_EVENT_STATE`,
+  `PROPERTY_OUT_OF_SERVICE`, `PROPERTY_RELIABILITY`, `PROPERTY_NUMBER_OF_STATES`, `PROPERTY_STATE_TEXT`, `PROPERTY_ACTIVE_TEXT`, `PROPERTY_INACTIVE_TEXT`,
+  `PROPERTY_COV_INCREMENT`, `PROPERTY_HIGH_LIMIT`, `PROPERTY_LOW_LIMIT`, `PROPERTY_FIRMWARE_REVISION`, `PROPERTY_APPLICATION_SOFTWARE_VERSION`,
+  `PROPERTY_MODEL_NAME`, `PROPERTY_VENDOR_NAME`, `PROPERTY_VENDOR_IDENTIFIER`, `PROPERTY_LOCATION`, `PROPERTY_SEGMENTATION_SUPPORTED`, `PROPERTY_OBJECT_TYPE`.
+- What looks different: `Error.show` names every error class and error code of the standard, where it showed the number for most
+  (`error class resources, code device-busy`, not `code 3`), and a reject or abort reason is followed by its name in brackets
+  (`reason 9 (unrecognized-service)`, the number first as before). `Problem.show` and every other text of the library are as they were.
+- `bacnet_reader`: `write --property` takes the name of a property (`relinquish-default`) as well as its number, and the line `will write` names
+  the property; `read` lines get a fourth field, the present value in words (`21.5 °C`, `active`), after the three they always had, at the cost of
+  one more request for each batch of analog objects; `watch` writes the name of every property it knows (`units=`, not `property 117=`) and
+  its value in words (`status-flags=in-alarm`, not `status-flags=bits 1000`; `present-value=` is unchanged). The tests of `tests/*.sh` read
+  the first three fields of `read` and the `present-value=` of `watch`, and still pass.
+- Not there: reading the state texts and the active and inactive texts from the device (they are properties: `PROPERTY_STATE_TEXT`,
+  `PROPERTY_ACTIVE_TEXT`); the enumerations of life safety, access control, lifts and lighting.
+- The tables are generated from bacnet-types 0.15.0, compared by machine, and where the sources disagreed the decision is in
+  `docs/testing.md` (property 417 is `command`, segmentation has the standard's names, the object types 41, 43 and 49 keep their spelling).
+- `PROPERTY_PRIORITY_ARRAY` and `PROPERTY_RELINQUISH_DEFAULT` moved from `fake_device.blood` to `property_ids.blood`; their names and values are the same.
+
 Fixed:
 
 - The error codes 42 and 50 were named the wrong way round in the text of an error (`Error.show`): 42 is `invalid-array-index`, 50 is

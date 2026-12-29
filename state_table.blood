@@ -1,0 +1,358 @@
+/// The names of the enumerations of the standard that properties hold, and which property holds which.
+/// The table is generated; docs/testing.md says from which sources and how it was checked.
+namespace bacnet
+
+/// The names of event-state, from the standard.
+priv fn event_state_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("normal")
+        1 => .Some("fault")
+        2 => .Some("offnormal")
+        3 => .Some("high-limit")
+        4 => .Some("low-limit")
+        5 => .Some("life-safety-alarm")
+        _ => .None
+    }
+}
+
+/// The names of event-type, from the standard.
+priv fn event_type_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("change-of-bitstring")
+        1 => .Some("change-of-state")
+        2 => .Some("change-of-value")
+        3 => .Some("command-failure")
+        4 => .Some("floating-limit")
+        5 => .Some("out-of-range")
+        8 => .Some("change-of-life-safety")
+        9 => .Some("extended")
+        10 => .Some("buffer-ready")
+        11 => .Some("unsigned-range")
+        13 => .Some("access-event")
+        14 => .Some("double-out-of-range")
+        15 => .Some("signed-out-of-range")
+        16 => .Some("unsigned-out-of-range")
+        17 => .Some("change-of-characterstring")
+        18 => .Some("change-of-status-flags")
+        19 => .Some("change-of-reliability")
+        20 => .Some("none")
+        21 => .Some("change-of-discrete-value")
+        22 => .Some("change-of-timer")
+        _ => .None
+    }
+}
+
+/// The names of fault-type, from the standard.
+priv fn fault_type_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("none")
+        1 => .Some("fault-characterstring")
+        2 => .Some("fault-extended")
+        3 => .Some("fault-life-safety")
+        4 => .Some("fault-state")
+        5 => .Some("fault-status-flags")
+        6 => .Some("fault-out-of-range")
+        7 => .Some("fault-listed")
+        _ => .None
+    }
+}
+
+/// The names of notify-type, from the standard.
+priv fn notify_type_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("alarm")
+        1 => .Some("event")
+        2 => .Some("ack-notification")
+        _ => .None
+    }
+}
+
+/// The names of reliability, from the standard.
+priv fn reliability_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("no-fault-detected")
+        1 => .Some("no-sensor")
+        2 => .Some("over-range")
+        3 => .Some("under-range")
+        4 => .Some("open-loop")
+        5 => .Some("shorted-loop")
+        6 => .Some("no-output")
+        7 => .Some("unreliable-other")
+        8 => .Some("process-error")
+        9 => .Some("multi-state-fault")
+        10 => .Some("configuration-error")
+        12 => .Some("communication-failure")
+        13 => .Some("member-fault")
+        14 => .Some("monitored-object-fault")
+        15 => .Some("tripped")
+        16 => .Some("lamp-failure")
+        17 => .Some("activation-failure")
+        18 => .Some("renew-dhcp-failure")
+        19 => .Some("renew-fd-registration-failure")
+        20 => .Some("restart-auto-negotiation-failure")
+        21 => .Some("restart-failure")
+        22 => .Some("proprietary-command-failure")
+        23 => .Some("faults-listed")
+        24 => .Some("referenced-object-fault")
+        25 => .Some("multi-state-out-of-range")
+        _ => .None
+    }
+}
+
+/// The names of device-status, from the standard.
+priv fn device_status_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("operational")
+        1 => .Some("operational-read-only")
+        2 => .Some("download-required")
+        3 => .Some("download-in-progress")
+        4 => .Some("non-operational")
+        5 => .Some("backup-in-progress")
+        _ => .None
+    }
+}
+
+/// The names of segmentation, from the standard.
+priv fn segmentation_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("segmented-both")
+        1 => .Some("segmented-transmit")
+        2 => .Some("segmented-receive")
+        3 => .Some("no-segmentation")
+        _ => .None
+    }
+}
+
+/// The names of polarity, from the standard.
+priv fn polarity_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("normal")
+        1 => .Some("reverse")
+        _ => .None
+    }
+}
+
+/// The names of binary-pv, from the standard.
+priv fn binary_pv_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("inactive")
+        1 => .Some("active")
+        _ => .None
+    }
+}
+
+/// The names of program-state, from the standard.
+priv fn program_state_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("idle")
+        1 => .Some("loading")
+        2 => .Some("running")
+        3 => .Some("waiting")
+        4 => .Some("halted")
+        5 => .Some("unloading")
+        _ => .None
+    }
+}
+
+/// The names of program-change, from the standard.
+priv fn program_change_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("ready")
+        1 => .Some("load")
+        2 => .Some("run")
+        3 => .Some("halt")
+        4 => .Some("restart")
+        5 => .Some("unload")
+        _ => .None
+    }
+}
+
+/// The names of program-error, from the standard.
+priv fn program_error_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("normal")
+        1 => .Some("load-failed")
+        2 => .Some("internal")
+        3 => .Some("program")
+        4 => .Some("other")
+        _ => .None
+    }
+}
+
+/// The names of node-type, from the standard.
+priv fn node_type_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("unknown")
+        1 => .Some("system")
+        2 => .Some("network")
+        3 => .Some("device")
+        4 => .Some("organizational")
+        5 => .Some("area")
+        6 => .Some("equipment")
+        7 => .Some("point")
+        8 => .Some("collection")
+        9 => .Some("property")
+        10 => .Some("functional")
+        11 => .Some("other")
+        12 => .Some("subsystem")
+        13 => .Some("building")
+        14 => .Some("floor")
+        15 => .Some("section")
+        16 => .Some("module")
+        17 => .Some("tree")
+        18 => .Some("member")
+        19 => .Some("protocol")
+        20 => .Some("room")
+        21 => .Some("zone")
+        _ => .None
+    }
+}
+
+/// The names of logging-type, from the standard.
+priv fn logging_type_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("polled")
+        1 => .Some("cov")
+        2 => .Some("triggered")
+        _ => .None
+    }
+}
+
+/// The names of file-access-method, from the standard.
+priv fn file_access_method_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("record-access")
+        1 => .Some("stream-access")
+        _ => .None
+    }
+}
+
+/// The names of backup-and-restore-state, from the standard.
+priv fn backup_and_restore_state_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("idle")
+        1 => .Some("preparing-for-backup")
+        2 => .Some("preparing-for-restore")
+        3 => .Some("performing-a-backup")
+        4 => .Some("performing-a-restore")
+        5 => .Some("backup-failure")
+        6 => .Some("restore-failure")
+        _ => .None
+    }
+}
+
+/// The names of restart-reason, from the standard.
+priv fn restart_reason_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("unknown")
+        1 => .Some("coldstart")
+        2 => .Some("warmstart")
+        3 => .Some("detected-power-lost")
+        4 => .Some("detected-powered-off")
+        5 => .Some("hardware-watchdog")
+        6 => .Some("software-watchdog")
+        7 => .Some("suspended")
+        8 => .Some("activate-changes")
+        _ => .None
+    }
+}
+
+/// The names of maintenance, from the standard.
+priv fn maintenance_table(value: u64) -> Option<str> {
+    match value {
+        0 => .Some("none")
+        1 => .Some("periodic-test")
+        2 => .Some("need-service-operational")
+        3 => .Some("need-service-inoperative")
+        _ => .None
+    }
+}
+
+/// The service that bit number `bit` of protocol-services-supported stands for.
+priv fn named_service(bit: u64) -> Option<str> {
+    match bit {
+        0 => .Some("acknowledge-alarm")
+        1 => .Some("confirmed-cov-notification")
+        2 => .Some("confirmed-event-notification")
+        3 => .Some("get-alarm-summary")
+        4 => .Some("get-enrollment-summary")
+        5 => .Some("subscribe-cov")
+        6 => .Some("atomic-read-file")
+        7 => .Some("atomic-write-file")
+        8 => .Some("add-list-element")
+        9 => .Some("remove-list-element")
+        10 => .Some("create-object")
+        11 => .Some("delete-object")
+        12 => .Some("read-property")
+        14 => .Some("read-property-multiple")
+        15 => .Some("write-property")
+        16 => .Some("write-property-multiple")
+        17 => .Some("device-communication-control")
+        18 => .Some("confirmed-private-transfer")
+        19 => .Some("confirmed-text-message")
+        20 => .Some("reinitialize-device")
+        21 => .Some("vt-open")
+        22 => .Some("vt-close")
+        23 => .Some("vt-data")
+        26 => .Some("i-am")
+        27 => .Some("i-have")
+        28 => .Some("unconfirmed-cov-notification")
+        29 => .Some("unconfirmed-event-notification")
+        30 => .Some("unconfirmed-private-transfer")
+        31 => .Some("unconfirmed-text-message")
+        32 => .Some("time-synchronization")
+        33 => .Some("who-has")
+        34 => .Some("who-is")
+        35 => .Some("read-range")
+        36 => .Some("utc-time-synchronization")
+        37 => .Some("life-safety-operation")
+        38 => .Some("subscribe-cov-property")
+        39 => .Some("get-event-information")
+        40 => .Some("write-group")
+        41 => .Some("subscribe-cov-property-multiple")
+        42 => .Some("confirmed-cov-notification-multiple")
+        43 => .Some("unconfirmed-cov-notification-multiple")
+        44 => .Some("confirmed-audit-notification")
+        45 => .Some("audit-log-query")
+        46 => .Some("unconfirmed-audit-notification")
+        47 => .Some("who-am-i")
+        48 => .Some("you-are")
+        _ => .None
+    }
+}
+
+/// True for the properties that hold an engineering unit.
+priv fn holds_units(property: u32) -> bool {
+    match property {
+        20 | 27 | 50 | 82 | 94 | 117 | 455 => true
+        _ => false
+    }
+}
+
+/// The name of an enumerated value, for the properties whose type says which enumeration it is; none for any
+/// other property and for a number that has no name.
+pub fn state_name(property: u32, value: u64) -> Option<str> {
+    if holds_units(property) { return named_unit(value) }
+    match property {
+        6 | 264 => binary_pv_table(value)
+        36 => event_state_table(value)
+        37 => event_type_table(value)
+        41 => file_access_method_table(value)
+        72 => notify_type_table(value)
+        79 => known_object_type_name_of(value)
+        84 => polarity_table(value)
+        90 => program_change_table(value)
+        92 => program_state_table(value)
+        100 => program_error_table(value)
+        103 => reliability_table(value)
+        107 => segmentation_table(value)
+        112 => device_status_table(value)
+        158 => maintenance_table(value)
+        196 => restart_reason_table(value)
+        197 => logging_type_table(value)
+        208 => node_type_table(value)
+        338 => backup_and_restore_state_table(value)
+        359 => fault_type_table(value)
+        _ => .None
+    }
+}

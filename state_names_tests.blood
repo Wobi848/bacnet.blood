@@ -1,0 +1,93 @@
+namespace bacnet
+
+priv const PROPERTY_SYSTEM_STATUS: u32 = 112
+priv const PROPERTY_POLARITY: u32 = 84
+priv const PROPERTY_NOTIFY_TYPE: u32 = 72
+priv const PROPERTY_ALARM_VALUE: u32 = 6
+priv const PROPERTY_EVENT_TYPE: u32 = 37
+
+test "the states of the standard are named by the property that holds them" {
+    assert state_name(PROPERTY_EVENT_STATE, 0) == .Some("normal")
+    assert state_name(PROPERTY_EVENT_STATE, 2) == .Some("offnormal")
+    assert state_name(PROPERTY_EVENT_STATE, 5) == .Some("life-safety-alarm")
+    assert state_name(PROPERTY_RELIABILITY, 0) == .Some("no-fault-detected")
+    assert state_name(PROPERTY_RELIABILITY, 25) == .Some("multi-state-out-of-range")
+    assert state_name(PROPERTY_SYSTEM_STATUS, 0) == .Some("operational")
+    assert state_name(PROPERTY_SYSTEM_STATUS, 5) == .Some("backup-in-progress")
+    assert state_name(PROPERTY_POLARITY, 0) == .Some("normal")
+    assert state_name(PROPERTY_POLARITY, 1) == .Some("reverse")
+    assert state_name(PROPERTY_NOTIFY_TYPE, 0) == .Some("alarm")
+    assert state_name(PROPERTY_NOTIFY_TYPE, 2) == .Some("ack-notification")
+    assert state_name(PROPERTY_ALARM_VALUE, 1) == .Some("active")
+    assert state_name(PROPERTY_EVENT_TYPE, 20) == .Some("none")
+    assert state_name(PROPERTY_OBJECT_TYPE, 8) == .Some("device")
+    assert state_name(PROPERTY_OBJECT_TYPE, 64) == .Some("color-temperature")
+}
+
+test "the segmentation of a device is named as the standard names it" {
+    assert state_name(PROPERTY_SEGMENTATION_SUPPORTED, 0) == .Some("segmented-both")
+    assert state_name(PROPERTY_SEGMENTATION_SUPPORTED, 1) == .Some("segmented-transmit")
+    assert state_name(PROPERTY_SEGMENTATION_SUPPORTED, 2) == .Some("segmented-receive")
+    assert state_name(PROPERTY_SEGMENTATION_SUPPORTED, 3) == .Some("no-segmentation")
+    assert state_name(PROPERTY_SEGMENTATION_SUPPORTED, 4) == .None
+}
+
+test "a unit is a state of the properties that hold units" {
+    assert state_name(PROPERTY_UNITS, 62) == .Some("degrees-celsius")
+    assert state_name(PROPERTY_UNITS, 47822) == .Some("european-brewing-convention")
+    assert state_name(PROPERTY_UNITS, 255) == .None
+}
+
+test "a number without a name, a property that holds no enumeration and a number too large have no state name" {
+    assert state_name(PROPERTY_EVENT_STATE, 6) == .None
+    assert state_name(PROPERTY_RELIABILITY, 11) == .None
+    assert state_name(PROPERTY_RELIABILITY, 26) == .None
+    assert state_name(PROPERTY_OBJECT_TYPE, 65) == .None
+    assert state_name(PROPERTY_OBJECT_TYPE, 4294967304) == .None
+    assert state_name(PROPERTY_PRESENT_VALUE, 1) == .None
+    assert state_name(PROPERTY_DESCRIPTION, 0) == .None
+    assert state_name(512, 0) == .None
+}
+
+test "a state is read from its name, and every state of every property has a name of its own" {
+    assert state_value(PROPERTY_EVENT_STATE, "offnormal") == .Some(2)
+    assert state_value(PROPERTY_UNITS, "degrees-celsius") == .Some(62)
+    assert state_value(PROPERTY_UNITS, "european-brewing-convention") == .Some(47822)
+    assert state_value(PROPERTY_EVENT_STATE, "high-limit") == .Some(3)
+    assert state_value(PROPERTY_EVENT_STATE, "unknown") == .None
+    assert state_value(PROPERTY_DESCRIPTION, "normal") == .None
+    assert states_in_both_directions() == 27
+}
+
+/// How many properties have a state with a name; each state that has one is found again by it.
+priv fn states_in_both_directions() -> u64 {
+    let properties: u64 = 0
+    for property in 0..512u32 {
+        let named: u64 = 0
+        named += states_of(property, 0, 256) + states_of(property, 47808, 48000)
+        if named > 0 { properties += 1 }
+    }
+    properties
+}
+
+priv fn states_of(property: u32, first: u64, end: u64) -> u64 {
+    let named: u64 = 0
+    for value in first..end {
+        if state_name(property, value) is .Some(name) {
+            assert state_value(property, name) == .Some(value)
+            named += 1
+        }
+    }
+    named
+}
+
+test "the services a device supports are named by their bit, and a bit the standard does not use has no name" {
+    assert named_service(0) == .Some("acknowledge-alarm")
+    assert named_service(12) == .Some("read-property")
+    assert named_service(14) == .Some("read-property-multiple")
+    assert named_service(34) == .Some("who-is")
+    assert named_service(48) == .Some("you-are")
+    assert named_service(13) == .None
+    assert named_service(24) == .None
+    assert named_service(49) == .None
+}

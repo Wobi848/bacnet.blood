@@ -178,3 +178,47 @@ the request names: the script reads it with `read --max-apdu 50`, compares the o
 read and checks on the interface that segments and SegmentACKs went to and fro. Losing, repeating and never
 ending segments is covered by the unit tests (`segment_tests.blood`, and the in-memory plant of
 `simulated/multiple_tests.blood`).
+
+## The tables of names
+
+The tables of [names](names.md) (`property_table*.blood`, `unit_table.blood`, `unit_symbol_table.blood`, `state_table.blood`,
+`error_table.blood`) are generated, never typed: two error codes were once swapped by a table typed from memory. The scripts are not
+part of the repository (they are throwaway, Python and `sh`); this is what they did, so that anyone can do it again.
+
+1. **Generated** from the MIT-licensed Rust crate `bacnet-types` 0.15.0 (`src/enums/`: `property_id.rs`, `units.rs`, `protocol.rs`,
+   `object_type.rs`, `object_level.rs`, `misc.rs`): every `const NAME = number;` became `number => name`, the name lower case with `-` for `_`.
+   Which property holds which enumeration was read from `resolve.rs` of the same crate; the symbols of the units from the table
+   `UNIT_SYMBOLS` in `src/present/mod.rs` of bacnetio (read only; the crate has no symbols). Only numbers and names were taken, no text.
+2. **Compared by machine** with the files of the repository, read back by a second script: properties 486, units 269, 17 enumerations,
+   46 services, error classes, codes, reject and abort reasons, and the 65 object types that `object_id.blood` already had: identical.
+   Every key of bacnetio's symbol table is a unit of the crate (no typing mistake on either side). The numbers that the repository had
+   already used against the simulators and bacnet-stack (`PROPERTY_*` constants) agree with the table by name. The names that the author of
+   `resolve.rs` wrote beside its numbers (51 of them) agree with the property table, apart from three shortened comments and `command`, below.
+3. **Compared with a second, independent source**: the MIT-licensed Python package `bacpypes3` 0.2.2, which keeps tables of its own
+   (`basetypes.py`, `primitivedata.py`, `apdu.py`; read as text by a script, only numbers and names). All 486 properties, 269 units, 18 enumerations, 46 services,
+   65 object types, 8 error classes, 146 of the 151 error codes and all reject and abort reasons of the tables are there under the same number. No two
+   numbers are swapped. What differs is spelling: `kelvin` for `degrees-kelvin`, `subordinate` for `slave` (the newest edition), `max-manager` for `max-master`.
+   Not in the second source, and so from one source only: the error codes 1, 6, 12, 15 and 28 (old codes of security).
+4. **Mutation**: a test is seen failing when two error names, a symbol or the property of a state are swapped in a table.
+
+What the two sources could not settle, and what was decided:
+
+- **bacnetio is not independent for names and numbers**: it takes them from the same crate and only adds symbols and its own choice of
+  which property it shows as what. The independent comparison is step 3.
+- **Property 133**: the crate has the old name `log-enable`, bacpypes3 the present one, `enable`; the table says `enable`.
+- **Newer numbers** that only bacpypes3 has (units from 47823, properties from 4194304 for BACnet/SC, error codes from 152) are left out and stay numbers.
+- **Property 417**: the crate calls it `COMMAND_NP` (a Rust-side suffix), `resolve.rs` writes `command` beside the number. The table says
+  `command`.
+- **Segmentation** (property 107): the crate names the four values `both`, `transmit`, `receive`, `none`, which are Rust names; the standard
+  calls them `segmented-both`, `segmented-transmit`, `segmented-receive` and `no-segmentation`, as `docs/fake.md` and the tests of this
+  repository already do. The numbers 0 to 3 agree; the table uses the standard's names.
+- **Object types 41, 43 and 49**: the crate has `datepattern-value`, `datetimepattern-value` and `timepattern-value`; `ObjectId.show` has
+  written `date-pattern-value` and so on since 0.1.0. Public text does not change, so the spelling stays and is not decided further.
+- **Gaps** stay numbers: properties 18, 55, 95, 101, 129, 138 and others the crate does not have, error code 33, unit 255.
+- **Binary present value**: bacnetio shows every enumerated value of a binary object as `inactive` or `active`; this library does it for
+  the present value, the relinquish default and the priority array only, and `alarm-value` and `credential-status` through `resolve.rs`.
+- The few bit names (status flags, event transitions, limit enable) are those of the crate's `bitstring.rs`, and bacnetio's `StatusFlags` has
+  the same four in the same order.
+
+The tests in the repository keep to spot checks by hand for each table (first, last, a gap), that every name is unique (name to number and back,
+number to name and back, for every number of every table) and the examples of the page.

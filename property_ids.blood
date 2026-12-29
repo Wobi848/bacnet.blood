@@ -1,0 +1,73 @@
+/// The numbers of the properties most programs need, so that they are not written as numbers.
+/// The others of the standard have a number and a name in `property_name`; a program that needs more
+/// writes the number, with its name beside it.
+namespace bacnet
+
+/// The property description (the text a person wrote to say what the object is for; shown next to the name).
+pub const PROPERTY_DESCRIPTION: u32 = 28
+
+/// The property units (the engineering unit of an analog value, so that 21.5 is shown as 21.5 °C).
+pub const PROPERTY_UNITS: u32 = 117
+
+/// The property status-flags (in alarm, fault, overridden, out of service: the first thing to look at in a point).
+pub const PROPERTY_STATUS_FLAGS: u32 = 111
+
+/// The property event-state (whether the object is in alarm and how).
+pub const PROPERTY_EVENT_STATE: u32 = 36
+
+/// The property out-of-service (a point that is out of service shows a value that is not measured).
+pub const PROPERTY_OUT_OF_SERVICE: u32 = 81
+
+/// The property reliability (why the value of a point cannot be trusted, when it cannot).
+pub const PROPERTY_RELIABILITY: u32 = 103
+
+/// The property number-of-states (how many states a multi-state object has).
+pub const PROPERTY_NUMBER_OF_STATES: u32 = 74
+
+/// The property state-text (the words of the states of a multi-state object, from state 1 on).
+pub const PROPERTY_STATE_TEXT: u32 = 110
+
+/// The property active-text (the word for the active state of a binary object ("on")).
+pub const PROPERTY_ACTIVE_TEXT: u32 = 4
+
+/// The property inactive-text (the word for the inactive state of a binary object ("off")).
+pub const PROPERTY_INACTIVE_TEXT: u32 = 46
+
+/// The property cov-increment (how far an analog value moves before a COV subscription is told).
+pub const PROPERTY_COV_INCREMENT: u32 = 22
+
+/// The property high-limit (the upper limit an analog value is kept within, for the alarm of its range).
+pub const PROPERTY_HIGH_LIMIT: u32 = 45
+
+/// The property low-limit (the lower limit an analog value is kept within, for the alarm of its range).
+pub const PROPERTY_LOW_LIMIT: u32 = 59
+
+/// The property firmware-revision (the firmware of a device, asked for by whoever tells devices apart).
+pub const PROPERTY_FIRMWARE_REVISION: u32 = 44
+
+/// The property application-software-version (the program of a device, with the firmware what identifies it).
+pub const PROPERTY_APPLICATION_SOFTWARE_VERSION: u32 = 12
+
+/// The property model-name (the model of a device).
+pub const PROPERTY_MODEL_NAME: u32 = 70
+
+/// The property vendor-name (the name of the maker of a device).
+pub const PROPERTY_VENDOR_NAME: u32 = 121
+
+/// The property vendor-identifier (the number of the maker of a device, which tells what a proprietary property means).
+pub const PROPERTY_VENDOR_IDENTIFIER: u32 = 120
+
+/// The property location (where a device is, as its owner wrote it).
+pub const PROPERTY_LOCATION: u32 = 58
+
+/// The property object-type (the type of an object, which a person reads by its name).
+pub const PROPERTY_OBJECT_TYPE: u32 = 79
+
+/// The property segmentation-supported (whether a device sends and takes segments, as an I-Am announces it).
+pub const PROPERTY_SEGMENTATION_SUPPORTED: u32 = 107
+
+/// The property priority-array (the sixteen slots (`Value.Null` for a priority that holds nothing) of a commandable point (moved here from the simulated device)).
+pub const PROPERTY_PRIORITY_ARRAY: u32 = 87
+
+/// The property relinquish-default (the value a commandable point has when its priority array holds nothing (moved here from the simulated device)).
+pub const PROPERTY_RELINQUISH_DEFAULT: u32 = 104

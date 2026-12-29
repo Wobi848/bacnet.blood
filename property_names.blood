@@ -1,0 +1,38 @@
+/// Properties by name: the number of a property as the standard names it, and back.
+namespace bacnet
+
+/// The first property number that the second table holds (the first one stops below it).
+priv const FIRST_PROPERTY_OF_SECOND_TABLE: u32 = 256
+/// The first number that a vendor may use for a property of its own; the standard keeps the ones below.
+priv const FIRST_VENDOR_PROPERTY: u32 = 512
+/// The first number above the vendors' range, which the standard keeps again.
+priv const FIRST_EXTENDED_PROPERTY: u32 = 4194304
+/// The last number of the extended range that is searched for a name; the standard names none above it so far.
+priv const LAST_SEARCHED_EXTENDED_PROPERTY: u32 = 4194431
+
+priv fn named_property(property: u32) -> Option<str> {
+    if property < FIRST_PROPERTY_OF_SECOND_TABLE { property_name_up_to_255(property) } else { property_name_from_256(property) }
+}
+
+/// The name the standard gives the property ("present-value"). A number without a name, which includes every
+/// property of a vendor, is shown as the number.
+pub fn property_name(property: u32) -> str {
+    named_property(property) ?? "$property"
+}
+
+/// The property of a text: a name of the standard ("present-value") or a number ("85", "512"), as a command line takes
+/// it. `.None` when the text is neither, or a number does not fit.
+pub fn property_number(text: str) -> Option<u32> {
+    let wanted = std.text.trim(text)
+    if number_of(wanted) is .Some(number) { return if number <= std.u32.MAX.to_u64() { .Some(number.to_u32()) } else { .None } }
+    if property_named(wanted, 0, FIRST_VENDOR_PROPERTY) is .Some(property) { return .Some(property) }
+    property_named(wanted, FIRST_EXTENDED_PROPERTY, LAST_SEARCHED_EXTENDED_PROPERTY + 1)
+}
+
+/// The property from `first` up to `end` whose name is `name`.
+priv fn property_named(name: str, first: u32, end: u32) -> Option<u32> {
+    for property in first..end {
+        if named_property(property) is .Some(known) && known == name { return .Some(property) }
+    }
+    .None
+}

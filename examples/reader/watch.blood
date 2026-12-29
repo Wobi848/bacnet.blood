@@ -6,7 +6,6 @@ namespace bacnet_reader
 priv const COV_PROCESS: u32 = 1
 /// How long one wait for a notification is, so that a signal to end is seen soon.
 priv const SIGNAL_CHECK_NS: u64 = 200_000_000
-priv const PROPERTY_STATUS_FLAGS: u32 = 111
 
 /// What `watch` was asked to do with the subscription.
 @derive(Copy)
@@ -17,17 +16,11 @@ priv struct Watch {
     seconds: Option<u64>
 }
 
-priv fn property_name(property: u32) -> str {
-    if property == bacnet.PROPERTY_PRESENT_VALUE { return "present-value" }
-    if property == PROPERTY_STATUS_FLAGS { return "status-flags" }
-    "property $property"
-}
-
 /// The object, then `property=value` for each property reported.
 priv fn notification_row(notification: bacnet.CovNotification) -> Vec<str> {
     let row: Vec<str> = [notification.object.show()]
     for value in notification.values {
-        row.push("${property_name(value.property)}=${bacnet.Value.show_list(value.values)}")
+        row.push("${property_text(value.property)}=${bacnet.Value.show_property_list(value.values, notification.object.kind(), value.property)}")
     }
     row
 }

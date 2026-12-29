@@ -16,16 +16,15 @@ priv struct Plan {
     typed: Option<str>
 }
 
-/// The property of `--property`: a number, or the word `present-value`, which is also the default.
+/// The property of `--property`: a name of the standard or a number; the present value when it is left out.
 priv fn property_of(text: Option<str>) -> Option<u32> {
-    let word = text ?? PRESENT_VALUE_WORD
-    if word == PRESENT_VALUE_WORD { return .Some(bacnet.PROPERTY_PRESENT_VALUE) }
-    let number: Option<u64> = try std.text.parse_u64(word)
-    if number is .Some(n) && n <= std.u32.MAX.to_u64() { .Some(n.to_u32()) } else { .None }
+    bacnet.property_number(text ?? PRESENT_VALUE_WORD)
 }
 
+/// The property as the line that says what would be written shows it: a property of the standard by its name, any other by "property N".
 priv fn property_text(property: u32) -> str {
-    if property == bacnet.PROPERTY_PRESENT_VALUE { PRESENT_VALUE_WORD } else { "property $property" }
+    let name = bacnet.property_name(property)
+    if name == "$property" { "property $property" } else { name }
 }
 
 /// What a value is called in a refusal.
@@ -112,7 +111,7 @@ priv fn current_value(mut client: bacnet.Client, device: bacnet.Device, plan: Pl
 priv fn plan_of(object: str, property: Option<str>, priority: Option<u8>, typed: Option<str>) -> Plan fails { Refusal } {
     let .Some(id) = bacnet.ObjectId.parse(object) else { fail Refusal { reason: "the object is TYPE,INSTANCE, for example analog-value,5 or 2,5" } }
     if id == bacnet.ANY_DEVICE { fail Refusal { reason: "the wildcard device cannot be written to; name the object" } }
-    let .Some(number) = property_of(property) else { fail Refusal { reason: "--property is a number, or present-value" } }
+    let .Some(number) = property_of(property) else { fail Refusal { reason: "--property is a name of the standard (present-value, relinquish-default) or a number" } }
     if priority is .Some(level) && (level < 1 || level > LOWEST_PRIORITY) { fail Refusal { reason: "--priority is 1 to 16" } }
     Plan { object: id, property: number, priority, typed: typed.clone() }
 }

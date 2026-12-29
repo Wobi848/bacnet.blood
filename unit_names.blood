@@ -1,0 +1,37 @@
+/// Engineering units by number: the name of the standard and the text a person reads.
+namespace bacnet
+
+/// The last number of the first range of units that the standard keeps (0 to 255), plus one.
+priv const END_OF_FIRST_UNIT_RANGE: u64 = 256
+/// The first number of the second range that the standard keeps (47808 and up).
+priv const FIRST_EXTENDED_UNIT: u64 = 47808
+/// One above the last number searched in the second range.
+priv const END_OF_EXTENDED_UNITS: u64 = 48000
+
+/// The name the standard gives the unit ("degrees-celsius"). A number without a name, which includes every unit
+/// of a vendor, is shown as the number.
+pub fn unit_name(units: u64) -> str {
+    named_unit(units) ?? "$units"
+}
+
+/// The unit as a person writes it behind a number ("°C", "kWh", "m³/h", "%"); `no-units` is shown as no text at all, "".
+/// A unit without a symbol is shown by its name, and a number without a name as the number.
+pub fn unit_symbol(units: u64) -> str {
+    unit_symbol_table(units) ?? unit_name(units)
+}
+
+/// The unit of a text: a name of the standard ("degrees-celsius") or a number ("62"). `.None` when the text is neither.
+pub fn unit_number(text: str) -> Option<u64> {
+    let wanted = std.text.trim(text)
+    if number_of(wanted) is .Some(number) { return .Some(number) }
+    if unit_named(wanted, 0, END_OF_FIRST_UNIT_RANGE) is .Some(units) { return .Some(units) }
+    unit_named(wanted, FIRST_EXTENDED_UNIT, END_OF_EXTENDED_UNITS)
+}
+
+/// The unit from `first` up to `end` whose name is `name`.
+priv fn unit_named(name: str, first: u64, end: u64) -> Option<u64> {
+    for units in first..end {
+        if named_unit(units) is .Some(known) && known == name { return .Some(units) }
+    }
+    .None
+}

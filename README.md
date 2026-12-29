@@ -46,6 +46,7 @@ programming language that asks them: it searches for devices, reads from them an
 - **Follows changes** (SubscribeCOV): a device reports an object when it changes, for a limited time: [change of value](docs/cov.md).
 - **Reads alarms, receives event notifications, acknowledges** (GetEventInformation, event notifications, AcknowledgeAlarm): [alarms and events](docs/alarms.md).
 - **Reads schedules and calendars**, typed with their wildcards, and says what value a schedule has at a moment: [schedules](docs/schedules.md).
+- **Shows names, not numbers**: `description` and not `28`, `°C` and not `62`, `in-alarm` and not a bit string, as pure functions: [names](docs/names.md).
 - **Writes only when told.** `Client.write` (WriteProperty, with a priority) and `Client.release` change one property of one device, only when you call them; nothing else in the library changes a value in a device.
 - **Finds devices** on this network, behind routers, and through a BBMD from another subnet.
 - **Gentle on weak controllers.** One open request per device, and at most eight devices at once (you can change that).
@@ -158,7 +159,7 @@ fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAdd
 }
 ```
 
-More: [reading](docs/reading.md), [trend logs](docs/trend-logs.md), [change of value](docs/cov.md), [alarms and events](docs/alarms.md), [schedules](docs/schedules.md), [writing](docs/writing.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
+More: [reading](docs/reading.md), [trend logs](docs/trend-logs.md), [change of value](docs/cov.md), [alarms and events](docs/alarms.md), [schedules](docs/schedules.md), [names](docs/names.md), [writing](docs/writing.md), [several devices](docs/several-devices.md), [other subnets, routers and Who-Has](docs/other-subnets.md),
 [all features](docs/features.md).
 
 ## Alarms
