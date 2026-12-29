@@ -1,0 +1,112 @@
+/// WritePropertyMultiple (ASHRAE 135, clause 15.10) as bytes: the WriteAccessSpecification of one write, how a list of writes is split
+/// into requests, and the Error PDU that names the first write that failed. It knows no network; `Client.write_many` sends what it builds.
+namespace bacnet
+
+priv const WRITE_PROPERTY_MULTIPLE: u8 = 16
+
+/// One write of `Client.write_many`: the same as a call of `Client.write`, `index` the element of an array property (`.None` for the
+/// property as a whole), `priority` 1 to 16 or `.None`, and a `Value.Null` at a priority a release.
+pub struct PropertyWrite {
+    pub object: ObjectId
+    pub property: u32
+    pub index: Option<u32>
+    pub values: Vec<Value>
+    pub priority: Option<u8>
+}
+
+/// What became of one write of `Client.write_many`.
+///
+/// A device works through the writes of a request in order and stops at the first one that fails: those before it have been
+/// written (`Accepted`), that one is `Refused` with the device's error, and the ones after it have not been written (`NotDone`).
+/// Of a request that gets no answer, or an answer that says nothing certain, nothing is known (`Unconfirmed`).
+@derive(Eq)
+pub enum WriteState {
+    /// The device did it: it names a later write as the first that failed, or it answered with a SimpleACK.
+    Accepted
+    /// The device did not do it: it names this write as the first that failed (`Error.Device` with the class and code it gave), or it
+    /// rejected the whole request (`Error.Rejected`: nothing of the request was done; reason 9, unrecognized-service, means that the
+    /// device does not have the service at all).
+    Refused(Error)
+    /// The request was sent, and the device stopped at a write before this one: this one was not written. Unlike `NotSent` it
+    /// was in a request.
+    NotDone
+    /// Nothing is known: no answer came, the answer was an Abort or could not be read, the socket failed, or the device named a first
+    /// failed write that is not in the request (or stands twice in it). The write may or may not have been done.
+    Unconfirmed
+    /// Never sent, because a request before it did not end in `Accepted` for all its writes.
+    NotSent
+}
+
+/// The octets of the WriteAccessSpecification of one write (clause 21): the object between the tag 0 and the one property between the
+/// tags 1, which is the property (the tag 0), the element if there is one (the tag 1), the values between the tags 2 and the priority if
+/// there is one (the tag 3; in WriteProperty it is the tag 4). The checks are those of `Client.write`.
+priv fn write_access_specification(write: PropertyWrite) -> Vec<u8> fails { Error } {
+    check_priority(write.priority)?
+    let body = written_values(write.values)?
+    let specification = std.bytes.Bytes.new()
+    specification.push_byte(0x0c)
+    specification.push_u32_be(write.object.bits())
+    specification.push_byte(0x1e)
+    push_context_number(mut specification, 0, write.property)
+    if write.index is .Some(element) { push_context_number(mut specification, 1, element) }
+    specification.push_byte(0x2e)
+    specification.push_bytes(body.view_of())
+    specification.push_byte(0x2f)
+    if write.priority is .Some(number) { push_context_number(mut specification, 3, number.to_u32()) }
+    specification.push_byte(0x1f)
+    std.bytes.Bytes.into_vec(move specification)
+}
+
+/// One request of a list of writes: the place of its first write in the list, how many writes it holds, and its parameters.
+priv struct Batch {
+    priv first: u64
+    priv count: u64
+    priv parameters: Vec<u8>
+}
+
+/// The requests that `writes` come to when a request may be `limit` octets of APDU: every write whole in one of them, in
+/// the order given, as many in a request as fit. Every write is checked first; a write that does not fit alone is `Error.TooLarge`.
+priv fn write_many_batches(writes: Vec<PropertyWrite>, limit: u64) -> Vec<Batch> fails { Error } {
+    let batches: Vec<Batch> = []
+    let current = Batch { first: 0, count: 0, parameters: [] }
+    for place in 0..writes.len() {
+        let specification = write_access_specification(writes[place])?
+        if !fits_apdu(specification, limit) { fail Error.TooLarge }
+        if current.count > 0 && !fits_apdu_octets(current.parameters.len() + specification.len(), limit) {
+            batches.push(current)
+            current = Batch { first: place, count: 0, parameters: [] }
+        }
+        current.parameters.push_bytes(specification.view_of())
+        current.count += 1
+    }
+    if current.count > 0 { batches.push(current) }
+    batches
+}
+
+/// The Error PDU of a WritePropertyMultiple, from the octets after its service (clause 15.10.3, WritePropertyMultiple-Error): the
+/// error between the tags 0, and the first failed write attempt between the tags 1 (the object, the property and the element if there
+/// is one). Anything else, and anything after it, fails.
+priv fn take_write_many_error(frame: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    take_bracket(frame, mut at, 0, .Opening)?
+    let class = take_enumerated(frame, mut at)?
+    let code = take_enumerated(frame, mut at)?
+    take_bracket(frame, mut at, 0, .Closing)?
+    take_bracket(frame, mut at, 1, .Opening)?
+    let object = take_object_context(frame, mut at, 0)?
+    let property = take_property_number(frame, mut at, 1)?
+    let index: Option<u32> = .None
+    let ahead = at
+    let next = take_tag(frame, mut ahead)?
+    if next.context && next.number == 2 && next.body is .Content(length) {
+        at = ahead
+        index = .Some(take_array_index(frame, mut at, length)?)
+    }
+    take_bracket(frame, mut at, 1, .Closing)?
+    if at != frame.len() { fail BadMessage { why: "octets after the first failed write" } }
+    .WriteMultipleError { invoke, class, code, object, property, index }
+}
+
+/// The context tag `number` with `body`, an opening or a closing one, which has to come next.
+priv fn take_bracket(frame: [u8], mut at: u64, number: u8, body: TagBody) fails { BadMessage } {
+    if take_tag(frame, mut at)? != (Tag { number, context: true, body }) { fail BadMessage { why: "an error of a write without its tags" } }
+}

@@ -16,11 +16,23 @@ priv const LAST_MULTICAST_OCTET: u8 = 239
 /// the opening and the closing tag 3, and the priority if there is one. A priority outside 1 to 16 fails as
 /// `Error.OutOfRange`, no values and values that cannot be written as `Error.Unwritable`.
 priv fn write_property_parameters(object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>, priority: Option<u8>) -> Vec<u8> fails { Error } {
+    check_priority(priority)?
+    let body = written_values(values)?
+    write_property_frame(object, property, index, body.view_of(), priority)
+}
+
+/// A priority that is given has to be 1 to 16.
+priv fn check_priority(priority: Option<u8>) fails { Error } {
     if priority is .Some(number) && (number < HIGHEST_PRIORITY || number > LOWEST_PRIORITY) { fail Error.OutOfRange }
+}
+
+/// The octets of `values`, as application values one after the other: what stands between the tags of a value in a write. No
+/// value, and a value that cannot be written, fail as `Error.Unwritable`.
+priv fn written_values(values: Vec<Value>) -> Vec<u8> fails { Error } {
     if values.is_empty() { fail Error.Unwritable { what: Unwritable.NoValue } }
     let body = std.bytes.Bytes.new()
     for value in values { push_value(mut body, value)? }
-    write_property_frame(object, property, index, std.bytes.Bytes.into_vec(move body).view_of(), priority)
+    std.bytes.Bytes.into_vec(move body)
 }
 
 /// The parameters of a WriteProperty around `body`, the octets that stand between the tags 3: what `write_property_parameters`
@@ -41,7 +53,12 @@ priv fn write_property_frame(object: ObjectId, property: u32, index: Option<u32>
 /// True when a confirmed request with these parameters is no longer than `limit` octets of APDU. A write is never
 /// segmented, so one that is longer is not sent.
 priv fn fits_apdu(parameters: Vec<u8>, limit: u64) -> bool {
-    CONFIRMED_HEADER_OCTETS + parameters.len() <= limit
+    fits_apdu_octets(parameters.len(), limit)
+}
+
+/// True when a confirmed request whose parameters are `octets` long is no longer than `limit` octets of APDU.
+priv fn fits_apdu_octets(octets: u64, limit: u64) -> bool {
+    CONFIRMED_HEADER_OCTETS + octets <= limit
 }
 
 /// Whether a write can go to this device and this object, and to nothing but one: not to the wildcard device

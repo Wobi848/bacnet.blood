@@ -1,0 +1,71 @@
+namespace bacnet
+
+// The parts of mutation_tests.blood that belong to WritePropertyMultiple: its Error PDU, which has a structure of its own, cut,
+// repeated, flipped or set to telling octets, and a client that is answered with it.
+
+/// The Error PDU that names a write, as a frame: without and with an element.
+priv fn many_error_frames() -> Vec<Vec<u8>> {
+    [
+        many_error_frame([0x0c, 0x00, 0x40, 0x00, 0x02, 0x19, 0x55])
+        many_error_frame([0x0c, 0x00, 0x40, 0x00, 0x02, 0x19, 0x55, 0x29, 0x03])
+        many_error_frame([0x0c, 0x00, 0x40, 0x00, 0x01, 0x1a, 0x01, 0x2c])
+    ]
+}
+
+test "Error PDUs of a WritePropertyMultiple that are changed never crash the parser" {
+    let read: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        for frame in many_error_frames() {
+            let changed = mutated(frame.view_of(), mut rng)
+            if (try parse(changed.view_of())) is .Ok(_) { read += 1 }
+        }
+    }
+    assert read > 0
+}
+
+/// Whether the states are what a device can have done: those before the write it stopped at accepted, that one refused, those
+/// after it not done; or all of them unknown; or all of them refused (a Reject).
+priv fn is_possible(states: Vec<WriteState>) -> bool {
+    let alike = true
+    for state in states { if state != states[0] { alike = false } }
+    if alike { return states.is_empty() || !(states[0] is .NotDone) }
+    let stage: u64 = 0
+    for state in states {
+        match state {
+            .Accepted => if stage > 0 { return false }
+            .Refused(_) => if stage > 0 { return false } else { stage = 1 }
+            .NotDone => if stage == 0 { return false } else { stage = 2 }
+            .Unconfirmed | .NotSent => return false
+        }
+    }
+    true
+}
+
+priv fn states_from_changed_error(seed: u64) -> Vec<WriteState> {
+    let counter = counted()
+    let state = std.sync.Shared.new_mutex<u64>(seed)
+    let states = provide { Wire.Canned(0x50, many_error_tail([0x0c, 0x00, 0x40, 0x00, 0x02, 0x19, 0x55])), Wire.Mutated(state, counter) } {
+        let client = Client.new()
+        many_of(mut client, with_apdu(plant_device(), 1476), [eighty_at(1), eighty_at(2), eighty_at(3), eighty_at(4)])
+    }
+    let _ = final_count(move state)
+    assert final_count(move counter) <= OPERATION_BUDGET
+    states
+}
+
+test "a client answered with a changed Error PDU of a WritePropertyMultiple says no more than is known" {
+    for seed in 0..SEEDS / 4 {
+        let states = states_from_changed_error(seed)
+        assert states.len() == 4 && is_possible(states)
+    }
+}
+
+test "the states that a device can have left are told from those it cannot" {
+    assert is_possible([WriteState.Accepted, WriteState.Refused(Error.NoAnswer), WriteState.NotDone])
+    assert is_possible([WriteState.Unconfirmed, WriteState.Unconfirmed])
+    assert is_possible([WriteState.Refused(Error.Rejected { reason: 9 }), WriteState.Refused(Error.Rejected { reason: 9 })])
+    assert !is_possible([WriteState.NotDone, WriteState.Accepted])
+    assert !is_possible([WriteState.Accepted, WriteState.Unconfirmed])
+    assert !is_possible([WriteState.Refused(Error.NoAnswer), WriteState.Accepted])
+}

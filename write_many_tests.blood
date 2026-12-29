@@ -1,0 +1,284 @@
+namespace bacnet
+
+// Client.write_many against the devices of Fake, and against a network that answers every request with the same APDU.
+
+/// A device with the analog outputs 1 to 5, each commandable with the relinquish default 10.0.
+fn plant_with_outputs(fake: Fake) -> Device fails { Error } {
+    let plant = fake.add_device(1001, "AHU-01")?
+    for instance in 1..=5 { fake.add_commandable(plant, object_of(1, instance.to_u32()), "Output $instance", Value.Real(10.0))? }
+    plant
+}
+
+fn eighty_at(instance: u32) -> PropertyWrite {
+    PropertyWrite { object: object_of(1, instance), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(80.0)], priority: .Some(8) }
+}
+
+fn value_text_of(mut client: Client, device: Device, instance: u32) -> str needs { Wire } fails { std.sys.IoError, Error } {
+    Value.show_list(client.read(device, object_of(1, instance), PROPERTY_PRESENT_VALUE, .None)?)
+}
+
+/// The same device as the fake gave it, with the largest APDU it says it takes.
+fn with_apdu(device: Device, octets: u64) -> Device {
+    Device { id: device.id, address: device.address, station: .None, max_apdu: .Some(octets) }
+}
+
+/// Every request is answered with the APDU `first`, the invoke ID of the request, and `rest`.
+pub layer Wire.Canned(first: u8, rest: Vec<u8>): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<CannedState>> = std.sync.Shared.new_mutex<CannedState>(CannedState { queue: [], now: 0 })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let apdu: Vec<u8> = [first, frame[8]]
+        apdu.push_bytes(rest.view_of())
+        std.sync.Shared.with_mutex<CannedState, ()>(state) { mut canned => canned.queue.push(Datagram { from: to, frame: frame_for_client(apdu.view_of()) }) }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<CannedState, Option<Datagram>>(state) { mut canned =>
+            if canned.queue.is_empty() {
+                canned.now += timeout_ns
+                return .None
+            }
+            let first = canned.queue[0].clone()
+            canned.queue = canned.queue[1..canned.queue.len()].to_vec()
+            .Some(first)
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<CannedState, u64>(state) { mut canned => canned.now }
+    }
+}
+
+pub struct CannedState {
+    pub queue: Vec<Datagram>
+    pub now: u64
+}
+
+/// The states of writes of the present value of the outputs 1 to `count` at priority 8, sent to a network that answers with
+/// this APDU; each line says what became of one write.
+fn canned_states(first: u8, rest: Vec<u8>, count: u64) -> Vec<WriteState> fails { Error } {
+    provide { Wire.Canned(first, rest) } {
+        let client = Client.new()
+        client.write_many(with_apdu(plant_device(), 1476), [eighty_at(i.to_u32()) for i in 1..=count])?
+    }
+}
+
+/// What `Client.write_many` comes to, or nothing when it fails: for the tests that note the frames, which must not leave their scope on a `?`.
+fn many_of(mut client: Client, device: Device, writes: Vec<PropertyWrite>) -> Vec<WriteState> needs { Wire } {
+    try {
+        client.write_many(device, writes)?
+    } catch {
+        error => [WriteState.Refused(error)]
+    }
+}
+
+/// The present value of an analog output as text, or why it cannot be read.
+fn shown_value_of(mut client: Client, device: Device, instance: u32) -> str needs { Wire } {
+    try {
+        value_text_of(mut client, device, instance)?
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+fn expected_two_writes_frame(invoke: u8) -> Vec<u8> {
+    // BACnet/IP, the network header, the confirmed request (the largest APDU 1476, 6 segments), the service 16, and the two specifications
+    let frame = b"\x81\x0a\x00\x2e\x01\x04\x02\x65\x00\x10\x0c\x00\x40\x00\x01\x1e\x09\x55\x2e\x44\x42\xa0\x00\x00\x2f\x39\x08\x1f\x0c\x00\x40\x00\x02\x1e\x09\x55\x2e\x44\x42\xa0\x00\x00\x2f\x39\x08\x1f".to_vec()
+    frame.items.set(8, invoke)
+    frame
+}
+
+test "two writes are one request, and both are accepted" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_outputs(fake)?
+    let log = sent_nothing()
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert many_of(mut client, plant, [eighty_at(1), eighty_at(2)]) == [WriteState.Accepted, WriteState.Accepted]
+        assert shown_value_of(mut client, plant, 1) == "80.0" && shown_value_of(mut client, plant, 2) == "80.0"
+        assert shown_value_of(mut client, plant, 3) == "10.0"
+    }
+    let frames = frames_sent(move log)
+    assert frames[0] == expected_two_writes_frame(frames[0][8])
+    // the request, and the two reads that look at the result (and the third that shows nothing else was written)
+    assert frames.len() == 4
+}
+
+test "a write that fails stops the device: the writes before it are done, the one it names is refused, the rest are not done" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_outputs(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        // there is no analog output 9
+        let writes: Vec<PropertyWrite> = [eighty_at(1), eighty_at(9), eighty_at(3)]
+        let states = client.write_many(plant, writes)?
+        assert states == [WriteState.Accepted, WriteState.Refused(Error.Device { class: 1, code: 31 }), WriteState.NotDone]
+        assert value_text_of(mut client, plant, 1)? == "80.0"
+        assert value_text_of(mut client, plant, 3)? == "10.0"
+    }
+    assert fake.written().len() == 1
+}
+
+test "the first write that fails is the first of the list: nothing is written" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_outputs(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert client.write_many(plant, [eighty_at(9), eighty_at(1)])? == [WriteState.Refused(Error.Device { class: 1, code: 31 }), WriteState.NotDone]
+    }
+    assert fake.written().is_empty()
+}
+
+test "a list that does not fit the APDU of the device goes in requests of whole writes, in order" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_outputs(fake)?
+    fake.set_behaviour(plant, .SmallApdu(50))?
+    let log = sent_nothing()
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
+        let client = Client.new()
+        // 4 octets and 18 each: two fit 50, three do not
+        let states = many_of(mut client, with_apdu(plant, 50), [eighty_at(1), eighty_at(2), eighty_at(3), eighty_at(4), eighty_at(5)])
+        assert states == [WriteState.Accepted for _ in 0..5]
+    }
+    assert frames_sent(move log).len() == 3
+    let written = fake.written()
+    assert written.len() == 5
+    for place in 0..5 { assert written[place].object == object_of(1, (place + 1).to_u32()) }
+}
+
+test "after a request in which a write failed nothing more is sent: the rest is not sent" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_outputs(fake)?
+    let log = sent_nothing()
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
+        let client = Client.new()
+        // the requests are [1, 2], [3, 9], [4, 5]
+        let states = many_of(mut client, with_apdu(plant, 50), [eighty_at(1), eighty_at(2), eighty_at(3), eighty_at(9), eighty_at(4), eighty_at(5)])
+        assert states == [WriteState.Accepted, WriteState.Accepted, WriteState.Accepted, WriteState.Refused(Error.Device { class: 1, code: 31 }), WriteState.NotSent, WriteState.NotSent]
+    }
+    assert frames_sent(move log).len() == 2
+    assert fake.written().len() == 3
+}
+
+test "a device that does not answer leaves the whole request unknown, and nothing more is sent" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_outputs(fake)?
+    fake.set_behaviour(plant, .Silent)?
+    let log = sent_nothing()
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
+        let client = Client.new()
+        let states = many_of(mut client, with_apdu(plant, 50), [eighty_at(1), eighty_at(2), eighty_at(3)])
+        assert states == [WriteState.Unconfirmed, WriteState.Unconfirmed, WriteState.NotSent]
+    }
+    // sent once: the library does not repeat a write by itself
+    assert frames_sent(move log).len() == 1
+}
+
+test "a request without an answer is sent as often as Options.write_attempts says, with one invoke ID" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_outputs(fake)?
+    fake.set_behaviour(plant, .Silent)?
+    let log = sent_nothing()
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
+        let client = Client.new()
+        client.options.write_attempts = 3
+        assert many_of(mut client, plant, [eighty_at(1)]) == [WriteState.Unconfirmed]
+    }
+    let frames = frames_sent(move log)
+    assert frames.len() == 3 && frames[0] == frames[1] && frames[1] == frames[2]
+}
+
+test "one write that does not fit alone fails before anything is sent, and so does every check of a write" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_outputs(fake)?
+    let log = sent_nothing()
+    let text = ""
+    for _ in 0..100 { text = "$text-------" }
+    let large = PropertyWrite { object: object_of(1, 3), property: PROPERTY_OBJECT_NAME, index: .None, values: [Value.Text(text.clone())], priority: .None }
+    let wildcard = PropertyWrite { object: ANY_DEVICE, property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(1.0)], priority: .None }
+    let nothing = PropertyWrite { object: object_of(1, 3), property: PROPERTY_PRESENT_VALUE, index: .None, values: [], priority: .None }
+    let unreadable = PropertyWrite { object: object_of(1, 3), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Unsupported("x")], priority: .None }
+    let broadcast = Device { id: plant.id, address: std.sys.SocketAddr.v4(LIMITED_BROADCAST, 47808), station: .None, max_apdu: .None }
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert (try client.write_many(plant, [eighty_at(1), large])) is .Err(Error.TooLarge)
+        assert (try client.write_many(plant, [eighty_at(1), wildcard])) is .Err(Error.OutOfRange)
+        assert (try client.write_many(plant, [eighty_at(1), PropertyWrite { object: object_of(1, 2), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(1.0)], priority: .Some(17) }])) is .Err(Error.OutOfRange)
+        assert (try client.write_many(plant, [eighty_at(1), nothing])) is .Err(Error.Unwritable { what: Unwritable.NoValue })
+        assert (try client.write_many(plant, [eighty_at(1), unreadable])) is .Err(Error.Unwritable { what: Unwritable.Unsupported })
+        assert (try client.write_many(broadcast, [eighty_at(1)])) is .Err(Error.OutOfRange)
+    }
+    assert frames_sent(move log).is_empty()
+    assert fake.written().is_empty()
+}
+
+test "no writes send nothing" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_outputs(fake)?
+    let log = sent_nothing()
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
+        let client = Client.new()
+        assert many_of(mut client, plant, []).is_empty()
+    }
+    assert frames_sent(move log).is_empty()
+}
+
+test "a device that rejects the service has every write of the request refused with the Reject, and nothing more is sent" {
+    // Reject, reason 9: unrecognized-service
+    let states = canned_states(0x60, [0x09], 3)?
+    assert states == [WriteState.Refused(Error.Rejected { reason: 9 }) for _ in 0..3]
+}
+
+test "an Abort says nothing of what was written" {
+    assert canned_states(0x71, [0x04], 2)? == [WriteState.Unconfirmed, WriteState.Unconfirmed]
+}
+
+/// The tail of an Error PDU of a WritePropertyMultiple (class property, code write-access-denied) that names `reference`.
+fn many_error_tail(reference: [u8]) -> Vec<u8> {
+    let tail: Vec<u8> = [0x10, 0x0e, 0x91, 0x02, 0x91, 0x28, 0x0f, 0x1e]
+    tail.push_bytes(reference)
+    tail.push_byte(0x1f)
+    tail
+}
+
+test "the Error PDU names the write that failed: the ones before it were done, the ones after it were not" {
+    // analog-output 2 (0x00400002), present value
+    let tail = many_error_tail([0x0c, 0x00, 0x40, 0x00, 0x02, 0x19, 0x55])
+    assert canned_states(0x50, tail, 4)? == [WriteState.Accepted, WriteState.Refused(Error.Device { class: 2, code: 40 }), WriteState.NotDone, WriteState.NotDone]
+}
+
+test "an Error PDU that names a write that is not in the request, or names it with another element, leaves everything unknown" {
+    let elsewhere = many_error_tail([0x0c, 0x00, 0x40, 0x00, 0x09, 0x19, 0x55])
+    assert canned_states(0x50, elsewhere, 2)? == [WriteState.Unconfirmed, WriteState.Unconfirmed]
+    let other_property = many_error_tail([0x0c, 0x00, 0x40, 0x00, 0x02, 0x19, 0x1c])
+    assert canned_states(0x50, other_property, 2)? == [WriteState.Unconfirmed, WriteState.Unconfirmed]
+    let with_element = many_error_tail([0x0c, 0x00, 0x40, 0x00, 0x02, 0x19, 0x55, 0x29, 0x01])
+    assert canned_states(0x50, with_element, 2)? == [WriteState.Unconfirmed, WriteState.Unconfirmed]
+}
+
+test "an Error PDU that names a write that stands twice in the request leaves everything unknown" {
+    let tail = many_error_tail([0x0c, 0x00, 0x40, 0x00, 0x01, 0x19, 0x55])
+    provide { Wire.Canned(0x50, tail) } {
+        let client = Client.new()
+        let states = client.write_many(with_apdu(plant_device(), 1476), [eighty_at(1), eighty_at(2), eighty_at(1)])?
+        assert states == [WriteState.Unconfirmed for _ in 0..3]
+    }
+}
+
+test "an Error PDU that cannot be read, or is the plain one of another service, leaves everything unknown" {
+    assert canned_states(0x50, [0x10, 0x0e, 0x91], 2)? == [WriteState.Unconfirmed, WriteState.Unconfirmed]
+    assert canned_states(0x50, [0x10, 0x91, 0x02, 0x91, 0x28], 2)? == [WriteState.Unconfirmed, WriteState.Unconfirmed]
+    assert canned_states(0x50, [0x0f, 0x91, 0x02, 0x91, 0x28], 2)? == [WriteState.Unconfirmed, WriteState.Unconfirmed]
+}
+
+test "a SimpleACK of another service is no answer to the request" {
+    assert canned_states(0x20, [0x0f], 2)? == [WriteState.Unconfirmed, WriteState.Unconfirmed]
+    assert canned_states(0x20, [0x10], 2)? == [WriteState.Accepted, WriteState.Accepted]
+}

@@ -1,0 +1,77 @@
+/// Writing several properties in one request: `Client.write_many` (WritePropertyMultiple, ASHRAE 135, clause 15.10). It writes only
+/// when called, and only what the caller gives; the report says for every write what became of it, and never more than is known.
+namespace bacnet
+
+/// Writes `writes` to `device` in as few WritePropertyMultiple requests as the largest APDU of the device allows (`Device.max_apdu`,
+/// 480 octets if not known), and says what became of each of them, in the order given: the result has as many states as there are writes.
+/// A write is the same as a call of `Client.write` (and a `Value.Null` at a priority a release, as `Client.release`).
+///
+/// Nothing is sent, and the call fails, when something that `Client.write` checks before it sends is wrong in any of the writes
+/// (`Error.OutOfRange`: a priority outside 1 to 16, the wildcard device as an object, a device that is a broadcast address or a whole
+/// network; `Error.Unwritable`: no value, or one that cannot be written) and when one write does not fit a request alone
+/// (`Error.TooLarge`). A list is split between writes, never within one; no writes send nothing.
+///
+/// A device works through the writes of a request in order and stops at the first one that fails: it answers with an Error PDU that
+/// names that write (the object, the property and the element) and the error. The writes before it have been written (`WriteState.Accepted`),
+/// that one is `WriteState.Refused` with the device's `Error.Device`, and the ones after it have not (`WriteState.NotDone`). An answer that
+/// names a write that is not in the request, that names one that stands twice in it, or that cannot be read, leaves the whole request
+/// `WriteState.Unconfirmed`, and so does an Abort (the standard does not say that an aborted request did nothing) and a request without
+/// an answer or one the socket failed on. A Reject says that nothing was done: every write of the request is `Refused` with the
+/// `Error.Rejected`; a device that does not have the service (reason 9, unrecognized-service) is told by that, and the library does not
+/// write the properties one by one in its place: whether that is wanted is the caller's to decide.
+///
+/// After a request in which a write was not accepted, or which has no answer, nothing more is sent and the writes of the requests
+/// after it are `WriteState.NotSent`: the order of the list is the order the writes have to be done in, and a later write may depend
+/// on an earlier one. A request is sent `Options.write_attempts` times, once unless the caller says more, so one without an answer is
+/// never repeated by the library; read the properties back before writing again.
+pub fn Client.write_many(mut client: Client, device: Device, writes: Vec<PropertyWrite>) -> Vec<WriteState> needs { Wire } fails { Error } {
+    for write in writes { check_write_target(device, write.object)? }
+    let states: Vec<WriteState> = []
+    let stopped = false
+    for batch in write_many_batches(writes, request_limit(device))? {
+        let these = writes[batch.first..batch.first + batch.count]
+        let reached = if stopped { all_states(WriteState.NotSent, batch.count) } else { write_many_states(these, send_batch(mut client, device, batch.parameters.clone())) }
+        for state in reached {
+            if state != WriteState.Accepted && state != WriteState.NotSent { stopped = true }
+            states.push(state.clone())
+        }
+    }
+    states
+}
+
+/// One request of writes, sent as `Client.write` sends one; `.None` when the socket failed, which says nothing of whether it arrived.
+priv fn send_batch(mut client: Client, device: Device, move parameters: Vec<u8>) -> Option<Reply> needs { Wire } {
+    try {
+        Option.Some(exchange(mut client, device, Request.WriteMany(parameters))?)
+    } catch {
+        std.sys.IoError { .. } => Option.None
+    }
+}
+
+priv fn all_states(state: WriteState, count: u64) -> Vec<WriteState> {
+    [state.clone() for _ in 0..count]
+}
+
+/// What the answer to a request says of each of its `writes`, and no more than it says.
+priv fn write_many_states(writes: [PropertyWrite], answer: Option<Reply>) -> Vec<WriteState> {
+    match answer {
+        .Some(.Done) => all_states(WriteState.Accepted, writes.len())
+        .Some(.Stopped { error, at }) => stopped_states(writes, error, at)
+        .Some(.Failed(error)) if error is .Rejected { .. } => all_states(WriteState.Refused(error.clone()), writes.len())
+        _ => all_states(WriteState.Unconfirmed, writes.len())
+    }
+}
+
+/// The device stopped at the write that `at` names: those before it are done, it is refused, those after it are not done. When no
+/// write, or more than one, is named by it, it is not known where the device stopped.
+priv fn stopped_states(writes: [PropertyWrite], error: Error, at: Question) -> Vec<WriteState> {
+    let failed: Option<u64> = .None
+    for place in 0..writes.len() {
+        let write = writes[place].clone()
+        if write.object != at.object || write.property != at.property || write.index != at.index { continue }
+        if failed is .Some(_) { return all_states(WriteState.Unconfirmed, writes.len()) }
+        failed = .Some(place)
+    }
+    let .Some(stopped_at) = failed else { return all_states(WriteState.Unconfirmed, writes.len()) }
+    [if place < stopped_at { WriteState.Accepted } else if place == stopped_at { WriteState.Refused(error.clone()) } else { WriteState.NotDone } for place in 0..writes.len()]
+}

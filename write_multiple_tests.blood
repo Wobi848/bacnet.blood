@@ -1,0 +1,143 @@
+namespace bacnet
+
+// Written out from ASHRAE 135, clause 15.10 (WritePropertyMultiple) and clause 21 (WriteAccessSpecification,
+// BACnetPropertyValue, BACnetObjectPropertyReference), not taken from this program's output.
+
+fn output_write(instance: u32, value: Value, priority: Option<u8>) -> PropertyWrite {
+    PropertyWrite { object: object_of(1, instance), property: PROPERTY_PRESENT_VALUE, index: .None, values: [value.clone()], priority }
+}
+
+/// The Error PDU of a WritePropertyMultiple of the invoke ID 7 as a frame: class property (2), code write-access-denied (40),
+/// and the first failed write, `reference` (the octets between the tags 1).
+fn many_error_frame(reference: [u8]) -> Vec<u8> {
+    let frame: Vec<u8> = [0x81, 0x0a, 0x00, 0x00, 0x01, 0x00, 0x50, 0x07, 0x10, 0x0e, 0x91, 0x02, 0x91, 0x28, 0x0f, 0x1e]
+    frame.push_bytes(reference)
+    frame.push_byte(0x1f)
+    frame.put_u16_be(2, frame.len().to_u16())
+    frame
+}
+
+fn failed_at_of(frame: [u8]) -> str fails { BadMessage } {
+    match parse(frame)?.answer {
+        .WriteMultipleError { invoke, class, code, object, property, index } => "$invoke $class $code ${object.show()} $property ${if index is .Some(_) { "indexed" } else { "whole" }}"
+        _ => "something else"
+    }
+}
+
+test "a write is a WriteAccessSpecification: the object, and its property between the tags 1" {
+    // object analog-output 1 (0x00400001), property 85, a real 80.0 between the tags 2, priority 8 as the tag 3
+    let spec = write_access_specification(output_write(1, Value.Real(80.0), .Some(8)))?
+    assert spec == [0x0c, 0x00, 0x40, 0x00, 0x01, 0x1e, 0x09, 0x55, 0x2e, 0x44, 0x42, 0xa0, 0x00, 0x00, 0x2f, 0x39, 0x08, 0x1f]
+}
+
+test "a property of two octets, an array index and several values; no priority is no tag" {
+    // object analog-value 5 (0x00800005), property 256, element 3, an unsigned 7 and a boolean true
+    let write = PropertyWrite { object: object_of(2, 5), property: 256, index: .Some(3), values: [Value.Unsigned(7), Value.Boolean(true)], priority: .None }
+    assert write_access_specification(write)? == [0x0c, 0x00, 0x80, 0x00, 0x05, 0x1e, 0x0a, 0x01, 0x00, 0x19, 0x03, 0x2e, 0x21, 0x07, 0x11, 0x2f, 0x1f]
+}
+
+test "a release is Null at the priority, whose tag is 3 here and not 4 as in WriteProperty" {
+    // object binary-output 2 (0x01000002)
+    let write = PropertyWrite { object: object_of(4, 2), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Null], priority: .Some(16) }
+    assert write_access_specification(write)? == [0x0c, 0x01, 0x00, 0x00, 0x02, 0x1e, 0x09, 0x55, 0x2e, 0x00, 0x2f, 0x39, 0x10, 0x1f]
+}
+
+test "the checks of a write are those of WriteProperty" {
+    assert (try write_access_specification(output_write(1, Value.Real(1.0), .Some(0)))) is .Err(Error.OutOfRange)
+    assert (try write_access_specification(output_write(1, Value.Real(1.0), .Some(17)))) is .Err(Error.OutOfRange)
+    let none = PropertyWrite { object: object_of(1, 1), property: PROPERTY_PRESENT_VALUE, index: .None, values: [], priority: .None }
+    assert (try write_access_specification(none)) is .Err(Error.Unwritable { what: Unwritable.NoValue })
+    assert (try write_access_specification(output_write(1, Value.Unsupported("x"), .None))) is .Err(Error.Unwritable { what: Unwritable.Unsupported })
+}
+
+fn three_writes() -> Vec<PropertyWrite> {
+    [output_write(1, Value.Real(80.0), .Some(8)), output_write(2, Value.Null, .Some(16)), output_write(1, Value.Real(80.0), .Some(8))]
+}
+
+/// How many writes each request holds.
+fn counts_of(batches: Vec<Batch>) -> Vec<u64> {
+    [batch.count for batch in batches]
+}
+
+test "writes that fit one APDU are one request, their specifications one after the other in the order given" {
+    // 4 octets of APDU header, and 18 and 14 and 18 octets of specification: 54
+    let batches = write_many_batches(three_writes(), 54)?
+    assert counts_of(batches) == [3]
+    assert batches[0].first == 0
+    assert batches[0].parameters.len() == 50
+    assert batches[0].parameters[0..18] == write_access_specification(three_writes()[0].clone())?.view_of()
+    assert batches[0].parameters[18..32] == write_access_specification(three_writes()[1].clone())?.view_of()
+}
+
+test "a list that does not fit is split between writes, never within one, and the order stays" {
+    let batches = write_many_batches(three_writes(), 53)?
+    assert counts_of(batches) == [2, 1]
+    assert batches[0].first == 0 && batches[1].first == 2
+    // 4 + 18 is the least that the first write needs, 4 + 14 the second: each alone
+    assert counts_of(write_many_batches(three_writes(), 22)?) == [1, 1, 1]
+    assert counts_of(write_many_batches(three_writes(), 35)?) == [1, 1, 1]
+    assert counts_of(write_many_batches(three_writes(), 36)?) == [2, 1]
+}
+
+test "one write that does not fit alone fails before anything is split" {
+    assert (try write_many_batches(three_writes(), 21)) is .Err(Error.TooLarge)
+    assert (try write_many_batches([output_write(1, Value.Real(1.0), .None)], 3)) is .Err(Error.TooLarge)
+}
+
+test "every write is checked, the last one too" {
+    let writes = three_writes()
+    writes.push(output_write(9, Value.Real(1.0), .Some(17)))
+    assert (try write_many_batches(writes, 480)) is .Err(Error.OutOfRange)
+}
+
+test "no writes are no requests" {
+    assert write_many_batches([], 480)?.is_empty()
+}
+
+test "the Error PDU of a WritePropertyMultiple names the first failed write" {
+    // object analog-value 5, property 85
+    assert failed_at_of(many_error_frame([0x0c, 0x00, 0x80, 0x00, 0x05, 0x19, 0x55]).view_of())? == "7 2 40 analog-value 5 85 whole"
+    // with the element 3
+    assert failed_at_of(many_error_frame([0x0c, 0x00, 0x80, 0x00, 0x05, 0x19, 0x55, 0x29, 0x03]).view_of())? == "7 2 40 analog-value 5 85 indexed"
+}
+
+test "an Error PDU of a WritePropertyMultiple that is not what the standard says is a broken answer, not an error" {
+    // the reference without its object, without its property, with an object that is not 4 octets, with something after the index
+    let broken: Vec<Vec<u8>> = [
+        [], [0x0c, 0x00, 0x80, 0x00, 0x05], [0x19, 0x55], [0x0c, 0x00, 0x80, 0x00, 0x19, 0x55],
+        [0x0c, 0x00, 0x80, 0x00, 0x05, 0x19, 0x55, 0x39, 0x08], [0x0c, 0x00, 0x80, 0x00, 0x05, 0x1a, 0x00, 0x00, 0x00]
+    ]
+    for reference in broken {
+        assert match parse(many_error_frame(reference.view_of()).view_of())?.answer {
+            .Garbled { invoke, .. } => invoke == 7
+            _ => false
+        }
+    }
+}
+
+test "the Error PDU of a WritePropertyMultiple is garbled at every length, and its octets after the end are no part of it" {
+    let whole = many_error_frame([0x0c, 0x00, 0x80, 0x00, 0x05, 0x19, 0x55])
+    for cut in 9..whole.len() {
+        let shorter: Vec<u8> = whole[0..cut].to_vec()
+        shorter.put_u16_be(2, shorter.len().to_u16())
+        assert match parse(shorter.view_of())?.answer {
+            .Garbled { .. } => true
+            _ => false
+        }
+    }
+    let longer = whole.clone()
+    longer.push_byte(0x00)
+    longer.put_u16_be(2, longer.len().to_u16())
+    assert match parse(longer.view_of())?.answer {
+        .Garbled { .. } => true
+        _ => false
+    }
+}
+
+test "the Error PDU of any other service still has the class and the code only" {
+    let frame: Vec<u8> = [0x81, 0x0a, 0x00, 0x0d, 0x01, 0x00, 0x50, 0x07, 0x0f, 0x91, 0x02, 0x91, 0x28]
+    assert match parse(frame.view_of())?.answer {
+        .Error { invoke, class, code } => invoke == 7 && class == 2 && code == 40
+        _ => false
+    }
+}

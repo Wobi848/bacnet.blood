@@ -1,0 +1,157 @@
+/// WritePropertyMultiple to the devices of `Fake`: the order, the stop at the first failure, what `Fake.written` holds, and the
+/// frames the fake answers with, worked out from clause 15.10.
+namespace bacnet
+
+/// The APDU of a WritePropertyMultiple, invoke ID 5, that holds `specifications`.
+fn many_request_apdu(specifications: [u8]) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x02, 0x05, 0x05, 0x10]
+    apdu.push_bytes(specifications)
+    apdu
+}
+
+/// The one datagram the fake answers a request with, as a frame.
+fn answer_to(request: Vec<u8>, to: std.sys.SocketAddr) -> Vec<u8> needs { Wire } fails { std.sys.IoError } {
+    Wire.send(to, request_frame(0x0a, request.view_of()).view_of())?
+    let .Some(heard) = Wire.receive(1_000_000_000)? else { return [] }
+    heard.frame
+}
+
+/// Two outputs that take a write (1 and 2), and no output 9.
+fn plant_with_two_outputs(fake: Fake) -> Device fails { Error } {
+    let plant = fake.add_device(1001, "AHU-01")?
+    fake.add_commandable(plant, object_of(1, 1), "Valve 1", Value.Real(10.0))?
+    fake.add_commandable(plant, object_of(1, 2), "Valve 2", Value.Real(10.0))?
+    plant
+}
+
+test "the fake answers a WritePropertyMultiple that it did with a SimpleACK of the service 16" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_two_outputs(fake)?
+    provide { Wire.Fake(fake) } {
+        // analog-output 1 and 2, the present value, a real 80.0, priority 8
+        let specifications = b"\x0c\x00\x40\x00\x01\x1e\x09\x55\x2e\x44\x42\xa0\x00\x00\x2f\x39\x08\x1f\x0c\x00\x40\x00\x02\x1e\x09\x55\x2e\x44\x42\xa0\x00\x00\x2f\x39\x08\x1f"
+        assert answer_to(many_request_apdu(specifications), plant.address)? == b"\x81\x0a\x00\x09\x01\x00\x20\x05\x10"
+    }
+    assert fake.written().len() == 2
+}
+
+test "the fake names the first write that failed, with its object and property, and keeps the writes before it" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_two_outputs(fake)?
+    provide { Wire.Fake(fake) } {
+        // the first is done, the second is for analog-output 9, which the device does not have: error class object (1), code unknown-object (31)
+        let specifications = b"\x0c\x00\x40\x00\x01\x1e\x09\x55\x2e\x44\x42\xa0\x00\x00\x2f\x39\x08\x1f\x0c\x00\x40\x00\x09\x1e\x09\x55\x2e\x44\x42\xa0\x00\x00\x2f\x39\x08\x1f"
+        assert answer_to(many_request_apdu(specifications), plant.address)? == b"\x81\x0a\x00\x18\x01\x00\x50\x05\x10\x0e\x91\x01\x91\x1f\x0f\x1e\x0c\x00\x40\x00\x09\x19\x55\x1f"
+        let client = Client.new()
+        assert Value.show_list(client.read(plant, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None)?) == "80.0"
+    }
+    assert fake.written().len() == 1
+}
+
+test "the fake names the element of the write that failed" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_two_outputs(fake)?
+    provide { Wire.Fake(fake) } {
+        // the present value is no array: error class property (2), code property-is-not-an-array (50)
+        let specifications = b"\x0c\x00\x40\x00\x01\x1e\x09\x55\x19\x03\x2e\x44\x42\xa0\x00\x00\x2f\x1f"
+        assert answer_to(many_request_apdu(specifications), plant.address)? == b"\x81\x0a\x00\x1a\x01\x00\x50\x05\x10\x0e\x91\x02\x91\x32\x0f\x1e\x0c\x00\x40\x00\x01\x19\x55\x29\x03\x1f"
+    }
+    assert fake.written().is_empty()
+}
+
+test "several properties of one object in one specification are done in order" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_two_outputs(fake)?
+    provide { Wire.Fake(fake) } {
+        // the name of analog-output 1, then its present value at priority 8
+        let specifications = b"\x0c\x00\x40\x00\x01\x1e\x09\x4d\x2e\x75\x05\x00Heat\x2f\x09\x55\x2e\x44\x42\xa0\x00\x00\x2f\x39\x08\x1f"
+        assert answer_to(many_request_apdu(specifications), plant.address)? == b"\x81\x0a\x00\x09\x01\x00\x20\x05\x10"
+    }
+    let written = fake.written()
+    assert written.len() == 2 && written[0].property == PROPERTY_OBJECT_NAME && written[1].property == PROPERTY_PRESENT_VALUE
+    assert written[1].priority == .Some(8) && written[0].priority == .None
+}
+
+test "Fake.written holds the writes of a request one by one, and only those that were carried out" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_two_outputs(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let writes: Vec<PropertyWrite> = [
+            PropertyWrite { object: object_of(1, 2), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(30.0)], priority: .Some(5) }
+            PropertyWrite { object: object_of(1, 1), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(40.0)], priority: .Some(9) }
+            PropertyWrite { object: object_of(1, 9), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(50.0)], priority: .None }
+            PropertyWrite { object: object_of(1, 1), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(60.0)], priority: .None }
+        ]
+        assert client.write_many(plant, writes)? == [WriteState.Accepted, WriteState.Accepted, WriteState.Refused(Error.Device { class: 1, code: 31 }), WriteState.NotDone]
+    }
+    let written = fake.written()
+    assert written.len() == 2
+    assert written[0].device == 1001 && written[0].object == object_of(1, 2) && written[0].priority == .Some(5)
+    assert written[1].object == object_of(1, 1) && written[1].priority == .Some(9) && Value.show_list(written[1].values.clone()) == "40.0"
+}
+
+test "a release in a write of several takes back the value, as a release does" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_two_outputs(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let set: Vec<PropertyWrite> = [PropertyWrite { object: object_of(1, 1), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(70.0)], priority: .Some(8) }]
+        assert client.write_many(plant, set)? == [WriteState.Accepted]
+        assert Value.show_list(client.read(plant, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None)?) == "70.0"
+        let release: Vec<PropertyWrite> = [PropertyWrite { object: object_of(1, 1), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Null], priority: .Some(8) }]
+        assert client.write_many(plant, release)? == [WriteState.Accepted]
+        assert Value.show_list(client.read(plant, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None)?) == "10.0"
+    }
+}
+
+test "a device that has no ReadPropertyMultiple still has WritePropertyMultiple" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_two_outputs(fake)?
+    fake.set_behaviour(plant, .NoReadMultiple)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let writes: Vec<PropertyWrite> = [
+            PropertyWrite { object: object_of(1, 1), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(70.0)], priority: .Some(8) }
+            PropertyWrite { object: object_of(1, 2), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(71.0)], priority: .Some(8) }
+        ]
+        assert client.write_many(plant, writes)? == [WriteState.Accepted, WriteState.Accepted]
+    }
+    assert fake.written().len() == 2
+}
+
+test "a refusal that was set with Fake.refuse stops the request at that write" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_two_outputs(fake)?
+    fake.refuse(plant, object_of(1, 2), PROPERTY_PRESENT_VALUE, 2, 40)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let writes: Vec<PropertyWrite> = [
+            PropertyWrite { object: object_of(1, 1), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(70.0)], priority: .Some(8) }
+            PropertyWrite { object: object_of(1, 2), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(71.0)], priority: .Some(8) }
+        ]
+        assert client.write_many(plant, writes)? == [WriteState.Accepted, WriteState.Refused(Error.Device { class: 2, code: 40 })]
+    }
+}
+
+test "a request longer than the device takes is rejected by it, and the client says so for every write of it" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_two_outputs(fake)?
+    fake.set_behaviour(plant, .SmallApdu(50))?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        // the handle does not say that the device takes 50 octets only, so the three writes (58 octets) go in one request
+        let writes: Vec<PropertyWrite> = [PropertyWrite { object: object_of(1, 1), property: PROPERTY_PRESENT_VALUE, index: .None, values: [Value.Real(70.0)], priority: .Some(8) } for _ in 0..3]
+        assert client.write_many(plant, writes)? == [WriteState.Refused(Error.Rejected { reason: 1 }) for _ in 0..3]
+    }
+    assert fake.written().is_empty()
+}

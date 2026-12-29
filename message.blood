@@ -1,7 +1,6 @@
 /// The messages this library sends and understands: BACnet/IP (annex J), the network header
 /// (clause 6) and the services Who-Is, I-Am, ReadProperty, ReadPropertyMultiple, ReadRange and WriteProperty, as bytes (COV is in
-/// `cov_request.blood`). It
-/// knows no network.
+/// `cov_request.blood`). It knows no network.
 namespace bacnet
 
 priv const BACNET_IP: u8 = 0x81
@@ -63,6 +62,8 @@ pub enum Answer {
     Garbled { invoke: u8, why: str }
     /// An Error PDU: the device understood the request and says why it cannot do it.
     Error { invoke: u8, class: u64, code: u64 }
+    /// The Error PDU of a WritePropertyMultiple: why (`class`, `code`) it stopped, and the first write that failed.
+    WriteMultipleError { invoke: u8, class: u64, code: u64, object: ObjectId, property: u32, index: Option<u32> }
     /// A SimpleACK: the device did what the confirmed request `invoke` of `service` asked (the answer to a write).
     SimpleAck { invoke: u8, service: u8 }
     /// A Reject PDU, with the reason number of clause 18.
@@ -287,7 +288,7 @@ priv fn take_confirmed_answer(frame: [u8], mut at: u64, first: u64, invoke: u8) 
         }
         2 => .SimpleAck { invoke, service: take_number(frame, mut at, 1)?.to_u8() }
         5 => {
-            let _ = take(frame, mut at, 1)?
+            if take(frame, mut at, 1)?[0] == WRITE_PROPERTY_MULTIPLE { return take_write_many_error(frame, mut at, invoke)? }
             let class = take_enumerated(frame, mut at)?
             let code = take_enumerated(frame, mut at)?
             .Error { invoke, class, code }
