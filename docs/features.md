@@ -50,6 +50,8 @@ Part of the [README](../README.md); the short list of limits is there, the full 
   is, is refused before anything is sent. A write that gets no answer is an outcome of its own, not a failure.
 - Write several properties in one request (WritePropertyMultiple, `Client.write_many`): a state for each write says whether it was written,
   refused by the device, not done because the device stopped at an earlier write, not known, or never sent ([writing](writing.md#several-writes-in-one-request)).
+- Read and write the file of a File object (AtomicReadFile, AtomicWriteFile), by position or by record, one piece or whole:
+  a read with a limit of size, a write with a report of how far it came ([files](files.md)).
 - Set the clock of one device (TimeSynchronization and UTCTimeSynchronization, `send_local_time` and `send_utc_time`): a whole date and time that exists, local time and UTC apart,
   no answer pretended (`TimeSent.Unconfirmed`: read the clock back), never from the clock of this machine and never to many devices at once ([time](time.md)).
 - Retries with a timeout and a count you choose; one invoke ID counter per `Client`, so late or stray
@@ -68,6 +70,7 @@ Only these, only when you call them, and only the one device you name:
 | Function | What it changes |
 |---|---|
 | `Client.write`, `Client.release`, `Client.write_many` | properties of its objects ([writing](writing.md)) |
+| `Client.write_file`, `Client.write_record_file`, `Client.write_file_octets`, `Client.write_file_records` | the content of a File object ([files](files.md#writing-a-file)) |
 | `Client.write_schedule`, `Client.write_calendar` | a schedule or a calendar ([schedules](schedules.md#writing)) |
 | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` | the acknowledgement of an alarm ([alarms](alarms.md)) |
 | `send_local_time`, `send_utc_time` | its clock ([time](time.md)) |
@@ -99,8 +102,8 @@ Shown as such (never guessed), or ignored:
   optional): finding it, a search and Who-Has behind it, and reading a name; not writing, segments or a second router
   ([testing](testing.md)).
 - **Anything that changes a router or a BBMD.** No Initialize-Routing-Table, Establish-Connection-To-Network or
-  Disconnect-Connection-To-Network; a router's own questions to us are not answered. BACnet/SC and MS/TP are not
-  supported either.
+  Disconnect-Connection-To-Network; a router's own questions to us are not answered. BACnet/SC is not
+  supported either; MS/TP is a package beside the library, tried against simulators only ([MS/TP](mstp.md)).
 - A device that can send its object list neither whole nor by index is not handled.
 - ALL, REQUIRED and OPTIONAL (the special property identifiers of ReadPropertyMultiple) are asked for as
   they are and their long answers are put together from segments, but they are never read one by one (the

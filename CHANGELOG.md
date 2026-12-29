@@ -4,7 +4,25 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
-Nothing yet.
+No public name of 0.3.0 was renamed or removed, and no signature changed. A `match` that names every variant of `Answer`
+needs an arm for `File`.
+
+### New
+
+- **Reading a file of a device** (AtomicReadFile, [files](docs/files.md)), by position and by record: `Client.read_file` and
+  `Client.read_record_file` for a whole file with a limit of your choice, `Client.read_file_octets` and
+  `Client.read_file_records` for one piece (`FileOctets`, `FileRecords`); the constants `PROPERTY_FILE_ACCESS_METHOD`,
+  `PROPERTY_FILE_SIZE`, `PROPERTY_FILE_TYPE` and `PROPERTY_READ_ONLY`; `bacnet_reader file`.
+- **Writing a file of a device** (AtomicWriteFile), only when you call it: `Client.write_file` and
+  `Client.write_record_file` write in as many requests as the device's APDU asks for and report how far it came
+  (`FileWriteReport`); `Client.write_file_octets` and `Client.write_file_records` send one request (`FileWriteOutcome`).
+  `FileStart.At(n)` or `FileStart.Append`; an append is never sent twice. **A write that stops in the middle leaves a mixed
+  file in the device.** `bacnet_reader write-file` writes only with `--yes`.
+- `Answer.File`, with `FileAck`, `FilePiece` and `FileContent`: what `parse` gives for the answers of the two file services.
+- **MS/TP, a package of its own** (`bacnet_mstp` in the folder `mstp/`, [MS/TP](docs/mstp.md)): the program is a master
+  station on the trunk and `bacnet.Wire` runs over it, so search, read and write are called as over IP. Tried over
+  pseudo-terminals against other implementations, **never on a real trunk: do not use it on a plant.** It does not set the
+  speed of the port yet, and it cannot be added from the git repository, only from a clone.
 
 ## 0.3.0 - finding routers, and following one property
 

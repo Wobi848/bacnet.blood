@@ -49,7 +49,7 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | 0.2.0 | Writing, COV, alarms, logs, schedules, setting the time, names, `bacnet.Fake` | done |
 | **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done |
 | **0.4.0 MS/TP** | devices on an RS-485 trunk, over a serial port | **in work**; runs against [simulators](mstp.md) |
-| 0.5.0 Files | reading files, then writing them | planned |
+| 0.5.0 Files | reading files, then writing them | done, not released |
 | 0.6.0 Managing a device | restart, silencing, backup and restore, creating and deleting objects, single list elements | planned |
 | 0.7.0 Being a device | offering values of one's own to the network | planned |
 | 0.8.0 IPv6 | BACnet/IPv6 (annex U) | planned |

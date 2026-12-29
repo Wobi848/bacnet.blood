@@ -19,7 +19,7 @@ priv fn access_tag(access: FileAccess) -> u8 {
 }
 
 /// What a device answered to a file service.
-priv enum FileAck {
+pub enum FileAck {
     /// AtomicReadFile: the piece that was asked for.
     Piece(FilePiece)
     /// AtomicWriteFile: where it was written, an octet of a stream or, with `by_record`, a record.
