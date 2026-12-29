@@ -42,8 +42,7 @@ priv fn acknowledge_parameters(alarm: EventSummary, transition: Transition, sour
     push_context_number(mut parameters, 2, state.to_u32())
     push_wrapped_time_stamp(mut parameters, 3, event_time)?
     // a character string with a context tag: the character set octet (0, UTF-8) and the characters
-    parameters.push_byte(0x4d)
-    parameters.push_byte((source.len() + 1).to_u8())
+    push_context_tag(mut parameters, 4, source.len() + 1)
     parameters.push_byte(CHARACTER_SET_UTF8)
     parameters.push_str(source)
     push_wrapped_time_stamp(mut parameters, 5, acknowledged_at)?

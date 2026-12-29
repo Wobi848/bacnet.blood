@@ -22,8 +22,13 @@ test "an acknowledgement names the object, the state and time stamp that were re
 }
 
 test "the other transitions name their own state and time stamp" {
-    assert acknowledged_with(read_alarm()?, .ToFault, "me", .None) == .Some(b"\x09\x00\x1c\x00\x00\x00\x05\x29\x01\x3e\x19\x01\x3f\x4d\x03\x00me\x5e\x0c\xff\xff\xff\xff\x5f".to_vec())
-    assert acknowledged_with(read_alarm()?, .ToNormal, "me", .None) == .Some(b"\x09\x00\x1c\x00\x00\x00\x05\x29\x00\x3e\x19\x02\x3f\x4d\x03\x00me\x5e\x0c\xff\xff\xff\xff\x5f".to_vec())
+    assert acknowledged_with(read_alarm()?, .ToFault, "me", .None) == .Some(b"\x09\x00\x1c\x00\x00\x00\x05\x29\x01\x3e\x19\x01\x3f\x4b\x00me\x5e\x0c\xff\xff\xff\xff\x5f".to_vec())
+    assert acknowledged_with(read_alarm()?, .ToNormal, "me", .None) == .Some(b"\x09\x00\x1c\x00\x00\x00\x05\x29\x00\x3e\x19\x02\x3f\x4b\x00me\x5e\x0c\xff\xff\xff\xff\x5f".to_vec())
+}
+
+test "a source of up to four octets with the character set carries its length in the tag" {
+    assert acknowledged_with(read_alarm()?, .ToNormal, "abc", .None) == .Some(b"\x09\x00\x1c\x00\x00\x00\x05\x29\x00\x3e\x19\x02\x3f\x4c\x00abc\x5e\x0c\xff\xff\xff\xff\x5f".to_vec())
+    assert acknowledged_with(read_alarm()?, .ToNormal, "abcd", .None) == .Some(b"\x09\x00\x1c\x00\x00\x00\x05\x29\x00\x3e\x19\x02\x3f\x4d\x05\x00abcd\x5e\x0c\xff\xff\xff\xff\x5f".to_vec())
 }
 
 test "the time of the acknowledgement is the caller's when the caller gives it" {

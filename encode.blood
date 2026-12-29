@@ -27,6 +27,8 @@ pub enum Unwritable {
 priv const MAX_SHORT_LENGTH: u64 = 4
 /// The length octet that says that two octets of length follow.
 priv const LENGTH_IN_TWO_OCTETS: u8 = 254
+/// The class bit of a context tag.
+priv const CONTEXT_CLASS: u8 = 8
 /// The length octet that says that four octets of length follow.
 priv const LENGTH_IN_FOUR_OCTETS: u8 = 255
 /// The character set octet of UTF-8 in a character string.
@@ -37,11 +39,21 @@ priv const LAST_WEEKDAY: u8 = 7
 
 /// The tag of an application type with `length` octets of content (a Boolean: its value).
 priv fn push_tag(mut out: std.bytes.Bytes, number: u8, length: u64) {
+    push_tag_of_class(mut out, number, 0, length)
+}
+
+/// The tag of the context `number` with `length` octets of content.
+priv fn push_context_tag(mut out: std.bytes.Bytes, number: u8, length: u64) {
+    push_tag_of_class(mut out, number, CONTEXT_CLASS, length)
+}
+
+/// A tag with the class bit `class`; the length is in the tag up to `MAX_SHORT_LENGTH` octets, else after it.
+priv fn push_tag_of_class(mut out: std.bytes.Bytes, number: u8, class: u8, length: u64) {
     if length <= MAX_SHORT_LENGTH {
-        out.push_byte(number << 4 | length.to_u8())
+        out.push_byte(number << 4 | class | length.to_u8())
         return
     }
-    out.push_byte(number << 4 | 5)
+    out.push_byte(number << 4 | class | 5)
     if length < LENGTH_IN_TWO_OCTETS.to_u64() {
         out.push_byte(length.to_u8())
     } else if length <= std.u16.MAX.to_u64() {
