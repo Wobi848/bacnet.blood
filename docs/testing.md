@@ -65,17 +65,18 @@ does not use it.
 tests/simulators.sh
 ```
 
-builds the example `bacnet_reader`, then runs nine parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh` and `tests/clock.sh`. It takes
+builds the examples `bacnet_reader` and `mstp_check`, then runs ten parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh` and `tests/mstp.sh`. It takes
 about a minute and a half. It first lists everything this machine lacks, then stops.
 
 What it needs:
 
 | Needs | What for | How to get it |
 |---|---|---|
-| `unshare`, `nsenter`, `ip`, `ss` (util-linux, iproute2), `socat`, `awk`, `od`, `timeout`, `curl` | the namespaces, the networks in them, real broadcasts, the checks | your package manager; `unshare -Urn true` has to work, so unprivileged user and network namespaces have to be allowed |
-| the simulators of [bacnetio](https://github.com/Wobi848/bacnetio): `examples/simulated_plant`, `examples/simulated_controller` and `bacnetio`, built | two simulated devices, and the reference that `scan` and `read` are compared with | clone the repository and build them with Rust (`cargo build --bin bacnetio --example simulated_plant --example simulated_controller`); the folder to give is its `target/debug` |
+| `unshare`, `nsenter`, `ip`, `ss` (util-linux, iproute2), `socat`, `stty` (coreutils), `awk`, `od`, `timeout`, `curl` | the namespaces, the networks in them, real broadcasts, the checks | your package manager; `unshare -Urn true` has to work, so unprivileged user and network namespaces have to be allowed |
+| the simulators of [bacnetio](https://github.com/Wobi848/bacnetio): `examples/simulated_plant`, `examples/simulated_controller`, `examples/simulated_mstp` and `bacnetio`, built | two simulated devices, and the reference that `scan` and `read` are compared with | clone the repository and build them with Rust (`cargo build --bin bacnetio --example simulated_plant --example simulated_controller --example simulated_mstp`); the folder to give is its `target/debug` |
 | [bacnet-stack](https://github.com/bacnet-stack/bacnet-stack) 1.8.0, its server `bacserv` built | a third device (and, in `tests/subnets.sh`, a BBMD) written by someone else | check out the tag `bacnet-stack-1.8.0` and build the server there (`make -C apps server`); the folder to give is the repository folder, which then holds `bin/bacserv` |
+| optional: the MS/TP programs `bin/mstpcap` and `bin/router-mstp` of the same bacnet-stack | the last part of `tests/mstp.sh`; without them it says that it is skipped | `make mstpcap` and `make router-mstp` in the bacnet-stack folder (or a copy of it) |
 | optional: the router program of the same bacnet-stack, and `nft` (nftables) | `tests/routers.sh`, a router written by someone else; without them that part says that it is skipped | see [The router program](#the-router-program) |
 
 bacnet-stack is under the GPL. This repository only **runs** it as a program, and its sources are not read or
@@ -91,10 +92,11 @@ no other machine:
 | `BACNET_SIMULATORS` | `~/.cache/bacnet-blood-simulators/debug` | the folder that holds `bacnetio` and `examples/simulated_plant` and `examples/simulated_controller` |
 | `BACNET_STACK` | `~/.cache/bacnet-stack` | the folder of bacnet-stack, which holds `bin/bacserv` |
 | `BACNET_ROUTER` | `~/.cache/bacnet-stack-router/bin/router` | the router program of bacnet-stack (optional) |
+| `BACNET_MSTP_CHECK` | `mstp_check` in the repository | the built example of `tests/mstp.sh` |
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`; `tests/mstp.sh` once `mstp_check` is built).
 
 ### The router program
 
@@ -221,6 +223,12 @@ the request names: the script reads it with `read --max-apdu 50`, compares the o
 read and checks on the interface that segments and SegmentACKs went to and fro. Losing, repeating and never
 ending segments is covered by the unit tests (`segment_tests.blood`, and the in-memory plant of
 `simulated/multiple_tests.blood`).
+
+`tests/mstp.sh` runs the station of `bacnet_mstp` over pseudo-terminals that it makes with `socat` and sets with
+`stty`; it opens no other serial device. What it checks is listed at the top of the script and in [MS/TP](mstp.md#what-was-tried).
+A pty pair has two ends, so where more stations are on the trunk (`mstpcap`, `router-mstp`) or the line echoes,
+`mstp_check hub` joins the ports. The layer itself, with its faults (echo, a second station, a port that is gone or
+takes nothing), is tested in memory (`mstp/wire_tests.blood`).
 
 ## The tables of names
 

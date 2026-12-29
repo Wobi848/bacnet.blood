@@ -1,0 +1,36 @@
+/// The code of docs/mstp.md, compiled and run here; `readme_tests.blood` of the root checks that the page shows it word
+/// for word.
+namespace bacnet_mstp
+
+/// The names of the devices on the trunk, read as station `station` through the serial device `path`.
+fn names_on_the_trunk(path: str, station: u8) -> Vec<str> needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error, bacnet_mstp.BadSettings } {
+    let settings = bacnet_mstp.Settings { address: station, baud: 38400 }
+    let port = bacnet_mstp.Port.descriptor(std.sys.Fs.open(path, .ReadWrite)?)
+    let monitor = bacnet_mstp.Monitor.new()
+    defer monitor.release()
+    let names: Vec<str> = []
+    provide { bacnet_mstp.Mstp(move port, settings, bacnet_mstp.StationOptions {}, monitor) } {
+        if monitor.wait_joined(10_000_000_000) == .Joined {
+            let client = bacnet.Client.new()
+            client.options.max_apdu = 480
+            let everyone = bacnet_mstp.address_of(bacnet_mstp.BROADCAST)
+            for device in bacnet.search(everyone, .Broadcast, 3_000_000_000)? {
+                names.push(client.read_name(device, device.id)?)
+            }
+        }
+    }
+    names
+}
+
+test "the example of docs/mstp.md fails at the start on a port that is none" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let failed = try {
+            let _ = names_on_the_trunk("/dev/null", 6)?
+            false
+        } catch {
+            std.sys.IoError { .. } => true
+            _ => ?
+        }
+        assert failed
+    }
+}
