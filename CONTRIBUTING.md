@@ -48,10 +48,10 @@ coding agents are given.
 
 ## Rules for a change
 
-- **A new way to change a device needs an issue first.** Only `Client.write` and `Client.release` change a value in a
+- **A new way to change a device is best talked over in an issue first.** Only `Client.write` and `Client.release` change a value in a
   device; the only entries the library makes elsewhere are a subscription that runs out (`Client.subscribe_cov`) and its
-  own registration at a BBMD as a foreign device. Agree on any other way (WritePropertyMultiple, a BBMD's tables, a
-  router) in an issue before you write code for it. Nothing may ever write without the caller asking for exactly that,
+  own registration at a BBMD as a foreign device. For any other way (WritePropertyMultiple, a BBMD's tables, a
+  router) an issue before the code saves you work. Nothing may ever write without the caller asking for exactly that,
   and tests write only to simulators, never to a real device.
 - **No `ffi`.** The package needs only the capabilities `Net` and `Clock`, and no `SO_REUSEADDR`.
 - **Every new BACnet service gets a file and a test file of its own**, like `multiple.blood` and
@@ -77,9 +77,9 @@ coding agents are given.
 
 ## Something bigger
 
-Open an issue first and describe what you want to change and why, before you write much. A new service, a
-change of a public name, or anything that touches the layers (values, messages, client) needs an agreement
-on the way. This saves you work that cannot be merged. A small fix needs no issue.
+For a new service, a change of a public name, or anything that touches the layers (values, messages, client), we
+recommend an issue first: say what you want to change and why, before you write much. It is no condition, it saves you
+work that cannot be merged. Anything smaller needs no issue, just send the pull request.
 
 ## Pull requests
 
