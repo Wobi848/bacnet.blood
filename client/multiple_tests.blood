@@ -77,7 +77,9 @@ test "many properties of many objects come in one answer, an error for one prope
 }
 
 test "nothing to read is nothing asked" {
-    provide { Wire.Memory(.Silent) } {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    provide { Wire.Fake(fake) } {
         let client = Client.new()
         assert read_many_lines(mut client, []) == []
         assert Wire.now() == 0
@@ -163,11 +165,13 @@ test "the object list is read whole when the device sends it, and index by index
 }
 
 test "an object list the device refuses is refused, a silent device is no answer" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
     provide { Wire.Memory(.RefusesEverything) } {
         let client = Client.new()
         assert failure_of_list(mut client) == Error.Device { class: 1, code: 31 }.show()
     }
-    provide { Wire.Memory(.Silent) } {
+    provide { Wire.Fake(fake) } {
         let client = Client.new()
         assert failure_of_list(mut client) == Error.NoAnswer.show()
     }
@@ -206,7 +210,9 @@ test "entries of more objects than one request holds are asked for in several" {
 }
 
 test "a silent device ends the entries with no answer" {
-    provide { Wire.Memory(.Silent) } {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    provide { Wire.Fake(fake) } {
         let client = Client.new()
         let outcome = try { "${client.read_entries(plant_device_of_tests(), [object_of(0, 1)], OBJECTS_PER_REQUEST)?.len()}" } catch {
             Error.NoAnswer => Error.NoAnswer.show()

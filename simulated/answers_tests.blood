@@ -33,7 +33,7 @@ priv fn read_of(asked: ObjectId, property: u8, index: Option<u64>) -> Reading {
             for listed in objects { all.push_bytes(application_object(listed).view_of()) }
             return .Octets(all)
         }
-        return .Refused { class: 2, code: 50 }
+        return .Refused { class: 2, code: 42 }
     }
     // object 4 is one the device refuses to name
     if property == PROPERTY_OBJECT_NAME.to_u8() && object.kind() == 2 { return .Refused { class: 2, code: 27 } }

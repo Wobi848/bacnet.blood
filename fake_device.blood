@@ -1,0 +1,255 @@
+/// What a device of `Fake` holds and how it answers a read or a write of one property. Pure: no frames, no
+/// time, no `Wire`.
+namespace bacnet
+
+/// The priority array of an object that has one (clause 12): sixteen slots, `Value.Null` for a priority that holds nothing.
+pub const PROPERTY_PRIORITY_ARRAY: u32 = 87
+/// The value a commandable object has when its priority array holds nothing.
+pub const PROPERTY_RELINQUISH_DEFAULT: u32 = 104
+priv const PRIORITY_SLOTS: u64 = 16
+priv const PROPERTY_SEGMENTATION_SUPPORTED: u32 = 107
+priv const PROPERTY_STATE_TEXT: u32 = 110
+priv const ERROR_CODE_UNKNOWN_OBJECT: u64 = 31
+priv const ERROR_CODE_INVALID_DATA_TYPE: u64 = 9
+priv const ERROR_CODE_VALUE_OUT_OF_RANGE: u64 = 37
+priv const ERROR_CODE_WRITE_ACCESS_DENIED: u64 = 40
+priv const ERROR_CODE_NOT_AN_ARRAY: u64 = 50
+priv const ERROR_CODE_INVALID_ARRAY_INDEX: u64 = 42
+/// The object types whose present value a client does not write (clause 12): analog, binary and multi-state inputs.
+priv const ANALOG_INPUT_TYPE: u32 = 0
+priv const BINARY_INPUT_TYPE: u32 = 3
+priv const MULTI_STATE_INPUT_TYPE: u32 = 13
+/// The octet that stands for "segmented-transmit" in a device's I-Am and its device object: the devices of the fake
+/// send answers in segments and take no segmented request.
+priv const SEGMENTED_TRANSMIT: u64 = 1
+/// The vendor identifier the devices of the fake name in their I-Am.
+priv const FAKE_VENDOR: u64 = 15
+
+/// How a device of the fake behaves.
+@derive(Copy, Eq)
+pub enum Behaviour {
+    /// Answers everything it knows, at once.
+    Normal
+    /// Hears everything and answers nothing, not even a search.
+    Silent
+    /// Rejects ReadPropertyMultiple as a service it does not know (the client then reads property by property).
+    NoReadMultiple
+    /// Answers every request this many nanoseconds (of the fake's time) after it was sent.
+    Late(u64)
+    /// Takes an APDU of this many octets at most (50 or more): it says so in its I-Am, rejects a longer request, and
+    /// sends an answer that does not fit in segments of one, or aborts it when the client takes no segments.
+    SmallApdu(u64)
+}
+
+/// What a device refuses on purpose, as an Error PDU with this class and code.
+@derive(Copy)
+priv struct Refusal {
+    priv object: ObjectId
+    priv property: u32
+    priv class: u64
+    priv code: u64
+}
+
+priv struct FakeProperty {
+    priv number: u32
+    priv values: Vec<Value>
+}
+
+priv struct FakeObject {
+    priv id: ObjectId
+    priv name: str
+    priv properties: Vec<FakeProperty>
+    /// The sixteen slots of the priority array, `Value.Null` where nothing is held; `.None` for an object
+    /// without one. The present value of such an object comes from here, or from its relinquish default.
+    priv held: Option<Vec<Value>>
+}
+
+priv struct FakeDevice {
+    priv id: ObjectId
+    priv address: std.sys.SocketAddr
+    priv behaviour: Behaviour
+    priv refusals: Vec<Refusal>
+    /// The device object first, then the others in the order they were added.
+    priv objects: Vec<FakeObject>
+}
+
+/// A property read, or what the device says instead.
+priv enum FakeReading {
+    Values(Vec<Value>)
+    Denied { class: u64, code: u64 }
+}
+
+/// What a device says to a write.
+@derive(Copy)
+priv enum FakeWriting {
+    Done
+    Denied { class: u64, code: u64 }
+}
+
+priv fn new_device(id: ObjectId, name: str, address: std.sys.SocketAddr) -> FakeDevice {
+    FakeDevice { id, address, behaviour: .Normal, refusals: [], objects: [plain_object(id, name, [])] }
+}
+
+priv fn plain_object(id: ObjectId, name: str, properties: Vec<FakeProperty>) -> FakeObject {
+    FakeObject { id, name: name.clone(), properties: properties.clone(), held: .None }
+}
+
+/// The octets of APDU the device takes.
+priv fn apdu_limit(device: FakeDevice) -> u64 {
+    if device.behaviour is .SmallApdu(octets) { return octets }
+    MAX_APDU_OCTETS
+}
+
+priv fn object_index(device: FakeDevice, id: ObjectId) -> Option<u64> {
+    for position in 0..device.objects.len() {
+        if device.objects[position].id == id { return .Some(position) }
+    }
+    .None
+}
+
+/// The object a request names: a device asked as the wildcard answers as itself.
+priv fn resolved_object(device: FakeDevice, asked: ObjectId) -> ObjectId {
+    if asked == ANY_DEVICE { device.id } else { asked }
+}
+
+/// The application tag number of a value, which a written value has to share with the one it replaces.
+priv fn kind_of(value: Value) -> u8 {
+    match value {
+        .Null => 0
+        .Boolean(_) => 1
+        .Unsigned(_) => 2
+        .Signed(_) => 3
+        .Real(_) => 4
+        .Double(_) => 5
+        .OctetString(_) => 6
+        .Text(_) => 7
+        .BitString { .. } => 8
+        .Enumerated(_) => 9
+        .Date { .. } => 10
+        .Time { .. } => 11
+        .Object(_) => 12
+        _ => 255
+    }
+}
+
+priv fn property_values(object: FakeObject, number: u32) -> Option<Vec<Value>> {
+    for property in object.properties {
+        if property.number == number { return .Some(property.values.clone()) }
+    }
+    .None
+}
+
+/// What a commandable object has as present value: the highest priority that holds something, else its relinquish default.
+priv fn effective_value(object: FakeObject, held: Vec<Value>) -> Vec<Value> {
+    for slot in held {
+        if !(slot is .Null) { return [slot.clone()] }
+    }
+    property_values(object, PROPERTY_RELINQUISH_DEFAULT) ?? []
+}
+
+/// All the values of a property, as a read without an index shows them, or `.None` when the object has no such property.
+priv fn all_values(device: FakeDevice, object: FakeObject, number: u32) -> Option<Vec<Value>> {
+    if number == PROPERTY_OBJECT_IDENTIFIER { return .Some([Value.Object(object.id)]) }
+    if number == PROPERTY_OBJECT_NAME { return .Some([Value.Text(object.name.clone())]) }
+    let is_device = object.id == device.id
+    if number == PROPERTY_OBJECT_LIST && is_device {
+        let listed: Vec<Value> = []
+        for member in device.objects { listed.push(Value.Object(member.id)) }
+        return .Some(listed)
+    }
+    if number == PROPERTY_MAX_APDU_LENGTH_ACCEPTED && is_device { return .Some([Value.Unsigned(apdu_limit(device))]) }
+    if number == PROPERTY_SEGMENTATION_SUPPORTED && is_device { return .Some([Value.Enumerated(SEGMENTED_TRANSMIT)]) }
+    if object.held is .Some(held) {
+        if number == PROPERTY_PRIORITY_ARRAY { return .Some(held.clone()) }
+        if number == PROPERTY_PRESENT_VALUE { return .Some(effective_value(object, held)) }
+    }
+    property_values(object, number)
+}
+
+/// Whether a property is an array, read by index (0 is its length): the object list, the priority array and the state texts.
+/// Other arrays of the standard (the weekly schedule, the event time stamps and the like) are not known to the fake.
+priv fn is_array(number: u32) -> bool {
+    number == PROPERTY_PRIORITY_ARRAY || number == PROPERTY_OBJECT_LIST || number == PROPERTY_STATE_TEXT
+}
+
+/// What the device answers to a read of `number` of `asked`, of one element of it with `index`.
+priv fn fake_read(device: FakeDevice, asked: ObjectId, number: u32, index: Option<u32>) -> FakeReading {
+    let .Some(position) = object_index(device, resolved_object(device, asked)) else {
+        return .Denied { class: ERROR_CLASS_OBJECT, code: ERROR_CODE_UNKNOWN_OBJECT }
+    }
+    let object = device.objects[position].clone()
+    for refusal in device.refusals {
+        if refusal.object == object.id && refusal.property == number { return .Denied { class: refusal.class, code: refusal.code } }
+    }
+    let .Some(values) = all_values(device, object, number) else {
+        return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_UNKNOWN_PROPERTY }
+    }
+    let .Some(element) = index else { return .Values(values) }
+    if !is_array(number) { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_NOT_AN_ARRAY } }
+    if element == 0 { return .Values([Value.Unsigned(values.len())]) }
+    if element.to_u64() > values.len() { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_INVALID_ARRAY_INDEX } }
+    .Values([values[element.to_u64() - 1].clone()])
+}
+
+priv fn denied(code: u64) -> FakeWriting {
+    .Denied { class: ERROR_CLASS_PROPERTY, code }
+}
+
+/// The device takes a write of `values` to `number` of `asked`, or refuses it. A priority is only looked at by an
+/// object that has a priority array; a Null written at a priority releases it.
+priv fn fake_write(mut device: FakeDevice, asked: ObjectId, number: u32, index: Option<u32>, values: Vec<Value>, priority: Option<u8>) -> FakeWriting {
+    let .Some(position) = object_index(device, resolved_object(device, asked)) else {
+        return .Denied { class: ERROR_CLASS_OBJECT, code: ERROR_CODE_UNKNOWN_OBJECT }
+    }
+    let object = device.objects[position].clone()
+    for refusal in device.refusals {
+        if refusal.object == object.id && refusal.property == number { return .Denied { class: refusal.class, code: refusal.code } }
+    }
+    let .Some(current) = all_values(device, object, number) else { return denied(ERROR_CODE_UNKNOWN_PROPERTY) }
+    if (try check_writable(values)) is .Err(_) { return denied(ERROR_CODE_INVALID_DATA_TYPE) }
+    if index is .Some(_) { return denied(if is_array(number) { ERROR_CODE_WRITE_ACCESS_DENIED } else { ERROR_CODE_NOT_AN_ARRAY }) }
+    if object.held is .Some(_) && number == PROPERTY_PRESENT_VALUE { return command(mut device, position, values, priority) }
+    if number == PROPERTY_OBJECT_NAME && values.len() == 1 && values[0] is .Text(name) {
+        device.objects[position].name = name.clone()
+        return .Done
+    }
+    let kind = object.id.kind()
+    let is_input = kind == ANALOG_INPUT_TYPE || kind == BINARY_INPUT_TYPE || kind == MULTI_STATE_INPUT_TYPE
+    if is_computed(device, object, number) || (number == PROPERTY_PRESENT_VALUE && is_input) { return denied(ERROR_CODE_WRITE_ACCESS_DENIED) }
+    if !same_kinds(current, values) { return denied(ERROR_CODE_INVALID_DATA_TYPE) }
+    for place in 0..object.properties.len() {
+        if object.properties[place].number == number { device.objects[position].properties[place].values = values.clone() }
+    }
+    .Done
+}
+
+/// Whether the device works out the property itself, so that no value stored for it would ever be read (the name is
+/// worked out from the object's name, which a write changes).
+priv fn is_computed(device: FakeDevice, object: FakeObject, number: u32) -> bool {
+    if number == PROPERTY_OBJECT_IDENTIFIER || number == PROPERTY_OBJECT_NAME { return true }
+    if object.id == device.id && (number == PROPERTY_OBJECT_LIST || number == PROPERTY_MAX_APDU_LENGTH_ACCEPTED || number == PROPERTY_SEGMENTATION_SUPPORTED) { return true }
+    object.held is .Some(_) && (number == PROPERTY_PRIORITY_ARRAY || number == PROPERTY_PRESENT_VALUE)
+}
+
+/// Whether `values` have the types of `current`, one for one.
+priv fn same_kinds(current: Vec<Value>, values: Vec<Value>) -> bool {
+    if current.len() != values.len() || values.is_empty() { return false }
+    for place in 0..values.len() {
+        if kind_of(values[place].clone()) != kind_of(current[place].clone()) || kind_of(values[place].clone()) == 255 { return false }
+    }
+    true
+}
+
+/// A write to the present value of an object with a priority array.
+priv fn command(mut device: FakeDevice, position: u64, values: Vec<Value>, priority: Option<u8>) -> FakeWriting {
+    let level = priority ?? PRIORITY_SLOTS.to_u8()
+    if level == 0 || level.to_u64() > PRIORITY_SLOTS { return denied(ERROR_CODE_VALUE_OUT_OF_RANGE) }
+    if values.len() != 1 { return denied(ERROR_CODE_INVALID_DATA_TYPE) }
+    let default = property_values(device.objects[position].clone(), PROPERTY_RELINQUISH_DEFAULT) ?? []
+    let value = values[0].clone()
+    if !(value is .Null) && (default.is_empty() || kind_of(value) != kind_of(default[0].clone())) { return denied(ERROR_CODE_INVALID_DATA_TYPE) }
+    let .Some(held) = device.objects[position].held.clone() else { return denied(ERROR_CODE_WRITE_ACCESS_DENIED) }
+    held[level.to_u64() - 1] = value
+    device.objects[position].held = .Some(held)
+    .Done
+}

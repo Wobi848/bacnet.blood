@@ -4,6 +4,28 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Fixed:
+
+- The error codes 42 and 50 were named the wrong way round in the text of an error (`Error.show`): 42 is `invalid-array-index`, 50 is
+  `property-is-not-an-array` (clause 18). Only the text changes; the numbers in `Error.Device` were always the device's.
+
+A simulated network for your own tests, `bacnet.Fake` (test equipment: no socket, no capability, no real time; no BACnet device and no server):
+
+- `Fake.new`, `Fake.close`, `Fake.add_device`, `Fake.add_object`, `Fake.add_commandable`, `Fake.set_property`, `Fake.refuse`,
+  `Fake.set_behaviour` and `Fake.written` build and inspect a network in memory; `Wire.Fake(fake)` provides it as a layer of `Wire`.
+  Its devices answer Who-Is (with a range), ReadProperty, ReadPropertyMultiple, the object list and WriteProperty with a real
+  priority array and release. Time is the fake's own. New public names: `Fake`, `Written`, `Behaviour` (`Normal`, `Silent`,
+  `NoReadMultiple`, `Late`, `SmallApdu` with segments) and `PROPERTY_PRIORITY_ARRAY`, `PROPERTY_RELINQUISH_DEFAULT`.
+- Behaviour worth knowing, all in `docs/fake.md`: a datagram reaches the device it is addressed to, or every device when the address ends in
+  255; a silent device is offline (no write is carried out) while `Late(std.u64.MAX)` loses only the answer; the client's APDU size and
+  segment count are respected; a confirmed service it does not know is rejected; what a device works out itself (identifier, object list,
+  `Max_APDU_Length_Accepted`, `Segmentation_Supported`, priority array) is not writable and not settable; at most 250 devices.
+- Missing and said so in `docs/fake.md`: COV, alarms, trend logs and schedules, Who-Has, routers, BBMDs, answers that are wrong on purpose.
+- `docs/fake.md`, a first example in `docs/testing.md` and one in the README, all compiled and run by `readme_tests.blood`.
+  The tests of this library use the fake for silent devices and for writes (`write_property_tests.blood` and others); the comparison
+  with the reference devices is unchanged.
+- No public name was renamed or removed.
+
 Schedules and calendars, only reading (writing them is not there yet):
 
 - `Client.read_schedule` and `Client.read_calendar` read a Schedule (type 17) and a Calendar (type 6) as typed values

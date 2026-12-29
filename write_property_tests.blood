@@ -3,6 +3,13 @@ namespace bacnet
 /// The analog value the tests write to.
 fn target() -> ObjectId { object_of(2, 5) }
 
+/// A fake with the plant and, in it, the commandable analog value that the write tests write to.
+fn target_fake(fake: Fake) -> Device fails { Error } {
+    let plant = fake.add_device(PLANT_INSTANCE, PLANT_NAME)?
+    fake.add_commandable(plant, target(), "Supply air setpoint", Value.Real(20.0))?
+    plant
+}
+
 /// What a write of `values` to the present value of `object` fails with, or `.None` when it does not fail.
 fn write_failure_of(mut client: Client, device: Device, object: ObjectId, values: Vec<Value>, priority: Option<u8>) -> Option<Error> needs { Wire } {
     try {
@@ -15,9 +22,9 @@ fn write_failure_of(mut client: Client, device: Device, object: ObjectId, values
 }
 
 /// A release at `priority`, as one word (see `word_of`).
-fn release_word_of(mut client: Client, priority: u8) -> str needs { Wire } {
+fn release_word_of(mut client: Client, device: Device, priority: u8) -> str needs { Wire } {
     try {
-        match client.release(plant_device(), target(), priority)? {
+        match client.release(device, target(), priority)? {
             .Accepted => "accepted"
             .Unconfirmed => "unconfirmed"
         }
@@ -53,12 +60,15 @@ fn expected_frame(invoke: u8) -> Vec<u8> {
 }
 
 test "a write the device accepts is accepted, and the request is the standard's" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = target_fake(fake)?
     let log = sent_nothing()
     let seen = ""
 
-    provide { Wire.Memory(.WriteAccepts), Wire.Recorded(log) } {
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
         let client = Client.new()
-        seen = word_of(mut client, plant_device(), [Value.Real(80.0)], .Some(8))
+        seen = word_of(mut client, plant, [Value.Real(80.0)], .Some(8))
     }
     assert seen == "accepted"
     let frames = frames_sent(move log)
@@ -90,12 +100,16 @@ test "a refusal says what it is in words" {
 }
 
 test "a write that is not answered is unconfirmed, not failed, and is sent once" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = target_fake(fake)?
+    fake.set_behaviour(plant, .Silent)?
     let log = sent_nothing()
     let seen = ""
     let waited: u64 = 0
-    provide { Wire.Memory(.Silent), Wire.Recorded(log) } {
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
         let client = Client.new()
-        seen = word_of(mut client, plant_device(), [Value.Real(80.0)], .Some(8))
+        seen = word_of(mut client, plant, [Value.Real(80.0)], .Some(8))
         waited = Wire.now()
     }
     assert seen == "unconfirmed" && waited == Options.default().timeout_ns
@@ -127,12 +141,16 @@ test "reads still go three times, whatever a write does" {
 }
 
 test "no attempts at all is one attempt" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = target_fake(fake)?
+    fake.set_behaviour(plant, .Silent)?
     let log = sent_nothing()
     let seen = ""
-    provide { Wire.Memory(.Silent), Wire.Recorded(log) } {
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
         let client = Client.new()
         client.options.write_attempts = 0
-        seen = word_of(mut client, plant_device(), [Value.Real(80.0)], .Some(8))
+        seen = word_of(mut client, plant, [Value.Real(80.0)], .Some(8))
     }
     assert seen == "unconfirmed"
     assert frames_sent(move log).len() == 1
@@ -168,11 +186,14 @@ test "a SimpleACK that is cut off is a bad answer, not an accepted write" {
 }
 
 test "a release writes Null at the priority named" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = target_fake(fake)?
     let log = sent_nothing()
     let seen = ""
-    provide { Wire.Memory(.WriteAccepts), Wire.Recorded(log) } {
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
         let client = Client.new()
-        seen = release_word_of(mut client, 8)
+        seen = release_word_of(mut client, plant, 8)
     }
     assert seen == "accepted"
     let frames = frames_sent(move log)
@@ -180,10 +201,12 @@ test "a release writes Null at the priority named" {
 }
 
 test "what is refused sends nothing" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = target_fake(fake)?
     let log = sent_nothing()
-    provide { Wire.Memory(.WriteAccepts), Wire.Recorded(log) } {
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
         let client = Client.new()
-        let plant = plant_device()
         let refused: Vec<bool> = [
             write_failure_of(mut client, plant, target(), [Value.Null], .Some(0)) == .Some(Error.OutOfRange)
             write_failure_of(mut client, plant, target(), [Value.Null], .Some(17)) == .Some(Error.OutOfRange)

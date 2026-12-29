@@ -209,18 +209,34 @@ A search is still a broadcast that every device has to read: try things on simul
 
 ## Test without a network
 
-The network is the service `Wire`. Write a layer that answers from memory and `provide` it in a test; the tests of this
-repository do that, with lost, late, repeated and foreign answers and a virtual clock. Encoding and decoding need no
-`Wire` at all. The example program `bacnet_reader` is built and tried in three lines:
+`bacnet.Fake` is a network in memory with simulated devices that a test names in a few lines: no device, no socket, no
+capability, no real time (a timeout costs nothing). It is test equipment, no BACnet device and no server;
+[docs/fake.md](docs/fake.md) says what it does and what is missing. Your own function, tested:
 
-```sh
-blood build bacnet_reader.main -o bacnet_reader
-bacnet_reader scan --bind 192.168.1.20
-bacnet_reader read 192.168.1.10 --bind 192.168.1.20
+```rust
+fn valve_is_open(mut client: bacnet.Client, device: bacnet.Device, valve: bacnet.ObjectId) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let values = client.read(device, valve, bacnet.PROPERTY_PRESENT_VALUE, .None)?
+    values.len() == 1 && values[0] is .Real(percent) && percent > 0.0
+}
+
+test "the valve is open once something is written to it" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    let valve = bacnet.ObjectId.new(1, 1)?
+    fake.add_commandable(plant, valve, "Heating valve", bacnet.Value.Real(0.0))?
+    provide { bacnet.Wire.Fake(fake) } {
+        let client = bacnet.Client.new()
+        assert !valve_is_open(mut client, plant, valve)?
+        client.write(plant, valve, bacnet.PROPERTY_PRESENT_VALUE, .None, [bacnet.Value.Real(35.0)], .Some(8))?
+        assert valve_is_open(mut client, plant, valve)?
+    }
+}
 ```
 
-`blood check && blood lint && blood test` needs nothing else. [docs/testing.md](docs/testing.md) says what the tests
-against real implementations need; [docs/reader.md](docs/reader.md) has every option of the example.
+The network is the service `Wire`, so a layer of your own works too. `blood check && blood lint && blood test` needs
+nothing else; [docs/testing.md](docs/testing.md) says what the tests against real implementations need, and
+[docs/reader.md](docs/reader.md) builds the example program `bacnet_reader` and has every option of it.
 
 **Errors** are values. A request fails with `bacnet.Error` (`NoAnswer`, `Device { class, code }` when the device refuses,
 `Rejected`, `Aborted`, `TooLarge`, `Unreachable`, `BadMessage` and more) or with `std.sys.IoError` when a socket breaks, so

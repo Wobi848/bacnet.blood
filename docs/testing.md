@@ -10,7 +10,7 @@ tests/structure.sh
 ```
 
 `blood check`, `blood lint` and `blood test` need Blood 0.0.26 and nothing more: no network, no other
-program. About 300 tests run in a couple of seconds. They work on byte sequences written out from
+program. About 600 tests run in a couple of seconds. They work on byte sequences written out from
 ASHRAE 135, on frames that are cut, hostile or changed (`mutation_tests.blood`), and on a network
 in memory. `tests/structure.sh` needs only a shell and `blood map`: it checks the rules in [layout.md](layout.md) that the
 compiler does not (no file over 400 lines, no file that uses a name of a higher layer, `pub` or `priv` on every item and field), and that the versions agree (`package.blood`, the install lines, the examples, the changelog, and the Blood version of CI and of `workspace.blood`). CI runs these four commands.
@@ -23,11 +23,41 @@ in-memory network, and the code blocks of the README and of the other pages in t
 
 ## A network in memory, for your own tests
 
-The network is the service `Wire` (send, receive, clock). Write a layer that answers from memory and
-`provide` it in a test; the tests of this repository do that (`memory/wire_tests.blood`, with devices in
-`simulated/device_tests.blood`), including lost, late, repeated and foreign answers. Time can be virtual too,
-since `Wire.now()` is part of the service. Encoding and decoding need no `Wire` at all. `who_is(.Broadcast)` and `read_property(...)` give the bytes, `parse(frame)` reads what came back. The rest of the raw
+`bacnet.Fake` is a network in memory with simulated devices, made for the tests of your own program: no device, no
+socket, no capability, and time of its own, so a timeout costs nothing. It is test equipment, no BACnet device and no
+server ([fake.md](fake.md) says what it answers and what is missing). A function of yours and its test:
+
+```rust
+fn valve_is_open(mut client: bacnet.Client, device: bacnet.Device, valve: bacnet.ObjectId) -> bool needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let values = client.read(device, valve, bacnet.PROPERTY_PRESENT_VALUE, .None)?
+    values.len() == 1 && values[0] is .Real(percent) && percent > 0.0
+}
+
+test "the valve is open once something is written to it" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    let valve = bacnet.ObjectId.new(1, 1)?
+    fake.add_commandable(plant, valve, "Heating valve", bacnet.Value.Real(0.0))?
+    provide { bacnet.Wire.Fake(fake) } {
+        let client = bacnet.Client.new()
+        assert !valve_is_open(mut client, plant, valve)?
+        client.write(plant, valve, bacnet.PROPERTY_PRESENT_VALUE, .None, [bacnet.Value.Real(35.0)], .Some(8))?
+        assert valve_is_open(mut client, plant, valve)?
+    }
+}
+```
+
+The tests of this repository use it where it is enough (a silent device, writes with a priority array: `fake_tests.blood`,
+`fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_frames_tests.blood`, and `write_property_tests.blood`). What it does not do on purpose
+(late, repeated, stray and cut answers, lost segments, routers, BBMDs) and what it does not have (COV, alarms, trend logs,
+schedules) is done by the devices of `memory/` and `simulated/`: layers of `Wire` of the tests, `Wire.Memory(scenario)`
+and the like, with lost, late, repeated and foreign answers and a virtual clock. You can write such a layer yourself
+and `provide` it in a test. Encoding and decoding need no `Wire` at all. `who_is(.Broadcast)` and `read_property(...)` give the bytes, `parse(frame)` reads what came back. The rest of the raw
 frames (ReadPropertyMultiple, the BBMD functions, the network layer) is private on purpose: the client builds them for you.
+
+The comparison with the reference devices below stays as it is: the fake is not a reference, and `tests/simulators.sh`
+does not use it.
 
 ## Against real implementations
 

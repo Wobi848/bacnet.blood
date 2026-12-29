@@ -1,0 +1,205 @@
+/// Writing to the devices of `Fake`: the priority array, release, what is refused, and what the test can see of it.
+namespace bacnet
+
+/// A device with a valve (analog output 1, commandable, relinquish default 10.0), a sensor and a setpoint.
+fn plant_with_valve(fake: Fake) -> Device fails { Error } {
+    let plant = fake.add_device(1001, "AHU-01")?
+    fake.add_commandable(plant, object_of(1, 1), "Heating valve", Value.Real(10.0))?
+    fake.add_object(plant, object_of(0, 1), "Supply air temp", Value.Real(21.5))?
+    fake.add_object(plant, object_of(2, 4), "Setpoint", Value.Real(20.0))?
+    plant
+}
+
+fn valve_text(mut client: Client, device: Device) -> str needs { Wire } fails { std.sys.IoError, Error } {
+    Value.show_list(client.read(device, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None)?)
+}
+
+fn array_text(mut client: Client, device: Device) -> str needs { Wire } fails { std.sys.IoError, Error } {
+    Value.show_list(client.read(device, object_of(1, 1), PROPERTY_PRIORITY_ARRAY, .None)?)
+}
+
+test "a commandable object answers with its relinquish default until something is written" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert valve_text(mut client, plant)? == "10.0"
+        assert Value.show_list(client.read(plant, object_of(1, 1), PROPERTY_PRIORITY_ARRAY, .Some(0))?) == "16"
+        assert Value.show_list(client.read(plant, object_of(1, 1), PROPERTY_PRIORITY_ARRAY, .Some(8))?) == "null"
+    }
+}
+
+test "the highest priority decides, and releasing one brings the next back" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert client.write(plant, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None, [Value.Real(35.0)], .Some(12))? == .Accepted
+        assert valve_text(mut client, plant)? == "35.0"
+        assert client.write(plant, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None, [Value.Real(80.0)], .Some(8))? == .Accepted
+        assert valve_text(mut client, plant)? == "80.0"
+        // a lower priority stays hidden behind it
+        assert client.write(plant, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None, [Value.Real(50.0)], .Some(14))? == .Accepted
+        assert valve_text(mut client, plant)? == "80.0"
+        assert client.release(plant, object_of(1, 1), 8)? == .Accepted
+        assert valve_text(mut client, plant)? == "35.0"
+        assert client.release(plant, object_of(1, 1), 12)? == .Accepted
+        assert client.release(plant, object_of(1, 1), 14)? == .Accepted
+        assert valve_text(mut client, plant)? == "10.0"
+        assert array_text(mut client, plant)? == "null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null"
+    }
+}
+
+test "the priority array shows what is held at which priority" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let _ = client.write(plant, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None, [Value.Real(80.0)], .Some(8))?
+        assert Value.show_list(client.read(plant, object_of(1, 1), PROPERTY_PRIORITY_ARRAY, .Some(8))?) == "80.0"
+        assert Value.show_list(client.read(plant, object_of(1, 1), PROPERTY_PRIORITY_ARRAY, .Some(7))?) == "null"
+    }
+}
+
+test "a write without a priority is written at priority 16" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let _ = client.write(plant, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None, [Value.Real(60.0)], .None)?
+        assert Value.show_list(client.read(plant, object_of(1, 1), PROPERTY_PRIORITY_ARRAY, .Some(16))?) == "60.0"
+    }
+}
+
+test "the test sees every write that was accepted, in order, and none that was refused" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let _ = client.write(plant, object_of(1, 1), PROPERTY_PRESENT_VALUE, .None, [Value.Real(80.0)], .Some(8))?
+        let _ = client.release(plant, object_of(1, 1), 8)?
+        assert write_failure_of(mut client, plant, object_of(0, 1), [Value.Real(1.0)], .None) == .Some(Error.Device { class: 2, code: 40 })
+        let written = fake.written()
+        assert written.len() == 2
+        assert written[0].device == 1001 && written[0].object == object_of(1, 1) && written[0].property == PROPERTY_PRESENT_VALUE
+        assert written[0].priority == .Some(8) && Value.show_list(written[0].values) == "80.0"
+        assert Value.show_list(written[1].values) == "null" && written[1].priority == .Some(8)
+    }
+}
+
+test "an input is not writable, a value of another type is refused, an index on a plain property is refused" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert write_failure_of(mut client, plant, object_of(0, 1), [Value.Real(1.0)], .None) == .Some(Error.Device { class: 2, code: 40 })
+        assert write_failure_of(mut client, plant, object_of(1, 1), [Value.Enumerated(1)], .Some(8)) == .Some(Error.Device { class: 2, code: 9 })
+        assert write_failure_of(mut client, plant, object_of(1, 9), [Value.Real(1.0)], .Some(8)) == .Some(Error.Device { class: 1, code: 31 })
+        assert fake.written().is_empty()
+        assert valve_text(mut client, plant)? == "10.0"
+    }
+}
+
+test "a value without a priority array is simply set" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let _ = client.write(plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, .None, [Value.Real(22.5)], .Some(8))?
+        assert Value.show_list(client.read(plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, .None)?) == "22.5"
+        assert fake.written().len() == 1
+    }
+}
+
+test "a device that refuses a property refuses reading it and writing it" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    fake.refuse(plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, 2, 27)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert failure_text(mut client, plant, object_of(2, 4), PROPERTY_PRESENT_VALUE) == "error class property, code read-access-denied"
+        assert write_failure_of(mut client, plant, object_of(2, 4), [Value.Real(1.0)], .None) == .Some(Error.Device { class: 2, code: 27 })
+        assert fake.written().is_empty()
+    }
+}
+
+/// What a write of `values` to `property` of `object` comes to: "accepted", "unconfirmed" (no answer), or the text of the failure.
+fn write_text(mut client: Client, device: Device, object: ObjectId, property: u32, values: Vec<Value>) -> str needs { Wire } {
+    try {
+        if client.write(device, object, property, .None, values, .None)? == .Accepted { "accepted" } else { "unconfirmed" }
+    } catch {
+        std.sys.IoError { .. } => "network"
+        error => error.show()
+    }
+}
+
+test "what the device works out itself is refused when written, not acknowledged and forgotten" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        let refused = "error class property, code write-access-denied"
+        assert write_text(mut client, plant, plant.id, PROPERTY_MAX_APDU_LENGTH_ACCEPTED, [Value.Unsigned(480)]) == refused
+        assert write_text(mut client, plant, plant.id, 107, [Value.Enumerated(3)]) == refused
+        assert write_text(mut client, plant, plant.id, PROPERTY_OBJECT_LIST, [Value.Object(plant.id)]) == refused
+        assert write_text(mut client, plant, plant.id, PROPERTY_OBJECT_IDENTIFIER, [Value.Object(object_of(8, 5))]) == refused
+        assert fake.written().is_empty()
+        assert Value.show_list(client.read(plant, plant.id, PROPERTY_MAX_APDU_LENGTH_ACCEPTED, .None)?) == "1476"
+    }
+}
+
+test "a name that is written is the name that is read back, and is among the writes" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        assert write_text(mut client, plant, object_of(2, 4), PROPERTY_OBJECT_NAME, [Value.Text("Room setpoint")]) == "accepted"
+        assert client.read_name(plant, object_of(2, 4))? == "Room setpoint"
+        assert fake.written().len() == 1 && fake.written()[0].property == PROPERTY_OBJECT_NAME
+    }
+}
+
+test "what the device works out itself cannot be set by the test either, it fails with a clear error" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    let valve = object_of(1, 1)
+    assert (try fake.set_property(plant, plant.id, PROPERTY_OBJECT_LIST, [Value.Object(plant.id)])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, plant.id, PROPERTY_MAX_APDU_LENGTH_ACCEPTED, [Value.Unsigned(480)])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, plant.id, 107, [Value.Enumerated(3)])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, valve, PROPERTY_PRESENT_VALUE, [Value.Real(1.0)])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, valve, PROPERTY_PRIORITY_ARRAY, [Value.Null])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, valve, PROPERTY_OBJECT_NAME, [Value.Text("x")])) is .Err(Error.OutOfRange)
+    assert (try fake.set_property(plant, valve, PROPERTY_OBJECT_IDENTIFIER, [Value.Object(valve)])) is .Err(Error.OutOfRange)
+    // a plain property, also the present value of a plain object, still can be set
+    fake.set_property(plant, object_of(0, 1), PROPERTY_PRESENT_VALUE, [Value.Real(5.0)])?
+}
+
+test "a silent device is offline and carries out no write; one whose answer is lost has written" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let plant = plant_with_valve(fake)?
+    provide { Wire.Fake(fake) } {
+        let client = Client.new()
+        fake.set_behaviour(plant, .Silent)?
+        assert write_text(mut client, plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, [Value.Real(30.0)]) == "unconfirmed"
+        assert fake.written().is_empty()
+        fake.set_behaviour(plant, .Normal)?
+        assert Value.show_list(client.read(plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, .None)?) == "20.0"
+        fake.set_behaviour(plant, .Late(std.u64.MAX))?
+        assert write_text(mut client, plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, [Value.Real(31.0)]) == "unconfirmed"
+        assert fake.written().len() == 1
+        fake.set_behaviour(plant, .Normal)?
+        assert Value.show_list(client.read(plant, object_of(2, 4), PROPERTY_PRESENT_VALUE, .None)?) == "31.0"
+    }
+}

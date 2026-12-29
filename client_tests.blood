@@ -14,7 +14,9 @@ test "a search lists each device once, by instance, with its router, and skips n
 }
 
 test "a search waits for the whole time, then ends" {
-    provide { Wire.Memory(.Silent) } {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    provide { Wire.Fake(fake) } {
         let devices = search(address(255), .Broadcast, WAIT_NS)?
         assert devices.len() == 0
         assert Wire.now() == WAIT_NS
@@ -161,7 +163,9 @@ test "an object without the property is told apart from other refusals" {
 }
 
 test "no answer is retried three times, then reported" {
-    provide { Wire.Memory(.Silent) } {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    provide { Wire.Fake(fake) } {
         let client = Client.new()
         assert client.read_failure(plant_id(), PROPERTY_OBJECT_NAME) == .NoAnswer
         assert Wire.now() == 3 * Options.default().timeout_ns
@@ -178,7 +182,9 @@ test "an Options that names only what differs has the defaults for the rest" {
 }
 
 test "the caller chooses the timeout and the attempts" {
-    provide { Wire.Memory(.Silent) } {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    provide { Wire.Fake(fake) } {
         let client = Client.new()
         client.options = Options { timeout_ns: 250_000_000, attempts: 5, ..Options.default() }
         assert client.read_failure(plant_id(), PROPERTY_OBJECT_NAME) == .NoAnswer
@@ -246,13 +252,15 @@ test "an object list entry the device refuses is noted, not fatal" {
         let entry = client.read_entry(plant_device(), 6)?
         assert entry.object is .None
         assert entry.problems.len() == 1
-        assert entry.problems[0].error == .Device { class: 2, code: 50 }
+        assert entry.problems[0].error == .Device { class: 2, code: 42 }
         assert entry.problems[0].show() == "device 1001: object-list[6]: error class property, code invalid-array-index"
     }
 }
 
 test "an entry read ends the run when the device stops answering" {
-    provide { Wire.Memory(.Silent) } {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    provide { Wire.Fake(fake) } {
         let client = Client.new()
         let outcome = try { client.read_entry(plant_device(), 1)?.name ?? "" } catch {
             Error.NoAnswer => "no answer"

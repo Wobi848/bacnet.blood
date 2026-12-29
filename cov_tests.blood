@@ -198,8 +198,10 @@ test "a device subscribed to as any device is taken with the instance it names" 
 }
 
 test "without a subscription nothing is sent and no notification is taken" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
     let log = sent_nothing()
-    provide { Wire.Memory(.Silent), Wire.Recorded(log) } {
+    provide { Wire.Fake(fake), Wire.Recorded(log) } {
         let client = Client.new()
         assert next_value(mut client) == "none"
     }

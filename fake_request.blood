@@ -1,0 +1,163 @@
+/// The requests a device of `Fake` understands, read from the frame a client sent. Written apart from the
+/// encoders of the library's own requests: it reads the octets as the standard lays them out.
+namespace bacnet
+
+priv const NETWORK_BROADCAST: u16 = 0xffff
+
+/// What a request asks.
+priv enum Asked {
+    WhoIs { low: Option<u32>, high: Option<u32> }
+    Read { object: ObjectId, property: u32, index: Option<u32> }
+    ReadMany(Vec<ReadSpec>)
+    Write { object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>, priority: Option<u8> }
+    /// The client has the segments up to `sequence` of the answer to `invoke`.
+    SegmentAcknowledged { sequence: u64 }
+    /// A confirmed request for a service the fake does not know.
+    Unrecognized
+    /// Anything else (an unconfirmed service, a network message): no device of the fake answers it.
+    Other
+}
+
+priv struct FakeRequest {
+    priv invoke: u8
+    /// Whether the client takes the answer in segments.
+    priv takes_segments: bool
+    /// The largest APDU the client takes in an answer, and how many segments of it (`.None`: it does not say).
+    priv client_apdu: u64
+    priv client_segments: Option<u64>
+    /// The octets of APDU, which a small device may not take.
+    priv apdu_octets: u64
+    /// The network the request is addressed to, when it names one; the devices of the fake are on no numbered network.
+    priv network: Option<u16>
+    priv asked: Asked
+}
+
+/// The request in `frame`, or `.None` for a frame the fake cannot read: a device drops what it does not understand,
+/// and the client's own parser is what tests of garbled frames are for.
+priv fn read_request(frame: [u8]) -> Option<FakeRequest> {
+    match try take_request(frame) {
+        .Ok(request) => .Some(request)
+        .Err(_) => .None
+    }
+}
+
+priv fn take_request(frame: [u8]) -> FakeRequest fails { BadMessage } {
+    let at: u64 = 0
+    if take_number(frame, mut at, 1)? != 0x81 { fail BadMessage { why: "not BACnet/IP" } }
+    let _ = take_number(frame, mut at, 1)?
+    if take_number(frame, mut at, 2)? != frame.len() { fail BadMessage { why: "the length does not match" } }
+    if take_number(frame, mut at, 1)? != 1 { fail BadMessage { why: "an unknown protocol version" } }
+    let control = take_number(frame, mut at, 1)?
+    let network: Option<u16> = .None
+    if control & 0x20 != 0 {
+        network = .Some(take_station(frame, mut at)?.network)
+    }
+    if control & 0x08 != 0 { let _ = take_station(frame, mut at)? }
+    if control & 0x20 != 0 { let _ = take(frame, mut at, 1)? }
+    if control & 0x80 != 0 { return other_request(network, frame.len() - at) }
+    let start = at
+    let first = take_number(frame, mut at, 1)?
+    let kind = first >> 4
+    if kind == 1 {
+        let asked = if take_number(frame, mut at, 1)? == WHO_IS.to_u64() { take_who_is(frame, mut at)? } else { Asked.Other }
+        return FakeRequest { invoke: 0, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets: frame.len() - start, network, asked }
+    }
+    if kind == 4 {
+        let invoke = take_number(frame, mut at, 1)?.to_u8()
+        let sequence = take_number(frame, mut at, 1)?
+        return FakeRequest { invoke, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets: frame.len() - start, network, asked: .SegmentAcknowledged { sequence } }
+    }
+    if kind != 0 || first & SEGMENTED_REQUEST != 0 { return other_request(network, frame.len() - start) }
+    let limits = take_number(frame, mut at, 1)?
+    let invoke = take_number(frame, mut at, 1)?.to_u8()
+    let service = take_number(frame, mut at, 1)?.to_u8()
+    let asked: Asked = match service {
+        READ_PROPERTY => take_read(frame, mut at)?
+        READ_PROPERTY_MULTIPLE => take_read_multiple(frame, mut at)?
+        WRITE_PROPERTY => take_write(frame, mut at)?
+        _ => .Unrecognized
+    }
+    FakeRequest { invoke, takes_segments: first & SEGMENTED_ANSWER_ACCEPTED.to_u64() != 0, client_apdu: apdu_size_of(limits), client_segments: segment_count_of(limits), apdu_octets: frame.len() - start, network, asked }
+}
+
+priv fn other_request(network: Option<u16>, apdu_octets: u64) -> FakeRequest {
+    FakeRequest { invoke: 0, takes_segments: false, client_apdu: MAX_APDU_OCTETS, client_segments: .None, apdu_octets, network, asked: .Other }
+}
+
+/// The largest APDU the octet of limits of a confirmed request names (clause 20.1.2.5); a code that is not one is taken as the largest.
+priv fn apdu_size_of(limits: u64) -> u64 {
+    let code = limits & 0x0f
+    if code < APDU_SIZES.len() { APDU_SIZES[code] } else { MAX_APDU_OCTETS }
+}
+
+/// How many segments the octet of limits names: 2, 4, 8, 16, 32 or 64; `.None` for "not said" and for "more than 64".
+priv fn segment_count_of(limits: u64) -> Option<u64> {
+    let code = (limits >> 4) & 0x07
+    if code == 0 || code == 7 { .None } else { .Some(1 << code) }
+}
+
+/// The optional low and high limit of a Who-Is.
+priv fn take_who_is(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
+    if at == frame.len() { return .WhoIs { low: .None, high: .None } }
+    let low = take_context(frame, mut at, 0)?
+    let first = take_instance_limit(frame, mut at, low)?
+    let high = take_context(frame, mut at, 1)?
+    .WhoIs { low: .Some(first), high: .Some(take_instance_limit(frame, mut at, high)?) }
+}
+
+/// A limit of a Who-Is: a number of an instance, which has 22 bits however many octets carry it.
+priv fn take_instance_limit(frame: [u8], mut at: u64, length: u64) -> u32 fails { BadMessage } {
+    let limit = take_number(frame, mut at, length)?
+    if limit > MAX_OBJECT_INSTANCE.to_u64() { fail BadMessage { why: "an instance above the largest" } }
+    limit.to_u32()
+}
+
+priv fn take_read(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
+    let object = take_object_context(frame, mut at, 0)?
+    let property = take_property_number(frame, mut at, 1)?
+    .Read { object, property, index: take_optional_index(frame, mut at, 2)? }
+}
+
+priv fn take_read_multiple(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
+    let specs: Vec<ReadSpec> = []
+    while at < frame.len() {
+        let object = take_object_context(frame, mut at, 0)?
+        if take_tag(frame, mut at)? != (Tag { number: 1, context: true, body: .Opening }) { fail BadMessage { why: "a read access specification without its list" } }
+        let properties: Vec<PropertyRef> = []
+        while !is_closing(frame, at)? {
+            let property = take_property_number(frame, mut at, 0)?
+            properties.push(PropertyRef { property, index: take_optional_index(frame, mut at, 1)? })
+        }
+        let _ = take_tag(frame, mut at)?
+        specs.push(ReadSpec { object, properties })
+    }
+    .ReadMany(specs)
+}
+
+/// The array index in the context tag `number`, when it comes next: 2 in a ReadProperty and a WriteProperty, 1 in a ReadPropertyMultiple.
+priv fn take_optional_index(frame: [u8], mut at: u64, number: u8) -> Option<u32> fails { BadMessage } {
+    if at >= frame.len() { return .None }
+    let ahead = at
+    let tag = take_tag(frame, mut ahead)?
+    if !(tag.context && tag.number == number) { return .None }
+    let .Content(length) = tag.body else { return .None }
+    at = ahead
+    .Some(take_array_index(frame, mut at, length)?)
+}
+
+priv fn take_write(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
+    let object = take_object_context(frame, mut at, 0)?
+    let property = take_property_number(frame, mut at, 1)?
+    let index = take_optional_index(frame, mut at, 2)?
+    if take_tag(frame, mut at)? != (Tag { number: 3, context: true, body: .Opening }) { fail BadMessage { why: "a write without its value" } }
+    let values: Vec<Value> = []
+    while !is_closing(frame, at)? { values.push(take_value(frame, mut at)?) }
+    let _ = take_tag(frame, mut at)?
+    let priority: Option<u8> = .None
+    if at < frame.len() {
+        let length = take_context(frame, mut at, 4)?
+        let number = take_number(frame, mut at, length)?
+        priority = .Some(if number > 255 { 255 } else { number.to_u8() })
+    }
+    .Write { object, property, index, values, priority }
+}

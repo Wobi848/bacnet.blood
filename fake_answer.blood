@@ -1,0 +1,129 @@
+/// The frames a device of `Fake` sends: the answers to a search, a read and a write, and the answers' segments.
+namespace bacnet
+
+priv const COMPLEX_ACK: u8 = 0x30
+priv const SEGMENT_FLAG: u8 = 0x08
+priv const MORE_FOLLOW_FLAG: u8 = 0x04
+priv const ERROR_PDU: u8 = 0x50
+priv const REJECT_PDU: u8 = 0x60
+priv const ABORT_PDU_FROM_SERVER: u8 = 0x71
+/// The octets before the service octets of an unsegmented ComplexACK, and of a segment of one.
+priv const ACK_HEADER_OCTETS: u64 = 3
+priv const SEGMENT_HEADER_OCTETS: u64 = 5
+
+/// A frame to the client: BACnet/IP header, network header without addresses, then the APDU.
+priv fn frame_for_client(apdu: [u8]) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(b"\x01\x00")
+    body.push_bytes(apdu)
+    std.bytes.Bytes.into_vec(move framed(UNICAST, body.view_of()))
+}
+
+/// The I-Am of a device, with the largest APDU it takes.
+priv fn i_am_frame(device: FakeDevice) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x10, 0x00]
+    apdu.push_bytes(value_octets([Value.Object(device.id), Value.Unsigned(apdu_limit(device)), Value.Enumerated(SEGMENTED_TRANSMIT), Value.Unsigned(FAKE_VENDOR)]).view_of())
+    frame_for_client(apdu.view_of())
+}
+
+/// The octets of `values` as application values. `Fake` checks every value it is given when it is given, so a value that
+/// cannot be written is a fault of the fake itself.
+priv fn value_octets(values: Vec<Value>) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    for value in values {
+        let written = try push_value(mut octets, value)
+        assert written is .Ok(_)
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+/// The service octets of the answer to a ReadProperty (clause 15.5.2).
+priv fn read_octets(object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0x0c)
+    octets.push_u32_be(object.bits())
+    push_context_number(mut octets, 1, property)
+    if index is .Some(element) { push_context_number(mut octets, 2, element) }
+    octets.push_byte(0x3e)
+    octets.push_bytes(value_octets(values).view_of())
+    octets.push_byte(0x3f)
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+/// The service octets of the answer to a ReadPropertyMultiple (clause 15.7.2): for each property its values, or its error.
+priv fn read_many_octets(device: FakeDevice, specs: Vec<ReadSpec>) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    for spec in specs {
+        octets.push_byte(0x0c)
+        octets.push_u32_be(resolved_object(device, spec.object).bits())
+        octets.push_byte(0x1e)
+        for wanted in spec.properties {
+            push_context_number(mut octets, 2, wanted.property)
+            if wanted.index is .Some(element) { push_context_number(mut octets, 3, element) }
+            match fake_read(device, spec.object, wanted.property, wanted.index) {
+                .Values(values) => {
+                    octets.push_byte(0x4e)
+                    octets.push_bytes(value_octets(values).view_of())
+                    octets.push_byte(0x4f)
+                }
+                .Denied { class, code } => {
+                    octets.push_byte(0x5e)
+                    octets.push_bytes(value_octets([Value.Enumerated(class), Value.Enumerated(code)]).view_of())
+                    octets.push_byte(0x5f)
+                }
+            }
+        }
+        octets.push_byte(0x1f)
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+priv fn error_frame(invoke: u8, service: u8, class: u64, code: u64) -> Vec<u8> {
+    let apdu: Vec<u8> = [ERROR_PDU, invoke, service]
+    apdu.push_bytes(value_octets([Value.Enumerated(class), Value.Enumerated(code)]).view_of())
+    frame_for_client(apdu.view_of())
+}
+
+priv fn simple_ack_frame(invoke: u8, service: u8) -> Vec<u8> {
+    let apdu: Vec<u8> = [SIMPLE_ACK, invoke, service]
+    frame_for_client(apdu.view_of())
+}
+
+priv fn reject_frame(invoke: u8, reason: u64) -> Vec<u8> {
+    let apdu: Vec<u8> = [REJECT_PDU, invoke, reason.to_u8()]
+    frame_for_client(apdu.view_of())
+}
+
+priv fn abort_frame(invoke: u8, reason: u64) -> Vec<u8> {
+    let apdu: Vec<u8> = [ABORT_PDU_FROM_SERVER, invoke, reason.to_u8()]
+    frame_for_client(apdu.view_of())
+}
+
+/// A ComplexACK of `service` that holds all the service octets.
+priv fn ack_frame(invoke: u8, service: u8, octets: [u8]) -> Vec<u8> {
+    let apdu: Vec<u8> = [COMPLEX_ACK, invoke, service]
+    apdu.push_bytes(octets)
+    frame_for_client(apdu.view_of())
+}
+
+/// How many service octets one segment holds when the device takes `limit` octets of APDU.
+priv fn segment_octets(limit: u64) -> u64 {
+    limit - SEGMENT_HEADER_OCTETS
+}
+
+/// Whether the service octets of an answer do not fit one APDU of `limit` octets.
+priv fn needs_segments(octets: [u8], limit: u64) -> bool {
+    octets.len() + ACK_HEADER_OCTETS > limit
+}
+
+/// The segment `number` of the answer in `octets` (window 1), with the flag that more follow when it is not the last,
+/// or `.None` when the answer has no such segment.
+priv fn segment_frame(invoke: u8, service: u8, octets: [u8], size: u64, number: u64) -> Option<Vec<u8>> {
+    let from = number * size
+    if from >= octets.len() { return .None }
+    let to = if from + size > octets.len() { octets.len() } else { from + size }
+    let flags = COMPLEX_ACK | SEGMENT_FLAG | if to < octets.len() { MORE_FOLLOW_FLAG } else { 0 }
+    let apdu: Vec<u8> = [flags, invoke, (number & 0xff).to_u8(), 1, service]
+    apdu.push_bytes(octets[from..to])
+    .Some(frame_for_client(apdu.view_of()))
+}
