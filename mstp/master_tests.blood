@@ -98,7 +98,7 @@ test "an unused token is sent once more, then the next station is sought" {
     let b = in_a_ring(5, 7, 1)?
     arrive(mut b, .Token, 5, 1, [])
     let before = b.sent.len()
-    pass(mut b, 2 * T_USAGE_TIMEOUT_NS + 10 * MS)
+    pass(mut b, 2 * token_use_ns(TEST_BAUD) + 10 * MS)
     assert words_since(b, before).view_of() == ["token 7", "token 7", "poll 8"]
 }
 
@@ -109,7 +109,7 @@ test "octets that are no more than N_min_octets do not count as use of the token
     let before = b.sent.len()
     let step = b.master.hear([1, 2, 3, 4], b.now)
     record(mut b, step)
-    pass(mut b, T_USAGE_TIMEOUT_NS + 2 * MS)
+    pass(mut b, token_use_ns(TEST_BAUD) + 2 * MS)
     assert words_since(b, before).view_of() == ["token 7"]
 }
 

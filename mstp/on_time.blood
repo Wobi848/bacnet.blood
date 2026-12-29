@@ -7,7 +7,9 @@ priv fn patience_ns(master: Master) -> Option<u64> {
         .Idle => .Some(T_NO_TOKEN_NS)
         .NoToken => .Some(T_NO_TOKEN_NS + T_SLOT_NS * master.settings.address.to_u64())
         .WaitForReply => .Some(T_REPLY_TIMEOUT_NS)
-        .PassToken | .PollForMaster => .Some(T_USAGE_TIMEOUT_NS)
+        .PassToken => .Some(token_use_ns(master.settings.baud))
+        // the answer to a poll is 8 octets: no adapter holds it for long
+        .PollForMaster => .Some(T_USAGE_TIMEOUT_NS)
         .Listening | .UseToken | .DoneWithToken | .AnswerDataRequest | .AddressInUse => .None
     }
 }

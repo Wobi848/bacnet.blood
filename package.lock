@@ -1,0 +1,14 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "serial"
+      url: "https://github.com/Wobi848/serial.blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "54a172c2b799b3646ccc0ca9bc1e4e7caa194a31"
+      hash: "blake3:458f2c52a4bf50919b539df33e1f1485dad6639aae1666f04c4fbf6f7dd289a8"
+      caps: [.Fs]
+      allow_ffi: true
+    }
+  ]
+}

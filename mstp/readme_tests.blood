@@ -3,9 +3,9 @@
 namespace bacnet_mstp
 
 /// The names of the devices on the trunk, read as station `station` through the serial device `path`.
-fn names_on_the_trunk(path: str, station: u8) -> Vec<str> needs { std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error, bacnet_mstp.BadSettings } {
+fn names_on_the_trunk(path: str, station: u8) -> Vec<str> needs { serial.System, std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error, bacnet_mstp.BadSettings } {
     let settings = bacnet_mstp.Settings { address: station, baud: 38400 }
-    let port = bacnet_mstp.Port.descriptor(std.sys.Fs.open(path, .ReadWrite)?)
+    let port = bacnet_mstp.Port.serial(path, settings.baud)
     let monitor = bacnet_mstp.Monitor.new()
     defer monitor.release()
     let names: Vec<str> = []
@@ -23,7 +23,7 @@ fn names_on_the_trunk(path: str, station: u8) -> Vec<str> needs { std.sys.Thread
 }
 
 test "the example of docs/mstp.md fails at the start on a port that is none" {
-    provide { std.sys.Host, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.sys.Threads.Live, serial.System } {
         let failed = try {
             let _ = names_on_the_trunk("/dev/null", 6)?
             false

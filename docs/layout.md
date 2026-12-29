@@ -133,7 +133,7 @@ NPDUs and echo -> the master node -> what feeds it, monitor, port and inbox -> t
 | `mstp/echo.blood` | taking the echo of an adapter out of what arrives |
 | `mstp/feed.blood` | what the program sends, on its way into the master node: replies, how long data may wait; whether the station is in the ring |
 | `mstp/monitor.blood` | `Monitor`, `TrunkState`: what a caller can ask about the running station |
-| `mstp/port.blood` | `Port`, the only file that knows what a serial port is: a descriptor, or one in memory for the tests |
+| `mstp/port.blood` | `Port`, the only file that knows what a serial port is: one of the package `serial`, a descriptor, or one in memory for the tests |
 | `mstp/inbox.blood` | the bounded queue of data for the program, the oldest dropped first |
 | `mstp/station_thread.blood` | the body of the station's thread, `StationOptions` |
 | `mstp/wire.blood` | `Mstp`: `bacnet.Wire` over a trunk |

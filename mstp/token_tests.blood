@@ -192,3 +192,16 @@ test "a reply to an earlier request does not reach the station of a later one" {
     pass(mut b, 5 * MS)
     assert words_since(b, 1).view_of() == ["data 9"]
 }
+
+test "a passed token is not sent again while an adapter may still hold a long frame of the next station" {
+    // measured at 9600 baud: a USB adapter gave a frame of 60 octets only when its last octet was there
+    let b = in_a_ring(5, 7, 1)?
+    b.master.settings.baud = 9600
+    arrive(mut b, .Token, 5, 1, [])
+    pass(mut b, 5 * MS)
+    let before = b.sent.len()
+    pass(mut b, bit_times_ns(60 * BITS_PER_OCTET, 9600) + 15 * MS)
+    assert b.sent.len() == before
+    pass(mut b, 40 * MS)
+    assert words_since(b, before)[0] == "token 7"
+}

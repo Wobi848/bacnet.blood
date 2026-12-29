@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# MS/TP against other implementations, over pseudo-terminals that this script makes and sets (it never opens
-# another serial device). `mstp_check` (examples/mstp_check) is the station of the library, station 6.
+# MS/TP against other implementations, over pseudo-terminals that this script makes (it never opens another serial
+# device). `mstp_check` (examples/mstp_check) is the station of the library, station 6: the library opens and sets
+# its port itself; the script sets only other sides, where a hub joins them. A pseudo-terminal has no real speed:
+# the speeds below change what the station counts, not how fast the octets go.
 #
 #   values   against simulated_mstp of bacnetio: search and read, compared with what bacnetio reads over the same
 #            trunk; a write, read back by bacnetio; its release
@@ -8,8 +10,11 @@
 #   echo     an adapter that gives back what is sent: works when the caller says so, else the own frames are taken
 #            for a second station
 #   unplug   the port goes away: the program ends with an error at once
-#   others   optional, with the MS/TP programs of bacnet-stack (run, never read): its router-mstp is a second
-#            station with a device behind it, its mstpcap records the trunk, and no frame in the record is bad
+#   speeds   search and read with the station at 76800 and 115200 against simulated_mstp, which is fixed at 38400
+#            (38400 is `values`; at 9600 the station did not get into the ring with it, so 9600 is in `others` only)
+#   others   optional, with the MS/TP programs of bacnet-stack (run, never read), at each of the four speeds: its
+#            router-mstp is a second station with a device behind it, its mstpcap records the trunk, and no frame
+#            in the record is bad
 #
 # The parts run at the same time, each with its own simulator. Everything runs in a network namespace of its own.
 #
@@ -25,6 +30,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 check=${BACNET_MSTP_CHECK:-$root/mstp_check}
 simulator=$simulators/$mstp_simulator_program
 speed=38400
+speeds=(9600 38400 76800 115200)
 
 [ -x "$simulator" ] || fail "$simulator is missing; build it in bacnetio (cargo build --example simulated_mstp)"
 [ -x "$simulators/bacnetio" ] || fail "$simulators/bacnetio is missing; build the bacnetio simulators first"
@@ -44,7 +50,11 @@ start_simulator() {
     done
     simulated=$(grep -o '/dev/pts/[0-9]*' "$work/$1.sim" | head -1)
     [ -n "$simulated" ] || fail "the simulated device did not start: $(cat "$work/$1.sim")"
-    stty -F "$simulated" raw -echo "$speed" clocal
+}
+
+# set_other_side: the simulator's terminal, where a hub and not the library opens it.
+set_other_side() {
+    stty -F "$simulated" raw -echo clocal
 }
 
 # pair NAME: two pseudo-terminals joined by socat, $work/NAME for a program and $work/NAME.bus for the hub.
@@ -56,7 +66,6 @@ pair() {
         [ -e "$work/$1" ] && [ -e "$work/$1.bus" ] && break
         sleep 0.1
     done
-    stty -F "$work/$1" raw -echo "$speed" clocal
 }
 
 # hub NAME echo|quiet PORT...: a bus between the ports.
@@ -76,7 +85,7 @@ hub() {
 station() {
     local name=$1
     shift
-    found=$(timeout 40 "$check" "$@" 2>"$work/$name.err") || fail "mstp_check $* failed: $(cat "$work/$name.err")"
+    found=$(BACNET_MSTP_BAUD=$speed timeout 40 "$check" "$@" 2>"$work/$name.err") || fail "mstp_check $* failed at $speed baud: $(cat "$work/$name.err")"
 }
 
 # field LINE_START N: the Nth tab-separated field of the lines of `found` that begin so.
@@ -133,11 +142,12 @@ part_pause() {
 
 part_echo() {
     start_simulator echo
+    set_other_side
     pair echoing
     hub echo echo "$work/echoing.bus" "$simulated"
     station echo read "$work/echoing" 6 echo
     [ "$(field "point	2005" 2 | wc -l)" -eq 2 ] || fail "with the echo taken out, read shows: $found"
-    if timeout 40 "$check" read "$work/echoing" 6 >"$work/echo.out" 2>"$work/echo.err"; then
+    if BACNET_MSTP_BAUD=$speed timeout 40 "$check" read "$work/echoing" 6 >"$work/echo.out" 2>"$work/echo.err"; then
         fail "an echo that was not announced went unnoticed: $(cat "$work/echo.out")"
     fi
     grep -q "address in use" "$work/echo.err" || fail "the echo is not told as a second station: $(cat "$work/echo.err")"
@@ -146,10 +156,11 @@ part_echo() {
 
 part_unplug() {
     start_simulator unplug
+    set_other_side
     pair plug
     local cable=$pair_pid started
     hub unplug quiet "$work/plug.bus" "$simulated"
-    timeout 60 "$check" stay "$work/plug" 6 50 >"$work/unplug.out" 2>"$work/unplug.err" &
+    BACNET_MSTP_BAUD=$speed timeout 60 "$check" stay "$work/plug" 6 50 >"$work/unplug.out" 2>"$work/unplug.err" &
     local program=$!
     remember_pid "$program"
     for _ in $(seq 150); do
@@ -166,7 +177,41 @@ part_unplug() {
     echo "ok: a port that goes away ends the station with an error: $(head -1 "$work/unplug.err")"
 }
 
+part_speeds() {
+    local found_points
+    for speed in 76800 115200; do
+        start_simulator "speed$speed"
+        station "speed$speed" read "$simulated" 6
+        found_points=$(field "point	2005" 2 | wc -l)
+        [ "$found_points" -eq 2 ] || fail "at $speed baud read shows: $found"
+    done
+    echo "ok: search and read with the station at 76800 and 115200 baud"
+}
+
 part_others() {
+    local index
+    local speed_pids=()
+    for index in "${!speeds[@]}"; do
+        (
+            speed=${speeds[$index]}
+            pids=""
+            trap '[ -z "$pids" ] || kill $pids 2>/dev/null || true' EXIT
+            others_at "$index"
+        ) >"$work/others$index.log" 2>&1 &
+        speed_pids+=("$!")
+        remember_pid "$!"
+    done
+    local bad=""
+    for index in "${!speeds[@]}"; do
+        wait "${speed_pids[$index]}" || bad="$bad ${speeds[$index]}"
+        cat "$work/others$index.log"
+    done
+    [ -z "$bad" ] || fail "the programs of bacnet-stack failed at:$bad"
+}
+
+# others_at INDEX: a ring of three stations at `speed`; INDEX keeps its files, links and network apart.
+others_at() {
+    local n=$1
     local stack_bin=${stack_server%/*} capture router
     capture=$stack_bin/mstpcap
     router=$stack_bin/router-mstp
@@ -174,12 +219,13 @@ part_others() {
         echo "skipped: ${0##*/}: the MS/TP programs of bacnet-stack are not checked: $capture or $router is missing (docs/testing.md)"
         return 0
     fi
-    start_simulator others
+    start_simulator "others$n"
+    set_other_side
     local name
-    for name in ours record route; do pair "$name"; done
-    hub others quiet "$work/ours.bus" "$simulated" "$work/record.bus" "$work/route.bus"
-    mkdir "$work/capture"
-    (cd "$work/capture" && exec timeout 120 "$capture" --extcap-interface "$(readlink "$work/record")" --baud "$speed" >"$work/capture.log" 2>&1) &
+    for name in ours record route; do pair "$name$n"; done
+    hub "others$n" quiet "$work/ours$n.bus" "$simulated" "$work/record$n.bus" "$work/route$n.bus"
+    mkdir "$work/capture$n"
+    (cd "$work/capture$n" && exec timeout 120 "$capture" --extcap-interface "$(readlink "$work/record$n")" --baud "$speed" >"$work/capture$n.log" 2>&1) &
     local recorder=$!
     remember_pid "$recorder"
 
@@ -191,34 +237,34 @@ part_others() {
         [ "$(readlink /proc/$far/ns/net)" != "$(readlink /proc/$$/ns/net)" ] && break
         sleep 0.1
     done
-    ip link add veth_router type veth peer name veth_device
-    ip link set veth_device netns "$far"
-    ip addr add 10.41.0.1/24 brd + dev veth_router
-    ip link set veth_router up
-    nsenter -t "$far" -n sh -c "ip link set lo up; ip addr add 10.41.0.2/24 brd + dev veth_device; ip link set veth_device up"
-    nsenter -t "$far" -n env BACNET_IFACE=veth_device BACNET_IP_PORT=47808 timeout 150 "$stack_server" 3007 Behind-3007 >"$work/device.log" 2>&1 &
+    ip link add vr$n type veth peer name vd$n
+    ip link set vd$n netns "$far"
+    ip addr add 10.41.$n.1/24 brd + dev vr$n
+    ip link set vr$n up
+    nsenter -t "$far" -n sh -c "ip link set lo up; ip addr add 10.41.$n.2/24 brd + dev vd$n; ip link set vd$n up"
+    nsenter -t "$far" -n env BACNET_IFACE=vd$n BACNET_IP_PORT=$((47808 + n)) timeout 150 "$stack_server" 3007 Behind-3007 >"$work/device$n.log" 2>&1 &
     remember_pid "$!"
-    # an IPC namespace of its own: the router leaves System V message queues behind (tests/routers.sh)
-    env BACNET_IFACE=veth_router BACNET_IP_PORT=47808 BACNET_IP_NET=1 BACNET_MSTP_IFACE="$(readlink "$work/route")" \
-        BACNET_MSTP_BAUD="$speed" BACNET_MSTP_MAC=3 BACNET_MSTP_NET=2 unshare --ipc timeout -k 1 120 "$router" >"$work/router.log" 2>&1 &
+    # it does not end on SIGTERM, so `timeout -k` ends it; an IPC namespace of its own: the router leaves System V message queues behind (tests/routers.sh)
+    env BACNET_IFACE=vr$n BACNET_IP_PORT=$((47808 + n)) BACNET_IP_NET=1 BACNET_MSTP_IFACE="$(readlink "$work/route$n")" \
+        BACNET_MSTP_BAUD="$speed" BACNET_MSTP_MAC=3 BACNET_MSTP_NET=2 unshare --ipc timeout -k 1 120 "$router" >"$work/router$n.log" 2>&1 &
     remember_pid "$!"
 
-    station others behind "$work/ours" 6 1
+    station "others$n" behind "$work/ours$n" 6 1
     [ "$(field behind 2)" = 3007 ] && [ "$(field behind 3)" = Behind-3007 ] \
-        || fail "behind router-mstp the station finds '$found' ($(cat "$work/others.err")) $(cat "$work/router.log")"
-    echo "ok: in a ring with router-mstp of bacnet-stack, the device behind it is found and named"
-    station others read "$work/ours" 6
+        || fail "behind router-mstp the station finds '$found' ($(cat "$work/others$n.err")) $(cat "$work/router$n.log")"
+    echo "ok: in a ring with router-mstp of bacnet-stack, the device behind it is found and named at $speed baud"
+    station "others$n" read "$work/ours$n" 6
     [ "$(field "point	2005" 2 | wc -l)" -eq 2 ] || fail "read in the ring with router-mstp shows: $found"
 
     kill -INT "$recorder" 2>/dev/null || true
     wait "$recorder" || true
-    "$capture" --scan "$work"/capture/*.cap 2>&1 | tr '\r' '\n' >"$work/scan"
-    grep -q "^Node Count: 3" "$work/scan" || fail "mstpcap did not record the three stations: $(tail -20 "$work/scan")"
-    grep -q "^Invalid Frame Count: 0" "$work/scan" || fail "mstpcap found bad frames: $(sed -n '/====/,$p' "$work/scan")"
-    echo "ok: mstpcap records the three stations and no bad frame"
+    "$capture" --scan "$work/capture$n"/*.cap 2>&1 | tr '\r' '\n' >"$work/scan$n"
+    grep -q "^Node Count: 3" "$work/scan$n" || fail "mstpcap did not record the three stations: $(tail -20 "$work/scan$n")"
+    grep -q "^Invalid Frame Count: 0" "$work/scan$n" || fail "mstpcap found bad frames: $(sed -n '/====/,$p' "$work/scan$n")"
+    echo "ok: mstpcap records the three stations and no bad frame at $speed baud"
 }
 
-parts=(values pause echo unplug others)
+parts=(values pause echo unplug speeds others)
 part_pids=()
 for part in "${parts[@]}"; do
     (

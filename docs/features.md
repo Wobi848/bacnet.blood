@@ -80,6 +80,7 @@ Only these, only when you call them, and only the one device you name:
 | `Client.reinitialize_device`, `Client.disable_communication`, `Client.disable_initiation`, `Client.enable_communication` | restarts a device, or silences it for a time and wakes it ([managing](managing.md)) |
 | `Client.create_object`, `Client.delete_object` | makes an object in a device, or deletes one ([managing](managing.md#creating-and-deleting-objects)) |
 | `Client.add_list_element`, `Client.remove_list_element` | single elements of a list property; nobody is entered into a recipient list ([managing](managing.md#single-list-elements)) |
+| `Client.backup_device`, `Client.restore_device` | puts a device into backup or restore mode; a restore replaces its configuration ([backup and restore](backup.md)) |
 | `Client.write_schedule`, `Client.write_calendar` | a schedule or a calendar ([schedules](schedules.md#writing)) |
 | `Client.acknowledge_alarm`, `Client.acknowledge_alarm_in_state` | the acknowledgement of an alarm ([alarms](alarms.md)) |
 | `send_local_time`, `send_utc_time` | its clock ([time](time.md)) |
@@ -112,7 +113,7 @@ Shown as such (never guessed), or ignored:
   ([testing](testing.md)).
 - **Anything that changes a router or a BBMD.** No Initialize-Routing-Table, Establish-Connection-To-Network or
   Disconnect-Connection-To-Network; a router's own questions to us are not answered. BACnet/SC is not
-  supported either; MS/TP is a package beside the library, tried against simulators only ([MS/TP](mstp.md)).
+  supported either; MS/TP is a package beside the library, never tried with a real controller ([MS/TP](mstp.md)).
 - A device that can send its object list neither whole nor by index is not handled.
 - ALL, REQUIRED and OPTIONAL (the special property identifiers of ReadPropertyMultiple) are asked for as
   they are and their long answers are put together from segments, but they are never read one by one (the
