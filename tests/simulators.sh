@@ -6,6 +6,8 @@
 #                      compared with bacnetio, segments, broadcasts, the port not shared
 #   tests/subnets.sh   two subnets joined by a router: a search from the other subnet finds nothing,
 #                      a search as a foreign device through the BBMD of bacnet-stack finds the devices
+#   tests/routers.sh   a device behind the router program of bacnet-stack: routers, scan and find of its network
+#                      (optional: says that it is skipped when the router is not built)
 #   tests/writes.sh    writing to both reference devices (bacnetio's plant, the server of bacnet-stack), read back by
 #                      bacnetio: a write at a priority, a release, a refused write
 #   tests/logs.sh      the trend logs of bacnetio's plant and of the server of bacnet-stack, compared with what
@@ -25,6 +27,7 @@
 # Usage: tests/simulators.sh
 #   BACNET_SIMULATORS=DIR   the folder with the built bacnetio simulators (default: the maintainer's, see tests/lib.sh)
 #   BACNET_STACK=DIR        the folder of the built bacnet-stack 1.8.0 (its bin/bacserv is used; same default)
+#   BACNET_ROUTER=FILE      its router program (optional; same default)
 #
 # It first lists what the machine lacks (programs, simulators, namespaces); docs/testing.md says how to get it.
 set -eu
@@ -49,7 +52,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets writes logs cov alarms schedules clock)
+parts=(devices subnets routers writes logs cov alarms schedules clock)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

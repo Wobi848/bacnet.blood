@@ -70,6 +70,7 @@ Issues 1 to 3 need Blood and little or no BACnet. Issue 4 needs a device and no 
   in the issue first.
 - **Where:** `examples/reader/main.blood`, the `Read` command; `Client.identify` and `Device.station` in the
   library.
-- **How to check:** the unit tests cover answers from behind a router in memory. There is no independent
-  router for a test against real software, so say in the pull request what was and was not tried.
+- **How to check:** the unit tests cover answers from behind a router in memory, and `tests/routers.sh` has the
+  router program of bacnet-stack ([testing](testing.md)) with a device behind it; say in the pull request what was
+  and was not tried.
 - **Difficulty:** medium. Needs both the BACnet network layer and Blood.
