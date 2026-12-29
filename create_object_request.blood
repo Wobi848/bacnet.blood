@@ -1,0 +1,85 @@
+/// CreateObject (ASHRAE 135, clause 15.3) as bytes: the request by type or by identifier with its initial values, the
+/// acknowledgement and the CreateObject-Error. It knows no network; `Client.create_object` sends what it builds.
+namespace bacnet
+
+priv const CREATE_OBJECT: u8 = 10
+
+/// Which object `Client.create_object` asks for.
+@derive(Copy, Eq)
+pub enum NewObject {
+    /// A new object of this type (for example 2, analog-value); the device chooses the instance.
+    OfType(u32)
+    /// The object with this identifier.
+    Identified(ObjectId)
+}
+
+/// One initial value of a new object: the arguments of `Client.write` without the object, `index` the element of an array
+/// property (`.None` for the property as a whole), `priority` 1 to 16 or `.None`.
+pub struct InitialValue {
+    pub property: u32
+    pub index: Option<u32>
+    pub values: Vec<Value>
+    pub priority: Option<u8>
+}
+
+/// The parameters of a CreateObject: the object between the tags 0 (the type under the tag 0, the identifier under the tag
+/// 1) and, if there are any, the initial values between the tags 1. A type above 1023 and the wildcard instance fail as
+/// `Error.OutOfRange`, the rest is checked as for a write.
+priv fn create_object_parameters(object: NewObject, initial: Vec<InitialValue>) -> Vec<u8> fails { Error } {
+    let parameters = std.bytes.Bytes.new()
+    parameters.push_byte(0x0e)
+    match object {
+        .OfType(kind) => {
+            if kind > MAX_OBJECT_TYPE { fail Error.OutOfRange }
+            push_context_number(mut parameters, 0, kind)
+        }
+        .Identified(id) => {
+            if id.instance() == MAX_OBJECT_INSTANCE { fail Error.OutOfRange }
+            parameters.push_byte(0x1c)
+            parameters.push_u32_be(id.bits())
+        }
+    }
+    parameters.push_byte(0x0f)
+    if !initial.is_empty() {
+        parameters.push_byte(0x1e)
+        for value in initial {
+            check_priority(value.priority)?
+            let body = written_values(value.values)?
+            push_property_value(mut parameters, value.property, value.index, body.view_of(), value.priority)
+        }
+        parameters.push_byte(0x1f)
+    }
+    std.bytes.Bytes.into_vec(move parameters)
+}
+
+/// The application tag of an enumerated value, in the upper half of its first octet.
+priv const APPLICATION_ENUMERATED: u8 = 9
+
+/// The acknowledgement of a CreateObject: the identifier of the object, one application value and nothing after it.
+priv fn take_create_object_answer(data: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    let .Object(object) = take_value(data, mut at)? else { fail BadMessage { why: "a created object without its identifier" } }
+    if at != data.len() { fail BadMessage { why: "octets after the created object" } }
+    if object.instance() == MAX_OBJECT_INSTANCE { fail BadMessage { why: "a created object with the wildcard instance" } }
+    .Created { invoke, object }
+}
+
+/// The Error PDU of a CreateObject, from the octets after its service (clause 21, CreateObject-Error): the error between the
+/// tags 0 and the number of the first failed initial value under the tag 1. A device that sends the plain form of other
+/// services instead has refused just as clearly: the number is 0 then.
+priv fn take_create_object_error(frame: [u8], mut at: u64, invoke: u8) -> Answer fails { BadMessage } {
+    if at < frame.len() && frame[at] >> 4 == APPLICATION_ENUMERATED {
+        let class = take_enumerated(frame, mut at)?
+        let code = take_enumerated(frame, mut at)?
+        if at != frame.len() { fail BadMessage { why: "octets after a plain error of CreateObject" } }
+        return .CreateError { invoke, class, code, element: 0 }
+    }
+    take_bracket(frame, mut at, 0, .Opening)?
+    let class = take_enumerated(frame, mut at)?
+    let code = take_enumerated(frame, mut at)?
+    take_bracket(frame, mut at, 0, .Closing)?
+    let length = take_context(frame, mut at, 1)?
+    if length == 0 || length > 4 { fail BadMessage { why: "a failed element number of an impossible length" } }
+    let element = take_number(frame, mut at, length)?
+    if at != frame.len() { fail BadMessage { why: "octets after the first failed element number" } }
+    .CreateError { invoke, class, code, element }
+}

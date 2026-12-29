@@ -1,0 +1,17 @@
+/// Deleting an object of a device: `Client.delete_object`. Nothing is deleted unless the caller calls it.
+namespace bacnet
+
+/// Tells `device` to delete `object` (DeleteObject, clause 15.4).
+///
+/// Nothing is sent, and the call fails, when the device is the wildcard device, the address of a broadcast or of a whole
+/// network, or the object has the wildcard instance (`Error.OutOfRange`), or when the request does not fit the APDU of the
+/// device (`Error.TooLarge`). The request is one frame to the one device, never in segments, sent `Options.write_attempts`
+/// times, once unless the caller says more.
+///
+/// A SimpleACK is `WriteOutcome.Accepted`. Silence is `WriteOutcome.Unconfirmed`, not a failure: the object may be gone.
+/// A device that refuses (an object that is not there, or one that cannot be deleted) fails as `Error.Device`,
+/// `Error.Rejected` or `Error.Aborted`.
+pub fn Client.delete_object(mut client: Client, device: Device, object: ObjectId) -> WriteOutcome needs { Wire } fails { std.sys.IoError, Error } {
+    let parameters = delete_object_parameters(object)?
+    send_to_one_device(mut client, device, DELETE_OBJECT, move parameters)?
+}

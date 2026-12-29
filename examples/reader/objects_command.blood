@@ -1,0 +1,35 @@
+/// The words of `bacnet_reader object`.
+namespace bacnet_reader
+
+/// Make or delete an object of a device
+@derive(cli.Command)
+pub enum ObjectCommand {
+    /// Make one object in a device (CreateObject); sends only with --yes
+    Create {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "A type (analog-value), the device choosing the instance, or TYPE,INSTANCE")
+        object: str
+        @cli.Command(positional: true, help: "Initial values, PROPERTY=KIND:VALUE, for example object-name=text:Setpoint present-value=real:21.5")
+        values: Vec<str>
+        @cli.Command(help: "Really send it. Without it nothing is changed: the command says what it would send")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Delete one object of a device (DeleteObject); sends only with --yes
+    Delete {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The object, TYPE,INSTANCE")
+        object: str
+        @cli.Command(help: "Really send it. Without it nothing is changed: the command says what it would send")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+}
