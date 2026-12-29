@@ -92,16 +92,37 @@ The protocol files know no sockets and no output. The client knows only the `Wir
 ## The package bacnet_mstp
 
 The folder `mstp/` is a second package, `bacnet_mstp`, a member of the workspace that depends on `bacnet` by path. It
-holds the pure parts of MS/TP so far: no port is opened and there is no master node. It cannot be added as a
+holds the pure parts of MS/TP so far, the frames and the master node: no port is opened. It cannot be added as a
 subfolder of the git repository; `mstp/package.blood` says why and what works instead. Its dependencies go one way:
-checksums -> frames -> receiver and addresses.
+checksums, times and settings -> frames -> receiver, addresses and the send queue -> the master node.
 
 | File | What it holds |
 |---|---|
 | `mstp/crc.blood` | the header CRC-8 and the data CRC-16 (annex G) |
+| `mstp/timing.blood` | the parameters of clause 9.5.3 and the times in bit times |
+| `mstp/settings.blood` | `Settings` (address, speed, N_max_master, N_max_info_frames), `BadSettings` |
 | `mstp/frame.blood` | `Frame`, `FrameKind` (types 0 to 7), `Frame.encode` (at most 501 data octets) |
 | `mstp/receiver.blood` | `Receiver`: the receive frame state machine (clause 9.5.4), `Received`, `Fault` |
 | `mstp/bvlc.blood` | between a BACnet/IP datagram and the NPDU of a frame, and a station as an address |
+| `mstp/queue.blood` | the data that waits for the token, at most `MAX_QUEUED` frames; `SendError` |
+| `mstp/master.blood` | `Master`, what a caller sees (`join`, `send`, `reply`, `hear`, `wake`, `Step`, `Event`), and the line: T_turnaround, a frame that is arriving, a frame that waited too long |
+| `mstp/on_frame.blood` | what a received frame does, by state; a second station with the same address |
+| `mstp/on_time.blood` | what passing time does, by state: join, lost token, timeouts |
+| `mstp/with_token.blood` | the holder of the token: USE_TOKEN, DONE_WITH_TOKEN |
+| `mstp/token_ring.blood` | PASS_TOKEN and POLL_FOR_MASTER |
+
+The master node is clause 9.5.6 as a state machine: octets and the time go in; a frame to send, data and the time of
+the next wake-up come out. `mstp/trunk_tests.blood` is a trunk in memory for several of them. What a user of it has to
+know, and where it is more careful than the standard:
+
+- The octets a station sends must not be given back to it (an adapter that echoes has to be handled by the caller):
+  a frame with the own address as its source means a second station, and the station then stops for good.
+- A second station with the same address is noticed only when one of the two hears the other. Two that are switched
+  on in the same moment and send in step cannot notice it.
+- Nothing is sent while a frame is arriving.
+- A caller that wakes the station too late gets nothing to send: not an old answer, not an old token, and on a silent
+  line no token of its own outside the slot of its address.
+- Reply Postponed is counted from the request, not from the silence after it, so a pad octet does not delay it.
 
 ## Rules of the structure
 
