@@ -244,9 +244,9 @@ others_at() {
     nsenter -t "$far" -n sh -c "ip link set lo up; ip addr add 10.41.$n.2/24 brd + dev vd$n; ip link set vd$n up"
     nsenter -t "$far" -n env BACNET_IFACE=vd$n BACNET_IP_PORT=$((47808 + n)) timeout 150 "$stack_server" 3007 Behind-3007 >"$work/device$n.log" 2>&1 &
     remember_pid "$!"
-    # an IPC namespace of its own: the router leaves System V message queues behind (tests/routers.sh)
+    # it does not end on SIGTERM, so `timeout -k` ends it; an IPC namespace of its own: the router leaves System V message queues behind (tests/routers.sh)
     env BACNET_IFACE=vr$n BACNET_IP_PORT=$((47808 + n)) BACNET_IP_NET=1 BACNET_MSTP_IFACE="$(readlink "$work/route$n")" \
-        BACNET_MSTP_BAUD="$speed" BACNET_MSTP_MAC=3 BACNET_MSTP_NET=2 unshare --ipc timeout 120 "$router" >"$work/router$n.log" 2>&1 &
+        BACNET_MSTP_BAUD="$speed" BACNET_MSTP_MAC=3 BACNET_MSTP_NET=2 unshare --ipc timeout -k 1 120 "$router" >"$work/router$n.log" 2>&1 &
     remember_pid "$!"
 
     station "others$n" behind "$work/ours$n" 6 1

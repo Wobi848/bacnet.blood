@@ -121,15 +121,19 @@ The same kinds tell the faults of a port that is open; `.WouldBlock` is a line t
 Octets that a port passes on when it is plugged in, or characters read with the wrong parity, are no frame: the CRC
 drops them.
 
-Over an adapter, two things matter that a pseudo-terminal does not have:
+Over an adapter, three things matter that a pseudo-terminal does not have:
 
 - **The latency timer of USB adapters.** An adapter may hold received octets back before it passes them on. FTDI
   chips wait 16 ms by default, which alone is more than the 15 ms a master has to use the token (T_usage_delay).
-  Linux offers the timer as a file in `/sys` that root can set. Set it to 1 ms. Other chips differ; none was measured.
+  Linux offers the timer as a file in `/sys` that root can set. Set it to 1 ms. No FTDI chip was measured.
+- **Octets that come in one piece.** Two adapters were measured: a CH343 passed a frame of up to 60 octets on only when
+  its last octet was there, a CH340 after 32 octets or at its end. At 9600 baud that is more than 60 ms and 33 ms. So the
+  station waits for the next station to use the token for 30 ms **and the time of 64 octets** (97 ms at 9600 baud, 47 ms at
+  38400): longer than the 35 ms of the standard, but a second token would destroy the frame that is on its way.
 - **The direction switch of RS-485.** The adapter has to switch between sending and receiving by itself (there is no
   use of the kernel's RS-485 mode). Some echo what they send: use `echo`.
 
-With `Port.descriptor` there is a third: `std` cannot open with `O_NOCTTY`, so a program that leads its session and has
+With `Port.descriptor` there is a fourth: `std` cannot open with `O_NOCTTY`, so a program that leads its session and has
 no terminal (a service) takes the port as its controlling terminal, and SIGHUP ends it when the line hangs up.
 
 ## What was tried
@@ -153,10 +157,15 @@ Neither of the other programs was seen to do something that the master node does
 after a station leaves: the simulator polls address after address for about 5 s before the token moves again, as the
 standard has it.
 
-The adapters were tried by `serial.blood`, in its own repository (a CH343 and a CH340, up to 115200): that says nothing
-about this station on them.
+**On a real line** (by hand on 2026-12-29, not part of the tests): two USB adapters, a CH343 and a CH340, joined by a short
+cable, this station on one and the other program on the other, then the other way round:
 
-**Not tried:** a real trunk, this station on a USB adapter, COV and event notifications over MS/TP against another
-implementation (the reply to them is tested in memory only), segmented answers over MS/TP. The speed of a line, the
-collisions of two stations and T_turnaround (40 bit times after the last octet heard, which the station keeps) do not
-show on a pseudo-terminal.
+- `router-mstp` at 38400, 76800 and 115200: the device behind it is found and its name read;
+- `simulated_mstp` at 38400 (its pseudo-terminal joined to the adapter by `socat`): search, read, write, release;
+- `router-mstp` at 9600: the device is found, but **its name cannot be read**. The recorded line shows why: that program
+  sits on an adapter too, hears the first octet of a request of 33 octets too late, and sends the token again into it. A
+  device whose UART gives it each octet should not do that, but none was tried.
+
+**Not tried:** a real controller, a long line or one with more than two stations, an adapter of another kind, COV and event notifications over MS/TP against another
+implementation (the reply to them is tested in memory only), segmented answers over MS/TP. T_turnaround (40
+bit times after the last octet heard, which the station keeps) was not measured on the line.

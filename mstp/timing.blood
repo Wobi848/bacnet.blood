@@ -18,6 +18,9 @@ priv const REPLY_POSTPONE_NS: u64 = 230 * MILLISECOND
 /// T_usage_timeout (clause 9.5.3: 20 to 35 ms): how long a station may take to begin to use the token or to
 /// answer a Poll For Master.
 priv const T_USAGE_TIMEOUT_NS: u64 = 30 * MILLISECOND
+/// The most octets a USB adapter was seen to hold until a frame is complete (a packet of 64), so that the first of
+/// them can come this much later than it was on the line.
+priv const ADAPTER_PACKET_OCTETS: u64 = 64
 /// T_frame_abort (clause 9.5.3: 60 bit times, at most 100 ms): a silence that ends a frame. The upper end,
 /// as an adapter hands octets on in pieces.
 priv const T_FRAME_ABORT_NS: u64 = 100 * MILLISECOND
@@ -35,6 +38,12 @@ priv const N_MIN_OCTETS: u64 = 4
 /// How long `bits` bit times take, rounded up.
 priv fn bit_times_ns(bits: u64, baud: u64) -> u64 {
     (bits * SECOND + baud - 1) / baud
+}
+/// How long the next station may seem not to use the token: T_usage_timeout, and what an adapter may hold of its first
+/// frame. Longer than the standard's 35 ms at any speed; a second token sent into that frame would destroy it, while
+/// a station that is gone is only noticed a little later, long before T_no_token.
+priv fn token_use_ns(baud: u64) -> u64 {
+    T_USAGE_TIMEOUT_NS + bit_times_ns(ADAPTER_PACKET_OCTETS * BITS_PER_OCTET, baud)
 }
 /// T_reply_delay (clause 9.5.3): the latest the answer to a request may begin.
 priv const T_REPLY_DELAY_NS: u64 = 250 * MILLISECOND
