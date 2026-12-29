@@ -1,7 +1,7 @@
 # Being a device: the plan (0.5.0)
 
-Part of the [README](../README.md); the order of versions is in the [roadmap](roadmap.md). **Nothing on this page exists
-yet.** It says how a program is to offer a device object and a few values that others can find, read and follow.
+Part of the [README](../README.md); the order of versions is in the [roadmap](roadmap.md). **No server exists yet**; of
+the [tasks](#tasks) only the first is done. It says how a program is to offer a device object and a few values that others can find, read and follow.
 
 ## Decisions
 
@@ -94,13 +94,18 @@ agree with what clause 13.14 and the DS-COV-B requirements ask of a device is to
 
 | File | For the server |
 |---|---|
-| `fake_request.blood` | the parsers move to `served_request.blood` (messages). Added: the source network of a routed request (today it is skipped), Who-Has |
-| `fake_answer.blood` | the frames for Error, Reject, Abort, the acknowledgements, read results and COV notifications move to `served_answer.blood`, with a destination station |
+| `served_request.blood` | the parsers that were `Fake`'s. A request also says the source behind a router (network 1 to 65,534 and an address, else the frame is dropped), how it arrived (unicast, broadcast, forwarded with the origin, or another BVLC function), and Who-Has |
+| `served_answer.blood` | the frames for I-Am, I-Have, Error, Reject, Abort, the acknowledgements, read results (built a piece at a time) and COV notifications, each with a destination station |
+| `fake_answer.blood` | stays: what is only `Fake`'s, among it the segments (the server sends none) |
 | `fake_cov.blood` | not the code (one client, no subscriber address); its rule of what a notification holds |
 | `fake_device.blood` | not the code (stored values, chosen misbehaviour); the server computes its properties and has its own priority array |
 | `fake_service.blood`, `fake_clock.blood`, `fake.blood` | nothing |
 
 `Fake` behaves as before; its tests are the proof of the move.
+
+The parsers read more than the server may act on, so the server has to check: it drops a frame of another BVLC
+function (`Fake` does not); it leaves a confirmed notification alone by the service number of a request that is not
+read; it aborts a segmented request by its invoke ID. The origin of a forwarded frame is whatever its sender wrote.
 
 ## How it is tested
 
@@ -119,9 +124,8 @@ way (`make` in its `apps` folder; the sources are not read); the part says what 
 
 ## Tasks
 
-1. **Shared parsers and frames.** Move them out of `Fake`, no change of behaviour. Files: `served_request.blood`,
-   `served_answer.blood` and their tests; `fake_request.blood`, `fake_answer.blood`, `fake_service.blood`,
-   `tests/structure.sh`, `docs/layout.md`.
+1. **Shared parsers and frames.** Done: `served_request.blood`, `served_answer.blood`, their tests and
+   `served_mutation_tests.blood`.
 2. **A device that is found and read** (after 1): Who-Is, Who-Has, ReadProperty, ReadPropertyMultiple, the limits on
    replies, `Wire.Serving`. Files: `server.blood`, `server_object.blood`, `server_read.blood`, `server_discovery.blood`,
    `server_limits.blood`, `server_wire.blood` and their tests, `server_mutation_tests.blood`, `examples/device`,
