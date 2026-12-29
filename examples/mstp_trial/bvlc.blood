@@ -1,0 +1,38 @@
+/// Between the frames of BACnet/IP, which `bacnet.Client` reads and writes, and the NPDU that goes on the trunk
+/// without them. A station of the trunk is named to the client by an address made of its number. Pure.
+namespace mstp_trial
+
+priv const BACNET_IP: u8 = 0x81
+priv const UNICAST: u8 = 0x0a
+priv const BROADCAST_NPDU: u8 = 0x0b
+priv const BVLC_OCTETS: u64 = 4
+priv const NAMED_PORT: u16 = 47808
+
+/// The NPDU inside a unicast or broadcast frame of BACnet/IP.
+pub fn npdu_of(frame: [u8]) -> Option<Vec<u8>> {
+    if frame.len() < BVLC_OCTETS || frame[0] != BACNET_IP { return .None }
+    if frame[1] != UNICAST && frame[1] != BROADCAST_NPDU { return .None }
+    let npdu: Vec<u8> = []
+    for i in BVLC_OCTETS..frame.len() { npdu.push(frame[i]) }
+    .Some(npdu)
+}
+
+/// `npdu` as a unicast of BACnet/IP.
+pub fn datagram_of(npdu: [u8]) -> Vec<u8> {
+    let length = npdu.len() + BVLC_OCTETS
+    let frame: Vec<u8> = [BACNET_IP, UNICAST, (length >> 8).to_u8(), (length & 0xff).to_u8()]
+    for octet in npdu { frame.push(octet) }
+    frame
+}
+
+pub fn address_of(station: u8) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: station.to_u32() }, NAMED_PORT)
+}
+
+/// The station an address of `address_of` names.
+pub fn station_of(address: std.sys.SocketAddr) -> u8 {
+    match address {
+        .V4 { ip, .. } => (ip.addr & 0xff).to_u8()
+        .V6 { .. } => BROADCAST
+    }
+}

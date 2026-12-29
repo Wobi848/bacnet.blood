@@ -1,0 +1,22 @@
+namespace mstp_trial
+
+test "the NPDU of a BACnet/IP frame is what goes on the trunk" {
+    let .Some(npdu) = npdu_of([0x81, 0x0a, 0x00, 0x07, 0x01, 0x04, 0x09]) else { assert false; return }
+    assert npdu.view_of() == [0x01, 0x04, 0x09]
+}
+
+test "what is no unicast or broadcast of BACnet/IP has no NPDU for the trunk" {
+    assert npdu_of([]).is_none()
+    assert npdu_of([0x81, 0x0a, 0x00]).is_none()
+    assert npdu_of([0x82, 0x0a, 0x00, 0x05, 0x01]).is_none()
+    assert npdu_of([0x81, 0x05, 0x00, 0x05, 0x01]).is_none()
+}
+
+test "an NPDU of the trunk is framed as a unicast of BACnet/IP for the client" {
+    assert datagram_of([0x01, 0x00, 0x07]).view_of() == [0x81, 0x0a, 0x00, 0x07, 0x01, 0x00, 0x07]
+}
+
+test "a station of the trunk is an address the client can name and read back" {
+    assert station_of(address_of(5)) == 5
+    assert station_of(address_of(127)) == 127
+}

@@ -1,0 +1,93 @@
+/// What a master station of the trial does with a frame (a small part of clause 9.5): it answers a Poll For
+/// Master, sends its one waiting request when it has the token, and passes the token back to the station it
+/// came from. It does not make a token, does not poll, and knows no ring of more than two. Pure.
+namespace mstp_trial
+
+/// Data that arrived for this station.
+pub struct Delivered {
+    pub source: u8
+    pub data: Vec<u8>
+}
+
+/// What a frame leads to: the frames to send, in this order, and the data it brought.
+pub struct Reaction {
+    pub send: Vec<Vec<u8>>
+    pub delivered: Option<Delivered>
+}
+
+priv struct Request {
+    priv destination: u8
+    priv data: Vec<u8>
+}
+
+pub struct Station {
+    priv address: u8
+    priv request: Option<Request>
+    /// The station that owes a reply while this one holds the token.
+    priv awaited: Option<u8>
+}
+
+pub fn Station.new(address: u8) -> Station {
+    Station { address, request: .None, awaited: .None }
+}
+
+/// Keeps `data` for `destination` until the token comes; an earlier one that was not sent is dropped.
+pub fn Station.queue(mut station: Station, destination: u8, move data: Vec<u8>) {
+    station.request = .Some(Request { destination, data })
+}
+
+pub fn Station.is_waiting_for_reply(station: Station) -> bool {
+    station.awaited.is_some()
+}
+
+/// The reply did not come in time: the token to pass, or `.None` when none was awaited.
+pub fn Station.give_up_reply(mut station: Station) -> Option<Vec<u8>> {
+    let .Some(holder) = station.awaited else { return .None }
+    station.awaited = .None
+    .Some(station.token_to(holder))
+}
+
+pub fn Station.react(mut station: Station, frame: Frame) -> Reaction {
+    let send: Vec<Vec<u8>> = []
+    if frame.destination != station.address && frame.destination != BROADCAST {
+        return Reaction { send, delivered: .None }
+    }
+    let to_this_station = frame.destination == station.address
+    let delivered: Option<Delivered> = .None
+    if to_this_station && frame.kind == POLL_FOR_MASTER {
+        send.push(encode(REPLY_TO_POLL_FOR_MASTER, frame.source, station.address, []))
+    }
+    if to_this_station && frame.kind == TOKEN {
+        station.use_token(frame.source, mut send)
+    }
+    if frame.kind == DATA_NOT_EXPECTING_REPLY {
+        delivered = .Some(Delivered { source: frame.source, data: frame.data.clone() })
+    }
+    let is_reply = frame.kind == DATA_NOT_EXPECTING_REPLY || frame.kind == REPLY_POSTPONED
+    if to_this_station && is_reply && station.awaited is .Some(holder) && holder == frame.source {
+        station.awaited = .None
+        send.push(station.token_to(holder))
+    }
+    Reaction { send, delivered }
+}
+
+priv fn Station.token_to(station: Station, destination: u8) -> Vec<u8> {
+    encode(TOKEN, destination, station.address, [])
+}
+
+/// The waiting request, or else the token handed back to `from`. After a broadcast, which no one answers,
+/// the token follows at once.
+priv fn Station.use_token(mut station: Station, from: u8, mut send: Vec<Vec<u8>>) {
+    let waiting = std.mem.take(mut station.request)
+    let .Some(request) = move waiting else {
+        send.push(station.token_to(from))
+        return
+    }
+    if request.destination == BROADCAST {
+        send.push(encode(DATA_NOT_EXPECTING_REPLY, BROADCAST, station.address, request.data.view_of()))
+        send.push(station.token_to(from))
+        return
+    }
+    station.awaited = .Some(request.destination)
+    send.push(encode(DATA_EXPECTING_REPLY, request.destination, station.address, request.data.view_of()))
+}

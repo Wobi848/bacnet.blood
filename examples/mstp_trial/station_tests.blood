@@ -1,0 +1,78 @@
+namespace mstp_trial
+
+fn frame_of(kind: u8, destination: u8, source: u8, move data: Vec<u8>) -> Frame {
+    Frame { kind, destination, source, data }
+}
+
+test "a Poll For Master to this station is answered at once" {
+    let station = Station.new(6)
+    let reaction = station.react(frame_of(POLL_FOR_MASTER, 6, 5, []))
+    assert reaction.send.len() == 1
+    assert reaction.send[0].view_of() == encode(REPLY_TO_POLL_FOR_MASTER, 5, 6, []).view_of()
+    assert reaction.delivered.is_none()
+}
+
+test "a frame to another station is not answered" {
+    let station = Station.new(6)
+    assert station.react(frame_of(POLL_FOR_MASTER, 7, 5, [])).send.is_empty()
+    assert station.react(frame_of(TOKEN, 7, 5, [])).send.is_empty()
+}
+
+test "a token is passed back when there is nothing to send" {
+    let station = Station.new(6)
+    let reaction = station.react(frame_of(TOKEN, 6, 5, []))
+    assert reaction.send.len() == 1
+    assert reaction.send[0].view_of() == encode(TOKEN, 5, 6, []).view_of()
+}
+
+test "with the token a waiting request is sent and the token kept until the reply" {
+    let station = Station.new(6)
+    station.queue(5, [1, 4, 9])
+    let asked = station.react(frame_of(TOKEN, 6, 5, []))
+    assert asked.send.len() == 1
+    assert asked.send[0].view_of() == encode(DATA_EXPECTING_REPLY, 5, 6, [1, 4, 9]).view_of()
+    assert station.is_waiting_for_reply()
+    let answered = station.react(frame_of(DATA_NOT_EXPECTING_REPLY, 6, 5, [1, 0, 7]))
+    assert answered.send.len() == 1
+    assert answered.send[0].view_of() == encode(TOKEN, 5, 6, []).view_of()
+    let .Some(delivered) = answered.delivered else { assert false; return }
+    assert delivered.source == 5
+    assert delivered.data.view_of() == [1, 0, 7]
+    assert !station.is_waiting_for_reply()
+}
+
+test "a postponed reply ends the wait, and the answer is taken when it comes" {
+    let station = Station.new(6)
+    station.queue(5, [1, 4, 9])
+    let _ = station.react(frame_of(TOKEN, 6, 5, []))
+    let postponed = station.react(frame_of(REPLY_POSTPONED, 6, 5, []))
+    assert postponed.send[0].view_of() == encode(TOKEN, 5, 6, []).view_of()
+    assert postponed.delivered.is_none()
+    assert station.react(frame_of(DATA_NOT_EXPECTING_REPLY, 6, 5, [1, 0, 7])).delivered.is_some()
+}
+
+test "a reply that does not come is given up and the token passed" {
+    let station = Station.new(6)
+    station.queue(5, [1, 4, 9])
+    let _ = station.react(frame_of(TOKEN, 6, 5, []))
+    let .Some(token) = station.give_up_reply() else { assert false; return }
+    assert token.view_of() == encode(TOKEN, 5, 6, []).view_of()
+    assert station.give_up_reply().is_none()
+}
+
+test "a broadcast of data is delivered and nothing is sent" {
+    let station = Station.new(6)
+    let reaction = station.react(frame_of(DATA_NOT_EXPECTING_REPLY, BROADCAST, 5, [1, 0]))
+    assert reaction.send.is_empty()
+    assert reaction.delivered.is_some()
+}
+
+test "a waiting broadcast goes out without expecting a reply and the token follows it" {
+    let station = Station.new(6)
+    station.queue(BROADCAST, [1, 0, 8])
+    let reaction = station.react(frame_of(TOKEN, 6, 5, []))
+    assert reaction.send.len() == 2
+    assert reaction.send[0].view_of() == encode(DATA_NOT_EXPECTING_REPLY, BROADCAST, 6, [1, 0, 8]).view_of()
+    assert reaction.send[1].view_of() == encode(TOKEN, 5, 6, []).view_of()
+    assert !station.is_waiting_for_reply()
+}
