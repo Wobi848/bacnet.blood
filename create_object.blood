@@ -38,7 +38,7 @@ pub fn Client.create_object(mut client: Client, device: Device, object: NewObjec
             if !is_the_object_asked_for(object, made) { fail unasked_answer() }
             CreateOutcome.Created(made)
         }
-        .CreateRefused { error, element } => CreateOutcome.Refused { error, value: if element >= 1 && element <= count { .Some(element.to_u32()) } else { .None } }
+        .ElementRefused { error, element } => CreateOutcome.Refused { error, value: if element >= 1 && element <= count { .Some(element.to_u32()) } else { .None } }
         .Failed(Error.NoAnswer) => CreateOutcome.Unconfirmed
         .Failed(error) => fail error
         _ => fail unasked_answer()

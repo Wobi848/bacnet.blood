@@ -5,7 +5,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000
 /// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
 const MAX_WAIT_SECONDS: u64 = 3600
 
-/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates`, `write-file`, `restart`, `silence`, `wake`, `object create` and `object delete` are told to, and only with `--yes`.
+/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates`, `write-file`, `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove` are told to, and only with `--yes`.
 @derive(cli.Command)
 pub enum Command {
     /// List the devices that answer a bacnet.search
@@ -380,6 +380,8 @@ pub enum Command {
     }
     /// Make (CreateObject) or delete (DeleteObject) an object of a device; sends only with --yes
     Object(ObjectCommand)
+    /// Add or remove elements of a list property (AddListElement, RemoveListElement); sends only with --yes
+    List(ListCommand)
     /// List the objects of the device at an address, with name and present value
     Read {
         @cli.Command(positional: true, help: "IP address of the device")

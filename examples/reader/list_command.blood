@@ -1,0 +1,45 @@
+/// The words of `bacnet_reader list`.
+namespace bacnet_reader
+
+/// Add or remove elements of a list property
+@derive(cli.Command)
+pub enum ListCommand {
+    /// Add elements to a list property (AddListElement); sends only with --yes
+    Add {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The object, TYPE,INSTANCE")
+        object: str
+        @cli.Command(positional: true, help: "The list property, a name (alarm-values) or a number")
+        property: str
+        @cli.Command(positional: true, help: "Elements, KIND:VALUE (unsigned:2); of date-list a date (*-12-25) or a range (2026-12-24..2027-01-02)")
+        elements: Vec<str>
+        @cli.Command(help: "The element of an array of lists")
+        index: Option<u32>
+        @cli.Command(help: "Really send it. Without it nothing is changed: the command says what it would send")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+    /// Remove elements from a list property (RemoveListElement); sends only with --yes
+    Remove {
+        @cli.Command(positional: true, help: "IP address of the device")
+        address: str
+        @cli.Command(positional: true, help: "The object, TYPE,INSTANCE")
+        object: str
+        @cli.Command(positional: true, help: "The list property, a name (alarm-values) or a number")
+        property: str
+        @cli.Command(positional: true, help: "Elements, KIND:VALUE (unsigned:2); of date-list a date (*-12-25) or a range (2026-12-24..2027-01-02)")
+        elements: Vec<str>
+        @cli.Command(help: "The element of an array of lists")
+        index: Option<u32>
+        @cli.Command(help: "Really send it. Without it nothing is changed: the command says what it would send")
+        yes: bool
+        @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+        bind: str
+        @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+        port: u16
+    }
+}

@@ -35,7 +35,7 @@ priv enum Reply {
     /// The object that a CreateObject made.
     Created(ObjectId)
     /// A CreateObject that the device refused; `element` is what it says of the first failed initial value.
-    CreateRefused { error: Error, element: u64 }
+    ElementRefused { error: Error, element: u64 }
     Failed(Error)
 }
 
@@ -65,7 +65,7 @@ priv enum Request {
     /// An AcknowledgeAlarm, with the parameters that `acknowledge_parameters` made of it.
     Acknowledge(Vec<u8>)
     /// A service that acts on the device as a whole (ReinitializeDevice, DeviceCommunicationControl, CreateObject,
-    /// DeleteObject), with its parameters.
+    /// DeleteObject, AddListElement, RemoveListElement), with its parameters.
     Manage { service: u8, parameters: Vec<u8> }
 }
 
@@ -75,7 +75,7 @@ priv fn outcome_of(move reply: Reply) -> Outcome {
         .Values(values) => .Values(values)
         .Failed(error) => .Failed(error)
         .Many(_) => .Failed(unasked_answer())
-        .Done | .Page(_) | .File(_) | .Events(_) | .Stopped { .. } | .Created(_) | .CreateRefused { .. } => .Failed(unasked_answer())
+        .Done | .Page(_) | .File(_) | .Events(_) | .Stopped { .. } | .Created(_) | .ElementRefused { .. } => .Failed(unasked_answer())
     }
 }
 
@@ -289,7 +289,8 @@ priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> O
         .SimpleAck { invoke: answered, service } if answered == invoke && service == ACKNOWLEDGE_ALARM && request is .Acknowledge(_) => .Some(Reply.Done)
         .SimpleAck { invoke: answered, service } if answered == invoke && request is .Manage { service: asked, .. } && service == asked => .Some(Reply.Done)
         .Created { invoke: answered, object } if answered == invoke && request.creates() => .Some(Reply.Created(object))
-        .CreateError { invoke: answered, class, code, element } if answered == invoke && request.creates() => .Some(Reply.CreateRefused { error: Error.Device { class, code }, element })
+        .CreateError { invoke: answered, class, code, element } if answered == invoke && request.creates() => .Some(Reply.ElementRefused { error: Error.Device { class, code }, element })
+        .ListError { invoke: answered, class, code, element } if answered == invoke && request.changes_list() => .Some(Reply.ElementRefused { error: Error.Device { class, code }, element })
         .EventInformation { invoke: answered, page } if answered == invoke && request is .EventInformation(_) => .Some(Reply.Events(page))
         .AlarmSummary { invoke: answered, entries } if answered == invoke && request is .AlarmSummary => .Some(Reply.Events(EventPage { entries, more_events: false }))
         .Range { invoke: answered, object, property, index, page } if answered == invoke && request.asks_range(object, property, index) => .Some(Reply.Page(page))
@@ -304,6 +305,10 @@ priv fn Request.reply_to(request: Request, invoke: u8, move answer: Answer) -> O
 
 priv fn Request.creates(request: Request) -> bool {
     request is .Manage { service, .. } && service == CREATE_OBJECT
+}
+
+priv fn Request.changes_list(request: Request) -> bool {
+    request is .Manage { service, .. } && (service == ADD_LIST_ELEMENT || service == REMOVE_LIST_ELEMENT)
 }
 
 /// Each file service has an answer of its own.

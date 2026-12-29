@@ -41,6 +41,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             .Wake { address, password, yes, bind, port } => return carry_out_order(.Wake, Link { address, bind, port }, password, yes)?
             .Object(.Create { address, object, values, yes, bind, port }) => return create_object_command(Link { address, bind, port }, object, values, yes)?
             .Object(.Delete { address, object, yes, bind, port }) => return delete_object_command(Link { address, bind, port }, object, yes)?
+            .List(.Add { address, object, property, elements, index, yes, bind, port }) => return change_list_command(Link { address, bind, port }, ListChange { adding: true, object, property, index, items: elements }, yes)?
+            .List(.Remove { address, object, property, elements, index, yes, bind, port }) => return change_list_command(Link { address, bind, port }, ListChange { adding: false, object, property, index, items: elements }, yes)?
             .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, bind, port, batch, one_by_one, max_apdu)?
         }
         0

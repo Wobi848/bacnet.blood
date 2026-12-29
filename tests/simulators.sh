@@ -21,7 +21,8 @@
 #   tests/files.sh     reading and writing the file of both reference devices (AtomicReadFile, AtomicWriteFile),
 #                      compared octet by octet with what bacnetio reads; the files are put back
 #   tests/managing.sh  restarting and silencing both reference devices (ReinitializeDevice, DeviceCommunicationControl),
-#                      read by bacnetio; both are left talking
+#                      read by bacnetio; both are left talking. Objects created and deleted, list elements added and
+#                      removed at the plant
 #   tests/cov.sh       subscriptions (SubscribeCOV) with both reference devices: changes are reported, the
 #                      subscription is renewed and cancelled; one property (SubscribeCOVProperty) at the plant, and the
 #                      refusal of bacnet-stack
