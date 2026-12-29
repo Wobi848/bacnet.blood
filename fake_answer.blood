@@ -22,7 +22,7 @@ priv fn frame_for_client(apdu: [u8]) -> Vec<u8> {
 /// The I-Am of a device, with the largest APDU it takes.
 priv fn i_am_frame(device: FakeDevice) -> Vec<u8> {
     let apdu: Vec<u8> = [0x10, 0x00]
-    apdu.push_bytes(value_octets([Value.Object(device.id), Value.Unsigned(apdu_limit(device)), Value.Enumerated(SEGMENTED_BOTH), Value.Unsigned(FAKE_VENDOR)]).view_of())
+    apdu.push_bytes(value_octets([Value.Object(device.id), Value.Unsigned(apdu_limit(device)), Value.Enumerated(SEGMENTED_TRANSMIT), Value.Unsigned(FAKE_VENDOR)]).view_of())
     frame_for_client(apdu.view_of())
 }
 

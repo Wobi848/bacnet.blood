@@ -65,6 +65,7 @@ pub fn Fake.close(move fake: Fake) {
 /// are added (`Device.address` says which). The device handle is what the client's calls take.
 pub fn Fake.add_device(fake: Fake, instance: u32, name: str) -> Device fails { Error } {
     let id = ObjectId.new(DEVICE_TYPE, instance) catch { _ => fail Error.OutOfRange }
+    if id == ANY_DEVICE { fail Error.OutOfRange }
     std.sync.Shared.with_mutex<FakeState, Result<Device, Error>>(fake.state) { mut state =>
         if state.devices.len() >= MAX_FAKE_DEVICES { return .Err(Error.OutOfRange) }
         for known in state.devices { if known.id == id { return .Err(Error.OutOfRange) } }
@@ -146,14 +147,15 @@ pub fn Fake.set_property(fake: Fake, device: Device, object: ObjectId, property:
 /// (for example class 2, code 27: read-access-denied).
 pub fn Fake.refuse(fake: Fake, device: Device, object: ObjectId, property: u32, class: u64, code: u64) fails { Error } {
     add_to_device(fake, device) { mut held =>
+        if object_index(held, object) is .None { return .Err(Error.OutOfRange) }
         held.refusals.push(Refusal { object, property, class, code })
         .Ok(())
     }?
 }
 
-/// How the device behaves from now on. A `SmallApdu` below 50 octets is `Error.OutOfRange`.
+/// How the device behaves from now on. A `SmallApdu` below 50 or above 1476 octets is `Error.OutOfRange`.
 pub fn Fake.set_behaviour(fake: Fake, device: Device, behaviour: Behaviour) fails { Error } {
-    if behaviour is .SmallApdu(octets) && octets < MIN_APDU_OCTETS { fail Error.OutOfRange }
+    if behaviour is .SmallApdu(octets) && (octets < MIN_APDU_OCTETS || octets > MAX_APDU_OCTETS) { fail Error.OutOfRange }
     add_to_device(fake, device) { mut held =>
         held.behaviour = behaviour
         .Ok(())

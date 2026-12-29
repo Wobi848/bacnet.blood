@@ -8,6 +8,7 @@ pub const PROPERTY_PRIORITY_ARRAY: u32 = 87
 pub const PROPERTY_RELINQUISH_DEFAULT: u32 = 104
 priv const PRIORITY_SLOTS: u64 = 16
 priv const PROPERTY_SEGMENTATION_SUPPORTED: u32 = 107
+priv const PROPERTY_STATE_TEXT: u32 = 110
 priv const ERROR_CODE_UNKNOWN_OBJECT: u64 = 31
 priv const ERROR_CODE_INVALID_DATA_TYPE: u64 = 9
 priv const ERROR_CODE_VALUE_OUT_OF_RANGE: u64 = 37
@@ -18,8 +19,9 @@ priv const ERROR_CODE_INVALID_ARRAY_INDEX: u64 = 42
 priv const ANALOG_INPUT_TYPE: u32 = 0
 priv const BINARY_INPUT_TYPE: u32 = 3
 priv const MULTI_STATE_INPUT_TYPE: u32 = 13
-/// The octet that stands for "segmentation supported both ways" in a device's I-Am and its device object.
-priv const SEGMENTED_BOTH: u64 = 0
+/// The octet that stands for "segmented-transmit" in a device's I-Am and its device object: the devices of the fake
+/// send answers in segments and take no segmented request.
+priv const SEGMENTED_TRANSMIT: u64 = 1
 /// The vendor identifier the devices of the fake name in their I-Am.
 priv const FAKE_VENDOR: u64 = 15
 
@@ -156,7 +158,7 @@ priv fn all_values(device: FakeDevice, object: FakeObject, number: u32) -> Optio
         return .Some(listed)
     }
     if number == PROPERTY_MAX_APDU_LENGTH_ACCEPTED && is_device { return .Some([Value.Unsigned(apdu_limit(device))]) }
-    if number == PROPERTY_SEGMENTATION_SUPPORTED && is_device { return .Some([Value.Enumerated(SEGMENTED_BOTH)]) }
+    if number == PROPERTY_SEGMENTATION_SUPPORTED && is_device { return .Some([Value.Enumerated(SEGMENTED_TRANSMIT)]) }
     if object.held is .Some(held) {
         if number == PROPERTY_PRIORITY_ARRAY { return .Some(held.clone()) }
         if number == PROPERTY_PRESENT_VALUE { return .Some(effective_value(object, held)) }
@@ -164,8 +166,10 @@ priv fn all_values(device: FakeDevice, object: FakeObject, number: u32) -> Optio
     property_values(object, number)
 }
 
-priv fn is_array(object: FakeObject, number: u32) -> bool {
-    number == PROPERTY_PRIORITY_ARRAY || (number == PROPERTY_OBJECT_LIST && object.id.kind() == DEVICE_TYPE)
+/// Whether a property is an array, read by index (0 is its length): the object list, the priority array and the state texts.
+/// Other arrays of the standard (the weekly schedule, the event time stamps and the like) are not known to the fake.
+priv fn is_array(number: u32) -> bool {
+    number == PROPERTY_PRIORITY_ARRAY || number == PROPERTY_OBJECT_LIST || number == PROPERTY_STATE_TEXT
 }
 
 /// What the device answers to a read of `number` of `asked`, of one element of it with `index`.
@@ -181,7 +185,7 @@ priv fn fake_read(device: FakeDevice, asked: ObjectId, number: u32, index: Optio
         return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_UNKNOWN_PROPERTY }
     }
     let .Some(element) = index else { return .Values(values) }
-    if !is_array(object, number) { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_NOT_AN_ARRAY } }
+    if !is_array(number) { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_NOT_AN_ARRAY } }
     if element == 0 { return .Values([Value.Unsigned(values.len())]) }
     if element.to_u64() > values.len() { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_INVALID_ARRAY_INDEX } }
     .Values([values[element.to_u64() - 1].clone()])
@@ -203,7 +207,7 @@ priv fn fake_write(mut device: FakeDevice, asked: ObjectId, number: u32, index: 
     }
     let .Some(current) = all_values(device, object, number) else { return denied(ERROR_CODE_UNKNOWN_PROPERTY) }
     if (try check_writable(values)) is .Err(_) { return denied(ERROR_CODE_INVALID_DATA_TYPE) }
-    if index is .Some(_) { return denied(if is_array(object, number) { ERROR_CODE_WRITE_ACCESS_DENIED } else { ERROR_CODE_NOT_AN_ARRAY }) }
+    if index is .Some(_) { return denied(if is_array(number) { ERROR_CODE_WRITE_ACCESS_DENIED } else { ERROR_CODE_NOT_AN_ARRAY }) }
     if object.held is .Some(_) && number == PROPERTY_PRESENT_VALUE { return command(mut device, position, values, priority) }
     if number == PROPERTY_OBJECT_NAME && values.len() == 1 && values[0] is .Text(name) {
         device.objects[position].name = name.clone()
