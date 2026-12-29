@@ -57,10 +57,14 @@ priv enum Asked {
     Subscribe(ServedSubscribe)
     /// The SimpleACK of a confirmed COV notification.
     NotificationAcknowledged
+    /// An Error, Reject or Abort that answers what has this invoke ID, the device's confirmed notification.
+    NotificationRefused
     /// The client has the segments up to `sequence` of the answer to `invoke`.
     SegmentAcknowledged { sequence: u64 }
     /// A confirmed request for a service that is not read here.
     Unrecognized { service: u8 }
+    /// A confirmed request whose parameters cannot be read; only from `read_served_request`.
+    Unreadable
     /// A segment of a confirmed request: nothing is put together.
     SegmentedRequest
     /// Anything else (another unconfirmed service, a network message, a Who-Has for a name that cannot be read).
@@ -86,13 +90,22 @@ priv struct ServedRequest {
 
 /// The request in `frame`, or `.None` for a frame that cannot be read: a device drops what it does not understand.
 priv fn read_request(frame: [u8]) -> Option<ServedRequest> {
-    match try take_request(frame) {
+    match try take_request(frame, false) {
         .Ok(request) => .Some(request)
         .Err(_) => .None
     }
 }
 
-priv fn take_request(frame: [u8]) -> ServedRequest fails { BadMessage } {
+/// As `read_request`, but a confirmed request whose parameters cannot be read is `Asked.Unreadable`, so that a server can
+/// reject it.
+priv fn read_served_request(frame: [u8]) -> Option<ServedRequest> {
+    match try take_request(frame, true) {
+        .Ok(request) => .Some(request)
+        .Err(_) => .None
+    }
+}
+
+priv fn take_request(frame: [u8], keeps_unreadable: bool) -> ServedRequest fails { BadMessage } {
     let at: u64 = 0
     if take_number(frame, mut at, 1)? != BACNET_IP.to_u64() { fail BadMessage { why: "not BACnet/IP" } }
     let function = take_number(frame, mut at, 1)?.to_u8()
@@ -111,7 +124,7 @@ priv fn take_request(frame: [u8]) -> ServedRequest fails { BadMessage } {
     }
     let source: Option<Station> = if control & 0x08 != 0 { .Some(take_source(frame, mut at)?) } else { .None }
     if control & 0x20 != 0 { let _ = take(frame, mut at, 1)? }
-    let request = if control & 0x80 != 0 { other_request(network, frame.len() - at) } else { take_apdu(frame, mut at, network)? }
+    let request = if control & 0x80 != 0 { other_request(network, frame.len() - at) } else { take_apdu(frame, mut at, network, keeps_unreadable)? }
     request.source = source
     request.arrival = arrival
     request
@@ -126,7 +139,7 @@ priv fn take_source(frame: [u8], mut at: u64) -> Station fails { BadMessage } {
 }
 
 /// The request in the APDU at `at`, without where it came from.
-priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>) -> ServedRequest fails { BadMessage } {
+priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>, keeps_unreadable: bool) -> ServedRequest fails { BadMessage } {
     let start = at
     let first = take_number(frame, mut at, 1)?
     let kind = first >> 4
@@ -148,6 +161,12 @@ priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>) -> ServedReque
         if take_number(frame, mut at, 1)? != CONFIRMED_COV_NOTIFICATION.to_u64() || at != frame.len() { return other_request(network, frame.len() - start) }
         return plain_request(invoke, .NotificationAcknowledged, network, frame.len() - start)
     }
+    if kind >= 5 && kind <= 7 {
+        let invoke = take_number(frame, mut at, 1)?.to_u8()
+        // an Error names the service it answers
+        if kind == 5 && take_number(frame, mut at, 1)? != CONFIRMED_COV_NOTIFICATION.to_u64() { return other_request(network, frame.len() - start) }
+        return plain_request(invoke, .NotificationRefused, network, frame.len() - start)
+    }
     if kind == 4 {
         let invoke = take_number(frame, mut at, 1)?.to_u8()
         let sequence = take_number(frame, mut at, 1)?
@@ -159,7 +178,20 @@ priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>) -> ServedReque
     // the sequence number and the window size stand before the service of a segment
     if first & SEGMENTED_REQUEST != 0 { return plain_request(invoke, .SegmentedRequest, network, frame.len() - start) }
     let service = take_number(frame, mut at, 1)?.to_u8()
-    let asked: Asked = match service {
+    let asked: Asked = match try take_parameters(frame, mut at, service) {
+        .Ok(read) => read
+        .Err(why) => if keeps_unreadable { .Unreadable } else { fail why }
+    }
+    let request = plain_request(invoke, asked, network, frame.len() - start)
+    request.takes_segments = first & SEGMENTED_ANSWER_ACCEPTED.to_u64() != 0
+    request.client_apdu = apdu_size_of(limits)
+    request.client_segments = segment_count_of(limits)
+    request
+}
+
+/// The parameters of a confirmed request for `service`.
+priv fn take_parameters(frame: [u8], mut at: u64, service: u8) -> Asked fails { BadMessage } {
+    match service {
         READ_PROPERTY => take_read(frame, mut at)?
         READ_PROPERTY_MULTIPLE => take_read_multiple(frame, mut at)?
         WRITE_PROPERTY => take_write(frame, mut at)?
@@ -168,11 +200,6 @@ priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>) -> ServedReque
         SUBSCRIBE_COV_PROPERTY => take_subscribe(frame, mut at, true)?
         _ => .Unrecognized { service }
     }
-    let request = plain_request(invoke, asked, network, frame.len() - start)
-    request.takes_segments = first & SEGMENTED_ANSWER_ACCEPTED.to_u64() != 0
-    request.client_apdu = apdu_size_of(limits)
-    request.client_segments = segment_count_of(limits)
-    request
 }
 
 /// A request that says nothing about what its sender takes.

@@ -23,6 +23,14 @@ pub struct ServerObject {
     pub units: u64 = NO_UNITS
     /// The Description; an object without one has no such property.
     pub description: str = ""
+    /// Whether others may write the Present_Value. Anyone who reaches the port can; not for an input.
+    pub writable: bool = false
+    /// The lowest and highest value a write to a writable analog object may have; `set_value` is not bound by them.
+    pub lowest: Option<f32> = .None
+    pub highest: Option<f32> = .None
+    /// How far the present value of an analog object moves until a subscriber is told, its COV_Increment; 0 tells
+    /// every change.
+    pub cov_increment: f32 = 0.0
 }
 
 /// Whether a `Server` takes objects of this type.
@@ -45,9 +53,37 @@ priv fn check_present_value(kind: u32, value: Value) fails { Error } {
     } else if !(value is .Enumerated(state) && state <= 1) {
         fail Error.OutOfRange
     }
-    // refuses a number that is not finite
+    check_number(value)?
+}
+
+/// Refuses a number that is not finite, as `Error.Unwritable`.
+priv fn check_number(value: Value) fails { Error } {
     let scratch = std.bytes.Bytes.new()
     push_value(mut scratch, value)?
+}
+
+/// Whether what `object` says about being written and followed makes sense.
+priv fn check_written(object: ServerObject) fails { Error } {
+    let kind = object.id.kind()
+    let is_input = kind == ANALOG_INPUT_TYPE || kind == BINARY_INPUT_TYPE
+    if object.writable && is_input { fail Error.OutOfRange }
+    check_number(.Real(object.cov_increment))?
+    if object.cov_increment < 0.0 || (object.cov_increment != 0.0 && !is_analog_type(kind)) { fail Error.OutOfRange }
+    if object.lowest is .None && object.highest is .None { return }
+    if !object.writable || !is_analog_type(kind) { fail Error.OutOfRange }
+    if object.lowest is .Some(lowest) { check_number(.Real(lowest))? }
+    if object.highest is .Some(highest) { check_number(.Real(highest))? }
+    if object.lowest is .Some(lowest) && object.highest is .Some(highest) && lowest > highest { fail Error.OutOfRange }
+    if object.present_value is .Real(number) && !is_within(object, number) { fail Error.OutOfRange }
+}
+
+/// The present value of an object with the priority array `commands`: what its highest command says, and without one
+/// (or without an array) its own.
+priv fn commanded_value(object: ServerObject, commands: Vec<Value>) -> Value {
+    for command in commands {
+        if !(command is .Null) { return command.clone() }
+    }
+    object.present_value.clone()
 }
 
 /// The properties a type has, those the standard requires of it and the others this object has.
@@ -66,28 +102,30 @@ priv fn object_property_numbers(object: ServerObject) -> PropertyNumbers {
         required.push(PROPERTY_RELINQUISH_DEFAULT)
     }
     let optional: Vec<u32> = if object.description.is_empty() { [] } else { [PROPERTY_DESCRIPTION] }
+    if is_analog_type(kind) { optional.push(PROPERTY_COV_INCREMENT) }
     PropertyNumbers { required, optional }
 }
 
 /// The values of a property of an object, or `.None` when it has no such property. The property list is not here:
 /// it is the same for every object (`listed_properties`).
-priv fn object_value(object: ServerObject, property: u32) -> Option<Vec<Value>> {
+priv fn object_value(object: ServerObject, commands: Vec<Value>, property: u32) -> Option<Vec<Value>> {
     let numbers = object_property_numbers(object)
     if !numbers.required.contains(property) && !numbers.optional.contains(property) { return .None }
     let value: Vec<Value> = match property {
         PROPERTY_OBJECT_IDENTIFIER => [Value.Object(object.id)]
         PROPERTY_OBJECT_NAME => [Value.Text(object.name.clone())]
         PROPERTY_OBJECT_TYPE => [Value.Enumerated(object.id.kind().to_u64())]
-        PROPERTY_PRESENT_VALUE => [object.present_value.clone()]
+        PROPERTY_PRESENT_VALUE => [commanded_value(object, commands)]
         PROPERTY_STATUS_FLAGS => [Value.BitString { unused: 4, octets: [0] }]
         PROPERTY_EVENT_STATE => [Value.Enumerated(0)]
         PROPERTY_OUT_OF_SERVICE => [Value.Boolean(false)]
         PROPERTY_UNITS => [Value.Enumerated(object.units)]
         // polarity normal
         PROPERTY_POLARITY => [Value.Enumerated(0)]
-        PROPERTY_PRIORITY_ARRAY => [Value.Null for _ in 0..PRIORITY_SLOTS]
+        PROPERTY_PRIORITY_ARRAY => commands.clone()
         PROPERTY_RELINQUISH_DEFAULT => [object.present_value.clone()]
         PROPERTY_DESCRIPTION => [Value.Text(object.description.clone())]
+        PROPERTY_COV_INCREMENT => [Value.Real(object.cov_increment)]
         _ => return .None
     }
     .Some(value)

@@ -1,0 +1,100 @@
+/// WriteProperty at a server: what may be written, the priority array of an output, and what the program is told. A
+/// write comes from anyone who reaches the port. Pure: no `Wire`, no time.
+namespace bacnet
+
+/// The most writes that wait for the program; a further one drops the oldest.
+priv const MAX_SERVER_WRITES: u64 = 64
+priv const RESERVED_PRIORITY: u8 = 6
+
+/// A write that a `Server` accepted, as `Server.serve` hands it to the program. The object has the value already.
+pub struct ServerWrite {
+    pub object: ObjectId
+    /// What was written; `Value.Null` releases a priority of an output.
+    pub value: Value
+    /// The priority an output was written at, 1 to 16; `.None` for a value object, which has no priority array.
+    pub priority: Option<u8>
+    /// The Present_Value of the object after the write; for an output what its priority array decides.
+    pub present_value: Value
+    /// Where the request came from, for a station behind a router the router's address. Anyone can forge it.
+    pub from: std.sys.SocketAddr
+}
+
+/// The priority array of a new object: 16 empty places for an output, none for another object.
+priv fn new_commands(kind: u32) -> Vec<Value> {
+    if is_output_type(kind) { [Value.Null for _ in 0..PRIORITY_SLOTS] } else { [] }
+}
+
+/// What the object `write` asks to write takes, as the place and the priority, or the class and code of why not.
+priv fn check_write(state: ServerState, write: ServedWrite) -> Result<(u64, Option<u8>), (u64, u64)> {
+    let id = server_object_asked(state, write.object)
+    let .Some(numbers) = numbers_of(state, id) else { return .Err((ERROR_CLASS_OBJECT, ERROR_CODE_UNKNOWN_OBJECT)) }
+    let known = write.property == PROPERTY_PROPERTY_LIST || numbers.required.contains(write.property) || numbers.optional.contains(write.property)
+    if !known { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_UNKNOWN_PROPERTY)) }
+    if write.index is .Some(_) && !is_array_property(write.property) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_NOT_AN_ARRAY)) }
+    let .Some(place) = server_place(state, id) else { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED)) }
+    let object = state.objects[place].clone()
+    if write.property != PROPERTY_PRESENT_VALUE || !object.writable { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED)) }
+    let priority: Option<u8> = .None
+    if is_output_type(object.id.kind()) {
+        let level = write.priority ?? PRIORITY_SLOTS.to_u8()
+        if level == 0 || level.to_u64() > PRIORITY_SLOTS { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE)) }
+        // reserved for the minimum on and off times (clause 19.2)
+        if level == RESERVED_PRIORITY { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED)) }
+        priority = .Some(level)
+    }
+    if write.values.len() != 1 { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+    let fits = match write.values[0] {
+        // releases a priority; an object without a priority array has nothing to release
+        .Null => if priority is .Some(_) { return .Ok((place, priority)) } else { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+        .Real(number) => {
+            if !is_analog_type(object.id.kind()) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+            is_within(object, number)
+        }
+        .Enumerated(number) => {
+            if is_analog_type(object.id.kind()) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+            number <= 1
+        }
+        _ => return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE))
+    }
+    if fits { .Ok((place, priority)) } else { .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE)) }
+}
+
+/// Whether a number is finite and inside the limits of the object.
+priv fn is_within(object: ServerObject, number: f32) -> bool {
+    if !std.f32.is_finite(number) { return false }
+    if object.lowest is .Some(lowest) && number < lowest { return false }
+    if object.highest is .Some(highest) && number > highest { return false }
+    true
+}
+
+/// The answer to a WriteProperty from `from`, after the write was made and noted for the program, or refused.
+priv fn served_write_answer(mut state: ServerState, from: std.sys.SocketAddr, request: ServedRequest, write: ServedWrite) -> Vec<u8> {
+    let (place, priority) = match check_write(state, write) {
+        .Ok(found) => found
+        .Err(why) => return error_frame(request.source, request.invoke, WRITE_PROPERTY, why.0, why.1)
+    }
+    let value = write.values[0].clone()
+    if priority is .Some(level) {
+        state.commands[place][level.to_u64() - 1] = value.clone()
+    } else {
+        state.objects[place].present_value = value.clone()
+    }
+    let present_value = commanded_value(state.objects[place].clone(), state.commands[place].clone())
+    queue_write(mut state, ServerWrite { object: state.objects[place].id, value, priority, present_value, from })
+    simple_ack_frame(request.source, request.invoke, WRITE_PROPERTY)
+}
+
+priv fn queue_write(mut state: ServerState, write: ServerWrite) {
+    if state.writes.len() >= MAX_SERVER_WRITES { let _ = next_write(mut state) }
+    state.writes.push(write.clone())
+}
+
+/// The oldest write that waits for the program.
+priv fn next_write(mut state: ServerState) -> Option<ServerWrite> {
+    if state.writes.is_empty() { return .None }
+    let first = state.writes[0].clone()
+    let others: Vec<ServerWrite> = []
+    for place in 1..state.writes.len() { others.push(state.writes[place].clone()) }
+    state.writes = others
+    .Some(first)
+}

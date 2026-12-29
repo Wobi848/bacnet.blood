@@ -169,8 +169,8 @@ test "a routed request whose source address is longer than any network has is dr
 test "another service is rejected, a segmented request aborted, a request longer than the server takes rejected" {
     let server = plant_server()?
     defer Server.close(move server)
-    // WriteProperty is not served yet; DeviceCommunicationControl is not served at all
-    for apdu in [b"\x00\x05\x02\x11\x19\x01".to_vec(), b"\x00\x05\x02\x0f\x0c\x00\x80\x00\x01\x19\x55\x3e\x44\x41\xf0\x00\x00\x3f".to_vec()] {
+    // DeviceCommunicationControl and WritePropertyMultiple are not served
+    for apdu in [b"\x00\x05\x02\x11\x19\x01".to_vec(), b"\x00\x05\x02\x10\x0c\x00\x80\x00\x01\x1e\x09\x55\x2e\x44\x41\xf0\x00\x00\x2f\x1f".to_vec()] {
         assert ask(server, server_frame(0x0a, 4, apdu.view_of()).view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { invoke, reason } && invoke == 2 && reason == 9
     }
     assert ask(server, server_frame(0x0a, 4, b"\x08\x05\x03\x00\x02\x0c\x0c").view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Abort { invoke, reason } && invoke == 3 && reason == 4
@@ -215,9 +215,12 @@ priv struct LineState {
 
 layer Wire.Served(server: Server): Wire {
     let state: std.sync.Shared<std.sync.Mutex<LineState>> = std.sync.Shared.new_mutex<LineState>(LineState { inbox: [], now: 0 })
+    // what the server sends by itself arrives too
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
         std.sync.Shared.with_mutex<LineState, ()>(state) { mut line =>
-            if (to == address_of(5) || to == address_of(255)) && ask_at(server, address_of(10), frame, line.now) is .Some(sent) {
+            if to == address_of(10) {
+                line.inbox.push(Datagram { from: address_of(5), frame: frame.to_vec() })
+            } else if (to == address_of(5) || to == address_of(255)) && ask_at(server, address_of(10), frame, line.now) is .Some(sent) {
                 line.inbox.push(Datagram { from: address_of(5), frame: sent.frame.clone() })
             }
         }

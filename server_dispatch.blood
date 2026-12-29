@@ -21,12 +21,14 @@ priv fn is_possible_asker(state: ServerState, address: std.sys.SocketAddr) -> bo
 /// shares the network, and the notifications meant for it are left alone.
 priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [u8], now: u64, layered: bool) -> Option<Outgoing> {
     if frame.len() > MAX_SERVED_FRAME || !is_possible_asker(state, from) { return .None }
-    let .Some(request) = read_request(frame) else { return .None }
+    let .Some(request) = read_served_request(frame) else { return .None }
     // a server is no router: it is on no numbered network
     if request.network is .Some(number) && number != NETWORK_EVERYWHERE { return .None }
     if request.arrival is .Elsewhere { return .None }
     if request.source is .Some(station) && station.address.len() > MAX_SERVED_STATION_OCTETS { return .None }
     // an answer to a routed request goes to its router, which for a forwarded one is the original source
+    state.now = now
+    drop_ended(mut state, now)
     let asker = if request.arrival is .Forwarded(origin) {
         if !is_possible_asker(state, origin) { return .None }
         origin
@@ -40,23 +42,37 @@ priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [
     }
     // a confirmed request comes to one device only: never by broadcast, never through a BBMD
     if !(request.arrival is .Direct) || request.network is .Some(_) { return .None }
-    let .Some(reply) = confirmed_answer(state, request, layered) else { return .None }
-    if !rate_allows(mut state.replies, now) { return .None }
+    if request.asked is .NotificationAcknowledged || request.asked is .NotificationRefused {
+        notification_answered(mut state, from, request.source, request.invoke)
+        return .None
+    }
+    // the bound comes first: what is not answered is not done either
+    if !is_answered(request, layered) || !rate_allows(mut state.replies, now) { return .None }
+    let .Some(reply) = confirmed_answer(mut state, from, request, now, layered) else { return .None }
     .Some(Outgoing { to: from, frame: reply })
 }
 
-/// The answer to a confirmed request, or `.None` for what is not one.
-priv fn confirmed_answer(state: ServerState, request: ServedRequest, layered: bool) -> Option<Vec<u8>> {
+/// Whether the request is one the server answers. With a client beside it, the notifications are the client's.
+priv fn is_answered(request: ServedRequest, layered: bool) -> bool {
+    match request.asked {
+        .Unrecognized { service } => !(layered && (service == CONFIRMED_COV_NOTIFICATION || service == CONFIRMED_EVENT_NOTIFICATION_SERVICE))
+        .Read { .. } | .ReadMany(_) | .Write(_) | .WriteMany(_) | .Subscribe(_) | .SegmentedRequest | .Unreadable => true
+        _ => false
+    }
+}
+
+/// The answer to a confirmed request, after what it asks was done; `.None` for what is not one.
+priv fn confirmed_answer(mut state: ServerState, from: std.sys.SocketAddr, request: ServedRequest, now: u64, layered: bool) -> Option<Vec<u8>> {
+    if !is_answered(request, layered) { return .None }
     let too_long = request.apdu_octets > state.options.max_apdu
     match request.asked {
-        .Unrecognized { service } if layered && (service == CONFIRMED_COV_NOTIFICATION || service == CONFIRMED_EVENT_NOTIFICATION_SERVICE) => .None
-        .Read { .. } | .ReadMany(_) | .Write(_) | .WriteMany(_) | .Subscribe(_) | .Unrecognized { .. } | .SegmentedRequest if too_long => {
-            .Some(reject_frame(request.source, request.invoke, REJECT_REASON_BUFFER_OVERFLOW))
-        }
+        .SegmentedRequest => .Some(abort_frame(request.source, request.invoke, ABORT_REASON_SEGMENTATION_NOT_SUPPORTED))
+        _ if too_long => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_BUFFER_OVERFLOW))
         .Read { object, property, index } => .Some(read_answer(state, request, object, property, index))
         .ReadMany(specs) => .Some(read_many_answer(state, request, specs))
-        .Write(_) | .WriteMany(_) | .Subscribe(_) | .Unrecognized { .. } => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
-        .SegmentedRequest => .Some(abort_frame(request.source, request.invoke, ABORT_REASON_SEGMENTATION_NOT_SUPPORTED))
-        _ => .None
+        .Unreadable => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_OTHER))
+        .Write(write) => .Some(served_write_answer(mut state, from, request, write))
+        .Subscribe(asked) => .Some(subscribe_answer(mut state, from, request, asked, now))
+        _ => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
     }
 }

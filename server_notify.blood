@@ -1,0 +1,112 @@
+/// The COV notifications of a server: which are due, confirmed ones sent again until their SimpleACK, and when the
+/// next one is. At most one a second for a subscription. Pure: no `Wire`.
+namespace bacnet
+
+priv const NOTIFY_INTERVAL_NS: u64 = 1_000_000_000
+priv const MAX_NOTIFICATIONS_A_SECOND: u64 = 32
+priv const NOTIFY_TIMEOUT_NS: u64 = 3_000_000_000
+priv const NOTIFY_RETRIES: u64 = 3
+/// The soonest a server looks again for what a bound held back.
+priv const NOTIFY_PAUSE_NS: u64 = 50_000_000
+
+/// Whether the object moved enough from `reported`: an analog one by its COV_Increment, another at all.
+priv fn has_changed(object: ServerObject, reported: Option<Value>, value: Value) -> bool {
+    let .Some(before) = reported else { return true }
+    match value {
+        .Real(new) => {
+            let .Real(old) = before else { return true }
+            let moved = if new > old { new - old } else { old - new }
+            moved > 0.0 && moved >= object.cov_increment
+        }
+        .Enumerated(new) => !(before is .Enumerated(old) && old == new)
+        _ => true
+    }
+}
+
+/// An invoke ID that no notification waits for. There are fewer subscriptions than IDs.
+priv fn free_invoke(mut state: ServerState) -> u8 {
+    loop {
+        let id = state.next_invoke
+        state.next_invoke = id.wrapping_add(1)
+        let used = false
+        for known in state.subscriptions {
+            if known.waiting is .Some(waiting) && waiting.invoke == id { used = true }
+        }
+        if !used { return id }
+    }
+}
+
+/// The notifications to send at `now`.
+priv fn due_notifications(mut state: ServerState, now: u64) -> Vec<Outgoing> {
+    state.now = now
+    drop_ended(mut state, now)
+    let due: Vec<Outgoing> = []
+    for place in 0..state.subscriptions.len() {
+        let subscription = state.subscriptions[place].clone()
+        if subscription.waiting is .Some(waiting) {
+            if now < waiting.retry_at { continue }
+            if waiting.retries_left == 0 {
+                // given up; the next change is reported again
+                state.subscriptions[place].waiting = .None
+            } else {
+                if !rate_allows(mut state.notifications, now) { continue }
+                due.push(Outgoing { to: subscription.from, frame: waiting.frame.clone() })
+                state.subscriptions[place].waiting = .Some(CovWaiting { invoke: waiting.invoke, frame: waiting.frame.clone(), retry_at: now + NOTIFY_TIMEOUT_NS, retries_left: waiting.retries_left - 1 })
+                continue
+            }
+        }
+        if subscription.last_sent is .Some(sent) && now < sent + NOTIFY_INTERVAL_NS { continue }
+        let .Some(held) = server_place(state, subscription.object) else { continue }
+        let object = state.objects[held].clone()
+        let value = commanded_value(object, state.commands[held].clone())
+        if !has_changed(object, subscription.reported, value) { continue }
+        if !rate_allows(mut state.notifications, now) { continue }
+        let invoke: Option<u8> = if subscription.confirmed { .Some(free_invoke(mut state)) } else { .None }
+        let notification = CovNotification {
+            process: subscription.process, device: device_id(state.options), object: object.id,
+            time_remaining_s: seconds_left(subscription, now), confirmed: subscription.confirmed,
+            values: [
+                CovValue { property: PROPERTY_PRESENT_VALUE, index: .None, values: [value.clone()], priority: .None },
+                CovValue { property: PROPERTY_STATUS_FLAGS, index: .None, values: [Value.BitString { unused: 4, octets: [0] }], priority: .None },
+            ],
+        }
+        let frame = cov_notification_frame(subscription.station, invoke, notification)
+        if invoke is .Some(id) {
+            state.subscriptions[place].waiting = .Some(CovWaiting { invoke: id, frame: frame.clone(), retry_at: now + NOTIFY_TIMEOUT_NS, retries_left: NOTIFY_RETRIES })
+        }
+        state.subscriptions[place].reported = .Some(value)
+        state.subscriptions[place].last_sent = .Some(now)
+        due.push(Outgoing { to: subscription.from, frame })
+    }
+    due
+}
+
+/// The time at which `due_notifications` may have something again, when nothing else happens.
+priv fn next_wake(state: ServerState, now: u64) -> Option<u64> {
+    let wake: Option<u64> = .None
+    for subscription in state.subscriptions {
+        let at: u64 = if subscription.waiting is .Some(waiting) {
+            waiting.retry_at
+        } else {
+            let .Some(held) = server_place(state, subscription.object) else { continue }
+            let object = state.objects[held].clone()
+            if !has_changed(object, subscription.reported, commanded_value(object, state.commands[held].clone())) { continue }
+            if subscription.last_sent is .Some(sent) { sent + NOTIFY_INTERVAL_NS } else { now }
+        }
+        let soonest = if at > now + NOTIFY_PAUSE_NS { at } else { now + NOTIFY_PAUSE_NS }
+        if wake is .Some(known) && known <= soonest { continue }
+        wake = .Some(soonest)
+    }
+    wake
+}
+
+/// The subscriber answered the confirmed notification `invoke`, with a SimpleACK or by refusing it: it is not sent
+/// again.
+priv fn notification_answered(mut state: ServerState, from: std.sys.SocketAddr, station: Option<Station>, invoke: u8) {
+    for place in 0..state.subscriptions.len() {
+        let known = state.subscriptions[place].clone()
+        if known.from == from && known.station == station && known.waiting is .Some(waiting) && waiting.invoke == invoke {
+            state.subscriptions[place].waiting = .None
+        }
+    }
+}

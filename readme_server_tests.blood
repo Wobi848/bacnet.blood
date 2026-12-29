@@ -3,26 +3,29 @@ namespace bacnet
 
 // The page writes `bacnet.` before the names, as a user does.
 
-fn be_a_sensor(own: std.sys.SocketAddr, everyone: std.sys.SocketAddr, vendor: u16, rounds: u64) needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error, bacnet.ObjectIdError } {
-    let server = bacnet.Server.new(bacnet.ServerOptions { instance: 4321, name: "Boiler room", vendor_identifier: vendor, model_name: "Sensor", firmware_revision: "1", application_software_version: "1", address: own, broadcast: everyone })?
+fn be_a_thermostat(own: std.sys.SocketAddr, everyone: std.sys.SocketAddr, vendor: u16, rounds: u64) -> Vec<bacnet.ServerWrite> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error, bacnet.ObjectIdError } {
+    let server = bacnet.Server.new(bacnet.ServerOptions { instance: 4321, name: "Boiler room", vendor_identifier: vendor, model_name: "Thermostat", firmware_revision: "1", application_software_version: "1", address: own, broadcast: everyone })?
     defer bacnet.Server.close(move server)
     let temperature = bacnet.ObjectId.new(0, 1)?
-    server.add(bacnet.ServerObject { id: temperature, name: "Room temperature", present_value: .Real(21.5), units: 62 })?
+    server.add(bacnet.ServerObject { id: temperature, name: "Room temperature", present_value: .Real(21.5), units: 62, cov_increment: 0.5 })?
+    server.add(bacnet.ServerObject { id: bacnet.ObjectId.new(2, 1)?, name: "Room setpoint", present_value: .Real(21.0), units: 62, writable: true, lowest: .Some(15.0), highest: .Some(25.0) })?
     server.announce()?
+    let written: Vec<bacnet.ServerWrite> = []
     for _ in 0..rounds {
-        server.serve(1_000_000_000)?
+        if server.serve(1_000_000_000)? is .Some(write) { written.push(write.clone()) }
         server.set_value(temperature, .Real(21.7))?
     }
+    written
 }
 
-test "the sensor of docs/device.md announces itself and answers for as long as it says" {
+test "the thermostat of docs/device.md announces itself and answers for as long as it says" {
     let fake = Fake.new()
     defer Fake.close(move fake)
     let own = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, 5]), 47808)
     let everyone = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, 255]), 47808)
     provide { Wire.Fake(fake) } {
-        let served: Option<()> = try be_a_sensor(own, everyone, 260, 3)
-        assert served is .Some(_)
+        let written: Option<Vec<bacnet.ServerWrite>> = try be_a_thermostat(own, everyone, 260, 3)
+        assert written is .Some(writes) && writes.is_empty()
         assert Wire.now() == 3_000_000_000
     }
 }

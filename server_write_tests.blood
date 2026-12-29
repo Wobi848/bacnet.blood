@@ -1,0 +1,246 @@
+/// WriteProperty at a server: what is taken, what is refused and why, the priority array, and what the program is told.
+namespace bacnet
+
+/// A server with a writable analog value (limits 10 to 30), analog output, binary value and a fixed analog value.
+fn writable_server() -> Server fails { Error, ObjectIdError } {
+    let server = Server.new(server_options())?
+    errdefer Server.close(move server)
+    server.add(ServerObject { id: ObjectId.new(2, 1)?, name: "Setpoint", present_value: .Real(21.0), writable: true, lowest: .Some(10.0), highest: .Some(30.0) })?
+    server.add(ServerObject { id: ObjectId.new(1, 1)?, name: "Valve", present_value: .Real(5.0), writable: true })?
+    server.add(ServerObject { id: ObjectId.new(5, 1)?, name: "Pump", present_value: .Enumerated(0), writable: true })?
+    server.add(point(2, 2, "Fixed", .Real(1.0))?)?
+    server.add(point(0, 1, "Sensor", .Real(2.0))?)?
+    server
+}
+
+fn write_request(object: ObjectId, property: u32, index: Option<u32>, values: Vec<Value>, priority: Option<u8>) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x00, 0x05, 0x09, 0x0f]
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0x0c)
+    octets.push_u32_be(object.bits())
+    push_context_number(mut octets, 1, property)
+    if index is .Some(element) { push_context_number(mut octets, 2, element) }
+    octets.push_byte(0x3e)
+    for value in values {
+        let written = try push_value(mut octets, value)
+        assert written is .Ok(_)
+    }
+    octets.push_byte(0x3f)
+    if priority is .Some(level) { push_context_number(mut octets, 4, level.to_u32()) }
+    apdu.push_bytes(std.bytes.Bytes.into_vec(move octets).view_of())
+    server_frame(0x0a, 4, apdu.view_of())
+}
+
+/// What a write of the present value of `object` is answered: `.None` for a SimpleACK, else the error.
+fn write_of(server: Server, object: ObjectId, value: Value, priority: Option<u8>) -> Option<(u64, u64)> fails { BadMessage } {
+    answered_with(server, write_request(object, PROPERTY_PRESENT_VALUE, .None, [value.clone()], priority).view_of())?
+}
+
+fn answered_with(server: Server, frame: [u8]) -> Option<(u64, u64)> fails { BadMessage } {
+    let reply = ask(server, frame)
+    assert reply is .Some(_)
+    let sent = reply ?? Outgoing { to: address_of(0), frame: [] }
+    match parse(sent.frame.view_of())?.answer {
+        .SimpleAck { .. } => .None
+        .Error { class, code, .. } => .Some((class, code))
+        _ => .Some((999, 999))
+    }
+}
+
+fn is_now(server: Server, object: ObjectId, wanted: Value) -> bool fails { Error } {
+    value_octets([server.present_value(object)?]) == value_octets([wanted.clone()])
+}
+
+fn taken(server: Server) -> Option<ServerWrite> {
+    std.sync.Shared.with_mutex<ServerState, Option<ServerWrite>>(server.state) { mut state => next_write(mut state) }
+}
+
+test "a write of a writable value changes it and is told to the program" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    assert write_of(server, setpoint, .Real(25.0), .Some(3))? is .None
+    assert value_octets([server.present_value(setpoint)?]) == value_octets([Value.Real(25.0)])
+    let told = taken(server)
+    assert told is .Some(write) && write.object == setpoint && write.priority is .None && write.from == address_of(10)
+    assert told is .Some(write) && value_octets([write.value, write.present_value]) == value_octets([Value.Real(25.0), Value.Real(25.0)])
+    assert taken(server) is .None
+    assert write_of(server, ObjectId.new(5, 1)?, .Enumerated(1), .None)? is .None
+}
+
+test "an output takes a command at a priority, the highest wins, and Null releases it" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let valve = ObjectId.new(1, 1)?
+    assert write_of(server, valve, .Real(50.0), .None)? is .None
+    assert is_now(server, valve, .Real(50.0))?
+    assert write_of(server, valve, .Real(70.0), .Some(8))? is .None
+    assert write_of(server, valve, .Real(60.0), .Some(16))? is .None
+    assert is_now(server, valve, .Real(70.0))?
+    assert write_of(server, valve, .Null, .Some(8))? is .None
+    assert is_now(server, valve, .Real(60.0))?
+    assert write_of(server, valve, .Null, .None)? is .None
+    assert is_now(server, valve, .Real(5.0))?
+    for level in [1u64, 2, 3, 4] { let _ = taken(server) }
+    assert taken(server) is .Some(last) && last.priority == .Some(16) && last.value is .Null && value_octets([last.present_value]) == value_octets([Value.Real(5.0)])
+}
+
+test "what may not be written is refused with the reason, and nothing changes" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    let valve = ObjectId.new(1, 1)?
+    let denied: Option<(u64, u64)> = .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
+    let range: Option<(u64, u64)> = .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE))
+    let data: Option<(u64, u64)> = .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE))
+    assert write_of(server, ObjectId.new(2, 2)?, .Real(2.0), .None)? == denied
+    assert write_of(server, ObjectId.new(0, 1)?, .Real(2.0), .None)? == denied
+    assert write_of(server, ObjectId.new(8, 1001)?, .Real(2.0), .None)? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_UNKNOWN_PROPERTY))
+    assert write_of(server, ObjectId.new(2, 9)?, .Real(2.0), .None)? == .Some((ERROR_CLASS_OBJECT, ERROR_CODE_UNKNOWN_OBJECT))
+    for value in [Value.Real(9.5), .Real(30.5), .Real(std.f32.from_bits(0x7fc0_0000))] {
+        // a number that is not finite cannot be written by the encoder, so its octets are made here
+        if value is .Real(number) && !std.f32.is_finite(number) { continue }
+        assert write_of(server, setpoint, value, .None)? == range
+    }
+    assert write_of(server, setpoint, .Null, .None)? == data
+    assert write_of(server, setpoint, .Enumerated(1), .None)? == data
+    assert write_of(server, setpoint, .Double(20.0), .None)? == data
+    assert write_of(server, ObjectId.new(5, 1)?, .Enumerated(2), .None)? == range
+    assert write_of(server, ObjectId.new(5, 1)?, .Real(1.0), .None)? == data
+    assert write_of(server, valve, .Real(1.0), .Some(0))? == range
+    assert write_of(server, valve, .Real(1.0), .Some(17))? == range
+    assert answered_with(server, write_request(setpoint, PROPERTY_PRESENT_VALUE, .None, [], .None).view_of())? == data
+    assert answered_with(server, write_request(setpoint, PROPERTY_PRESENT_VALUE, .None, [.Real(20.0), .Real(21.0)], .None).view_of())? == data
+    assert answered_with(server, write_request(setpoint, PROPERTY_OBJECT_NAME, .None, [.Text("x")], .None).view_of())? == denied
+    assert answered_with(server, write_request(valve, PROPERTY_PRIORITY_ARRAY, .Some(1), [.Real(1.0)], .None).view_of())? == denied
+    assert answered_with(server, write_request(setpoint, PROPERTY_PRESENT_VALUE, .Some(1), [.Real(20.0)], .None).view_of())? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_NOT_AN_ARRAY))
+    assert answered_with(server, write_request(setpoint, PROPERTY_PRIORITY_ARRAY, .None, [.Null], .None).view_of())? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_UNKNOWN_PROPERTY))
+    // infinity and NaN, as anyone can put them there
+    for bits in [b"\x7f\x80\x00\x00".to_vec(), b"\x7f\xc0\x00\x00".to_vec()] {
+        let frame: Vec<u8> = [0x00, 0x05, 0x09, 0x0f, 0x0c, 0x00, 0x40, 0x00, 0x01, 0x19, 0x55, 0x3e, 0x44]
+        frame.push_bytes(bits.view_of())
+        frame.push(0x3f)
+        assert answered_with(server, server_frame(0x0a, 4, frame.view_of()).view_of())? == range
+    }
+    assert value_octets([server.present_value(setpoint)?, server.present_value(valve)?]) == value_octets([Value.Real(21.0), Value.Real(5.0)])
+    assert taken(server) is .None
+}
+
+test "a broadcast write is not done" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let frame = write_request(ObjectId.new(2, 1)?, PROPERTY_PRESENT_VALUE, .None, [.Real(25.0)], .None)
+    frame[1] = 0x0b
+    assert ask(server, frame.view_of()) is .None
+    assert taken(server) is .None
+}
+
+test "a write above the bound on replies is not done" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let frame = write_request(ObjectId.new(2, 1)?, PROPERTY_PRESENT_VALUE, .None, [.Real(25.0)], .None)
+    for _ in 0..MAX_REPLIES_A_SECOND { assert ask(server, server_frame(0x0a, 4, READ_AI1).view_of()) is .Some(_) }
+    assert ask(server, frame.view_of()) is .None
+    assert taken(server) is .None
+}
+
+test "of the writes the program does not take, the oldest are dropped" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    for place in 0..70u64 {
+        let frame = write_request(setpoint, PROPERTY_PRESENT_VALUE, .None, [.Real(10.0 + (place % 16).to_f64().to_f32())], .None)
+        assert ask_at(server, address_of(10), frame.view_of(), place * NANOS_PER_SECOND) is .Some(_)
+    }
+    let count: u64 = 0
+    let first: Option<ServerWrite> = .None
+    loop {
+        let .Some(next) = taken(server) else { break }
+        if count == 0 { first = .Some(next.clone()) }
+        count += 1
+    }
+    assert count == MAX_SERVER_WRITES
+    // the 7th write, the first six are gone
+    assert first is .Some(write) && value_octets([write.value]) == value_octets([Value.Real(16.0)])
+}
+
+test "what an object says about writing has to make sense" {
+    let server = Server.new(server_options())?
+    defer Server.close(move server)
+    let base = point(2, 1, "x", .Real(5.0))?
+    let refused: Vec<ServerObject> = [
+        ServerObject { id: ObjectId.new(0, 1)?, name: "in", present_value: .Real(1.0), writable: true }
+        ServerObject { id: ObjectId.new(3, 1)?, name: "in", present_value: .Enumerated(0), writable: true }
+        ServerObject { id: base.id, name: "x", present_value: .Real(5.0), lowest: .Some(0.0) }
+        ServerObject { id: ObjectId.new(5, 1)?, name: "b", present_value: .Enumerated(0), writable: true, highest: .Some(1.0) }
+        ServerObject { id: base.id, name: "x", present_value: .Real(5.0), writable: true, lowest: .Some(6.0) }
+        ServerObject { id: base.id, name: "x", present_value: .Real(5.0), writable: true, highest: .Some(4.0) }
+        ServerObject { id: base.id, name: "x", present_value: .Real(5.0), writable: true, lowest: .Some(9.0), highest: .Some(1.0) }
+        ServerObject { id: base.id, name: "x", present_value: .Real(5.0), cov_increment: -1.0 }
+        ServerObject { id: ObjectId.new(5, 1)?, name: "b", present_value: .Enumerated(0), cov_increment: 1.0 }
+    ]
+    for object in refused { assert (try server.add(object)) is .Err(.OutOfRange) }
+    for number in [std.f32.from_bits(0x7fc0_0000), std.f32.from_bits(0x7f80_0000)] {
+        assert (try server.add(ServerObject { id: base.id, name: "x", present_value: .Real(5.0), writable: true, highest: .Some(number) })) is .Err(_)
+        assert (try server.add(ServerObject { id: base.id, name: "x", present_value: .Real(5.0), cov_increment: number })) is .Err(_)
+    }
+}
+
+test "the device says it serves WriteProperty and SubscribeCOV" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        let services = client.read(device, device.id, 97, .None)?
+        assert services.len() == 1 && services[0] is .BitString { octets, .. } && octets[0] == 0x04 && octets[1] == 0x0b
+    }
+}
+
+test "the client writes, releases and is refused" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let valve = ObjectId.new(1, 1)?
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        assert client.write(device, valve, PROPERTY_PRESENT_VALUE, .None, [.Real(40.0)], .Some(8))? is .Accepted
+        assert value_octets(client.read(device, valve, PROPERTY_PRESENT_VALUE, .None)?) == value_octets([Value.Real(40.0)])
+        assert value_octets(client.read(device, valve, PROPERTY_PRIORITY_ARRAY, .Some(8))?) == value_octets([Value.Real(40.0)])
+        assert client.release(device, valve, 8)? is .Accepted
+        assert value_octets(client.read(device, valve, PROPERTY_PRESENT_VALUE, .None)?) == value_octets([Value.Real(5.0)])
+        let beyond: Option<WriteOutcome> = try client.write(device, ObjectId.new(2, 1)?, PROPERTY_PRESENT_VALUE, .None, [.Real(99.0)], .None)
+        assert beyond is .None
+        // serve hands the writes over at once, the oldest first
+        assert server.serve(1_000)? is .Some(first) && first.object == valve && first.value is .Real(_)
+        assert server.serve(0)? is .Some(second) && second.value is .Null
+        assert server.serve(0)? is .None
+    }
+}
+
+test "a request that cannot be read is rejected, and nothing is written" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    let whole = write_request(setpoint, PROPERTY_PRESENT_VALUE, .None, [Value.Real(25.0)], .None)
+    // each cut leaves the invoke ID and the service
+    for length in 10..whole.len() {
+        let cut = whole.view_of()[0..length].to_vec()
+        cut.put_u16_be(2, length.to_u16())
+        assert ask(server, cut.view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { .. }
+        // one that came by broadcast is not
+        cut[1] = 0x0b
+        assert ask(server, cut.view_of()) is .None
+        assert read_request(cut.view_of()) is .None
+    }
+    assert is_now(server, setpoint, .Real(21.0))? && taken(server) is .None
+}
+
+test "priority 6 is reserved for the minimum on and off times and not written" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let valve = ObjectId.new(1, 1)?
+    assert write_of(server, valve, .Real(50.0), .Some(6))? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
+    assert write_of(server, valve, .Null, .Some(6))? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
+    assert is_now(server, valve, .Real(5.0))? && taken(server) is .None
+}
