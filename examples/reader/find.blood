@@ -1,0 +1,88 @@
+/// The search commands: what a search asks, where it is sent, and the lines it prints.
+namespace bacnet_reader
+
+/// What a search asks: a range when `from` or `to` is given (the one left out is the end of all instances), and
+/// one network when `network` is.
+priv fn query_of(from: Option<u32>, to: Option<u32>, network: Option<u16>, hops: u8) -> bacnet.Query fails { bacnet.Error } {
+    let query = bacnet.Query.everyone()
+    if from is .Some(_) || to is .Some(_) {
+        query = query.in_range(bacnet.InstanceRange.new(from ?? 0, to ?? bacnet.MAX_OBJECT_INSTANCE)?)
+    }
+    if network is .Some(number) { query = query.in_network(bacnet.RemoteNetwork.new(number, hops)?) }
+    query
+}
+
+/// Where a search or a question goes and how: what `scan`, `routers` and `find` share.
+@derive(Copy)
+priv struct Search {
+    own: std.sys.Ipv4Addr
+    port: u16
+    target: std.sys.SocketAddr
+    delivery: bacnet.Delivery
+    broadcasts: bacnet.Broadcasts
+}
+
+/// The own address, the address asked and what is heard, from the options the three commands share.
+priv fn search_setup(target: Option<str>, unicast: bool, bind: str, subnet_broadcast: Option<str>, port: u16) -> Search needs { std.sys.Stdio } fails { std.Malformed } {
+    let own = std.sys.Ipv4Addr.parse(bind)?
+    let subnet: Option<std.sys.Ipv4Addr> = if subnet_broadcast is .Some(text) { .Some(std.sys.Ipv4Addr.parse(text)?) } else { .None }
+    let target_ip = if target is .Some(text) { std.sys.Ipv4Addr.parse(text)? } else { subnet ?? bacnet.LIMITED_BROADCAST }
+    let delivery: bacnet.Delivery = if unicast { .Direct } else { .Broadcast }
+    // what is heard never depends on where the search goes: a directed broadcast to another subnet
+    // is not an address of this host
+    let broadcasts: bacnet.Broadcasts = if subnet is .Some(address) { .Subnet(address) } else { .Limited }
+    if own != std.sys.Ipv4Addr.UNSPECIFIED && subnet is .None {
+        std.sys.Stdio.eprintln("bacnet_reader: with --bind, devices that answer to the subnet's broadcast address are not heard; give that address with --broadcast ADDRESS")
+    }
+    Search { own, port, target: std.sys.SocketAddr.v4(target_ip, port), delivery, broadcasts }
+}
+
+priv fn scan(search: Search, wait: u64, query: bacnet.Query) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    provide { bacnet.Wire.Udp(search.own, search.port, search.broadcasts) } {
+        let client = bacnet.Client.new()
+        let devices = bacnet.search_for(search.target, search.delivery, query, wait * NANOS_PER_SECOND)?
+        report_devices(mut client, devices)?
+    }
+}
+
+/// One tab-separated line for each router (its address and its networks, separated by commas); a rejection is a
+/// line on stderr in plain words.
+priv fn list_routers(search: Search, wait: u64, network: Option<u16>) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error } {
+    provide { bacnet.Wire.Udp(search.own, search.port, search.broadcasts) } {
+        let found = bacnet.search_routers(search.target, search.delivery, network, wait * NANOS_PER_SECOND)?
+        for router in found.routers {
+            write_row([router.address.ip().text(), std.text.join(["$number" for number in router.networks], ",")])?
+        }
+        for rejection in found.rejections { std.sys.Stdio.eprintln("bacnet_reader: ${rejection.show()}") }
+        std.sys.Stdio.eprintln("${found.routers.len()} router(s)")
+    }
+}
+
+/// What the user typed: an object when it is TYPE,INSTANCE (with a comma, so that a name like "loop 1" stays a
+/// name), else the name of one; `as_name` makes a name of it in any case.
+priv fn sought_of(text: str, as_name: bool) -> bacnet.Sought {
+    if !as_name && std.text.contains(text, ",") && bacnet.ObjectId.parse(text) is .Some(object) { return bacnet.Sought.Object(object) }
+    bacnet.Sought.Named(text.clone())
+}
+
+/// One tab-separated line for each device that has the object: its instance, address, network (empty for
+/// the own), the object and what the device calls it.
+priv fn find_object(search: Search, wait: u64, query: bacnet.Query, sought: bacnet.Sought) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, bacnet.Error } {
+    provide { bacnet.Wire.Udp(search.own, search.port, search.broadcasts) } {
+        let holders = bacnet.find_object(search.target, search.delivery, query, sought, wait * NANOS_PER_SECOND)?
+        for holder in holders {
+            let network = if holder.device.station is .Some(station) { "${station.network}" } else { "" }
+            write_row(["${holder.device.id.instance()}", holder.device.address.ip().text(), network, holder.object.show(), (holder.name ?? "").clone()])?
+        }
+        std.sys.Stdio.eprintln("${holders.len()} device(s)")
+    }
+}
+
+priv fn report_devices(mut client: bacnet.Client, devices: Vec<bacnet.Device>) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError } {
+    for listed in client.name_devices(devices)? {
+        report_problems(listed.problems)
+        let network = if listed.device.station is .Some(station) { "${station.network}" } else { "" }
+        write_row(["${listed.device.id.instance()}", (listed.name ?? "").clone(), listed.device.address.ip().text(), network])?
+    }
+    std.sys.Stdio.eprintln("${devices.len()} device(s)")
+}
