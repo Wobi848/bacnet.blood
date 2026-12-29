@@ -1,7 +1,9 @@
 # Test without a device: bacnet.Fake
 
 Part of the [README](../README.md). `bacnet.Fake` is a network in memory with simulated devices, for the tests of **your**
-program: no device, no network, no simulator, no socket and no capability (it needs nothing in `needs` and `caps`).
+program: no device, no network, no simulator, no socket and no capability (it uses nothing of `needs`; the dependency line of your
+`package.blood` still grants `.Net` and `.Clock` as in [install](install.md), because the package `bacnet` declares them for `Wire.Udp`).
+A package that depends on `bacnet` and tests with the fake only, compiled and run from a folder outside this repository, passes.
 
 **It is test equipment. It is no BACnet device and no server:** nothing listens on a port, nothing outside the process can
 reach it, and it does not follow the standard further than the requests a client of this library sends. A program that works
