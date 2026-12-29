@@ -19,7 +19,8 @@
 #   tests/clock.sh     setting the clock of both reference devices (TimeSynchronization and UTCTimeSynchronization), read back by
 #                      bacnetio
 #   tests/cov.sh       subscriptions (SubscribeCOV) with both reference devices: changes are reported, the
-#                      subscription is renewed and cancelled
+#                      subscription is renewed and cancelled; one property (SubscribeCOVProperty) at the plant, and the
+#                      refusal of bacnet-stack
 #
 # Each part writes a log of its own, shown in order when all are done; the run fails when a part does.
 # It takes about a minute and a half.

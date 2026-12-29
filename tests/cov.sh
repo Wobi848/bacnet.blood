@@ -11,6 +11,11 @@
 #   - after it ended nothing arrives at its address for a change. A watch that is killed cannot cancel: then something
 #     does arrive, which shows that the check before it can fail.
 #
+# One property (SubscribeCOVProperty), `watch --property`:
+#   - the plant: with --increment 5 a change of 2 is not reported and a larger one is, the subscription is renewed and
+#     cancelled, confirmed and unconfirmed; without an increment the change of 2 is reported;
+#   - bacnet-stack 1.8.0 does not have the service: watch says that the device rejects it, and subscribes to nothing.
+#
 # Everything runs in a network namespace of its own (`unshare -Urn`), in two: see tests/devices.sh. Only the simulators
 # are written to; there is no other device on this network.
 #
@@ -143,3 +148,46 @@ for device in "1001 47808" "3001 47811"; do
     [ "$(heard_after_the_watch "$port" 66)" -gt 0 ] || fail "device $id: nothing arrives for a subscription that was left, so the checks of the cancellation show nothing"
     echo "ok: device $id: a subscription that is not cancelled goes on"
 done
+
+# --- one property -------------------------------------------------------------------------------
+for kind in "" --unconfirmed; do
+    label="device 1001, the present value alone, ${kind:-confirmed}"
+
+    write_value 47808 11
+    start_watch 47808 --property present-value --increment 5 --lifetime 4 --seconds 9 $kind
+    write_value 47808 13
+    sleep 1
+    write_value 47808 30
+    wait_for "$work/out" "present-value=30" "$label: a change above the increment does not arrive"
+    ! grep -q "present-value=13" "$work/out" || fail "$label: a change below the increment is reported: $(cat "$work/out")"
+    sleep 6
+    write_value 47808 50
+    wait_for "$work/out" "present-value=50" "$label: no change after the first lifetime, the subscription was not renewed"
+    expect_cancelled
+    [ "$(heard_after_the_watch 47808 66)" -eq 0 ] || fail "$label: something arrives after the watch cancelled"
+    echo "ok: $label: increment kept, renewed, cancelled"
+done
+
+write_value 47808 11
+start_watch 47808 --property 85 --seconds 4
+write_value 47808 13
+wait_for "$work/out" "present-value=13" "without an increment a change of 2 does not arrive"
+expect_cancelled
+echo "ok: device 1001: the property by its number, without an increment"
+
+# refused PORT WHAT ARGS...: watch ends with code 1, writes no line and says WHAT
+refused() {
+    local port=$1 what=$2 code=0
+    shift 2
+    timeout 30 "$reader" watch "$inner_ip" "$object" --bind "$watcher_ip" --port "$port" --seconds 2 "$@" >"$work/out" 2>"$work/err" || code=$?
+    [ "$code" -eq 1 ] || fail "watch $* at port $port ended with code $code: $(cat "$work/err")"
+    [ ! -s "$work/out" ] || fail "watch $* at port $port writes a line: $(cat "$work/out")"
+    grep -q -- "$what" "$work/err" || fail "watch $* at port $port does not say '$what': $(cat "$work/err")"
+}
+
+refused 47811 "rejected the request, reason 9" --property present-value
+echo "ok: device 3001: SubscribeCOVProperty is refused with a reject"
+refused 47808 "the device refused" --property 9999
+refused 47808 "goes with --property" --increment 1
+refused 47808 "a number of 0 or more" --property present-value --increment -1
+echo "ok: an unknown property and unusable increments are refused"

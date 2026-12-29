@@ -233,12 +233,16 @@ pub enum Command {
         @cli.Command(help: "UDP port of the BACnet network", default: "47808")
         port: u16
     }
-    /// Follow the changes of one object (SubscribeCOV) until --seconds pass or Ctrl-C, then cancel the subscription
+    /// Follow the changes of one object (SubscribeCOV), or of one property of it (--property), until --seconds pass or Ctrl-C, then cancel the subscription
     Watch {
         @cli.Command(positional: true, help: "IP address of the device")
         address: str
         @cli.Command(positional: true, help: "The object: TYPE,INSTANCE with the type as a name (analog-input,1) or a number (0,1)")
         object: str
+        @cli.Command(help: "Follow only this property (SubscribeCOVProperty): its name in the standard (present-value) or its number")
+        property: Option<str>
+        @cli.Command(help: "With --property: how far the value has to move before the device reports it, 0 or more; without it the device chooses")
+        increment: Option<str>
         @cli.Command(help: "Stop after so many seconds (at most 3600); without it, at Ctrl-C")
         seconds: Option<u64>
         @cli.Command(help: "Seconds the device keeps the subscription unless it is renewed, which happens at half that time", default: "300")
@@ -334,7 +338,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
             .ScheduleDay { address, object, day, changes, yes, bind, port } => return schedule_day(Link { address, bind, port }, object, day, changes, yes)?
             .ScheduleException { address, object, changes, date, calendar, priority, position, yes, bind, port } => return schedule_exception(Link { address, bind, port }, object, changes, date, calendar, priority, position, yes)?
             .CalendarDates { address, object, dates, yes, bind, port } => return calendar_dates(Link { address, bind, port }, object, dates, yes)?
-            .Watch { address, object, seconds, lifetime, unconfirmed, bind, port } => return watch_object(address, object, seconds, lifetime, unconfirmed, bind, port)?
+            .Watch { address, object, property, increment, seconds, lifetime, unconfirmed, bind, port } => return watch_object(address, object, property, increment, seconds, lifetime, unconfirmed, bind, port)?
             .Alarms { address, bind, port } => return show_alarms(address, bind, port)?
             .Events { address, process, seconds, bind, port } => {
                 let .Some(number) = process else { return complain("--process is the process identifier of the recipient entry in the device; it is never guessed") }

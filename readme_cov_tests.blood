@@ -1,0 +1,24 @@
+/// The code of docs/cov.md about one property, compiled and run here; `readme_tests.blood` checks that the page shows
+/// it word for word.
+namespace bacnet
+
+fn follow_a_property(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.subscribe_cov_property(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None, .Some(0.5), 7, 300, true)?
+    let lines: Vec<str> = []
+    while client.next_cov(10_000_000_000)? is .Some(notification) {
+        for value in notification.values { lines.push("${notification.object.show()} ${value.property}: ${bacnet.Value.show_list(value.values)}") }
+    }
+    client.cancel_cov_property(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None, 7)?
+    lines
+}
+
+test "the property example takes what the device reports, and cancels" {
+    let log = sent_nothing()
+    provide { Wire.PropertySubscribed(.Full), Wire.Recorded(log) } {
+        let client = Client.new()
+        let followed: Option<Vec<str>> = try follow_a_property(mut client, cov_device(.Confirms), object_of(2, 5))
+        assert followed == .Some(["analog-value 5 85: 20", "analog-value 5 111: bits 0000"])
+    }
+    // the request, the SimpleACK of the notification, the cancellation
+    assert frames_sent(move log).len() == 3
+}

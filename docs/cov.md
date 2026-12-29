@@ -30,6 +30,39 @@ notifications are to be confirmed.
 - A lifetime of 0 (no end) is refused with `Error.OutOfRange`, and so is a broadcast address; nothing is sent. A program
   that dies leaves a subscription that ends with its lifetime.
 
+## One property
+
+`client.subscribe_cov_property` follows one property of an object instead of the object (SubscribeCOVProperty, clause
+13.15), and can say how far a numeric value has to move before the device reports it:
+
+```rust
+fn follow_a_property(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> Vec<str> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    client.subscribe_cov_property(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None, .Some(0.5), 7, 300, true)?
+    let lines: Vec<str> = []
+    while client.next_cov(10_000_000_000)? is .Some(notification) {
+        for value in notification.values { lines.push("${notification.object.show()} ${value.property}: ${bacnet.Value.show_list(value.values)}") }
+    }
+    client.cancel_cov_property(device, object, bacnet.PROPERTY_PRESENT_VALUE, .None, 7)?
+    lines
+}
+```
+
+The arguments after the object are the property, an array index (`.None` for the whole property), the increment
+(`.None`: the device chooses), your process number, the lifetime and whether the notifications are to be confirmed.
+What is said above about renewing, cancelling and refused calls holds here too. An increment that is not a finite
+number of 0 or more is refused with `Error.OutOfRange` before anything is sent.
+
+The notifications are those of `next_cov`. A device puts the property into them, and the status flags when the object
+has them; the library takes what it is sent, also with less or more.
+
+A notification does not say which subscription it belongs to, only the device, the object and your process number.
+While you have several of those (the object and a property, or two properties), cancelling one leaves the others
+taken, and so is what the device may still send for the cancelled one. To tell them apart, give each its own process
+number.
+
+A device without the service refuses with `Error.Rejected` (reason 9, unrecognized-service). The library does not fall
+back to `subscribe_cov`; that is your decision.
+
 ## Notifications
 
 `client.next_cov(timeout_ns)` gives the next `CovNotification` of any subscription of this client, or `.None`. It is
@@ -45,11 +78,17 @@ and may be given twice when the SimpleACK was lost.
 ## From the command line
 
 `bacnet_reader watch ADDRESS TYPE,INSTANCE` writes a line for each notification, renews at half the lifetime and cancels
-the subscription at the end: after `--seconds`, or at Ctrl-C ([reader](reader.md)).
+the subscription at the end: after `--seconds`, or at Ctrl-C ([reader](reader.md)). With `--property` (a name or a
+number) it follows that property alone, and `--increment` gives the increment.
 
 ## Limits
 
-No SubscribeCOVProperty (a chosen property or increment), no SubscribeCOVPropertyMultiple, no list of a device's
-subscriptions in typed form. The tests use the analog output of bacnetio's plant and of bacnet-stack's server
-([testing](testing.md)); routers, forwarded frames and strangers' notifications are checked in memory only. Never tried
-on real equipment.
+No SubscribeCOVPropertyMultiple, no list of a device's subscriptions in typed form. The tests use the analog output of
+bacnetio's plant and of bacnet-stack's server ([testing](testing.md)); routers, forwarded frames and strangers'
+notifications are checked in memory only. Never tried on real equipment.
+
+SubscribeCOVProperty was checked against bacnetio's plant only: the present value with an increment of 5 (a change of 2
+is not reported, a larger one is) and without one, confirmed and unconfirmed, renewal and cancellation. The status flags
+came with each notification. bacnet-stack 1.8.0 does not have the service; its refusal is checked. Not checked against
+a simulator: an array index, the object and a property of it subscribed at once, and increments of other properties
+than the present value. What the library does with the first two is tested in memory only.

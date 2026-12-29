@@ -31,8 +31,9 @@ bacnet_reader clock ADDRESS [--set "2026-11-02 06:30" | --set-utc "2026-11-02 05
 bacnet_reader trend ADDRESS TYPE,INSTANCE [--last N] [--bind IP] [--port N]
 
 # follow one object (SubscribeCOV): a line for each notification, "property=value" with the name of the property and its value in words; ends after --seconds or at Ctrl-C
-# and cancels the subscription, which it renews at half of --lifetime (seconds, default 300)
-bacnet_reader watch ADDRESS TYPE,INSTANCE [--seconds N] [--lifetime N] [--unconfirmed] [--bind IP] [--port N]
+# and cancels the subscription, which it renews at half of --lifetime (seconds, default 300); --property (a name or a number) follows only that
+# property (SubscribeCOVProperty), --increment says how far its value has to move; a device without that service refuses (docs/cov.md)
+bacnet_reader watch ADDRESS TYPE,INSTANCE [--property P [--increment X]] [--seconds N] [--lifetime N] [--unconfirmed] [--bind IP] [--port N]
 
 # list the objects of a device that are in an alarm or have one to acknowledge: object, state, since when,
 # acknowledged or not, name

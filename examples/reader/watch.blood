@@ -1,5 +1,5 @@
-/// The `watch` command: subscribes to one object (SubscribeCOV), writes a line for each notification and cancels the
-/// subscription when it ends.
+/// The `watch` command: subscribes to one object (SubscribeCOV) or, with `--property`, to one property of it
+/// (SubscribeCOVProperty), writes a line for each notification and cancels the subscription when it ends.
 namespace bacnet_reader
 
 /// The number of this program's subscription; only one program at a time can use the port of an address.
@@ -11,6 +11,9 @@ priv const SIGNAL_CHECK_NS: u64 = 200_000_000
 @derive(Copy)
 priv struct Watch {
     object: bacnet.ObjectId
+    /// The property of `--property`; `.None` for the object.
+    property: Option<u32>
+    increment: Option<f32>
     lifetime_s: u32
     confirmed: bool
     seconds: Option<u64>
@@ -26,11 +29,25 @@ priv fn notification_row(notification: bacnet.CovNotification) -> Vec<str> {
 }
 
 /// Subscribes, follows until the time is up or a signal asks to end, and cancels, also when following fails.
-priv fn watch_object(address: str, object: str, seconds: Option<u64>, lifetime_s: u32, unconfirmed: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn watch_object(address: str, object: str, property: Option<str>, increment: Option<str>, seconds: Option<u64>, lifetime_s: u32, unconfirmed: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let .Some(watched) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example analog-input,1 or 0,1") }
     if lifetime_s == 0 { return complain("--lifetime is the number of seconds the device keeps the subscription, at least 1") }
     if seconds is .Some(wanted) && wanted > MAX_WAIT_SECONDS { return complain("--seconds is at most $MAX_WAIT_SECONDS; leave it out to watch until Ctrl-C") }
-    let watch = Watch { object: watched, lifetime_s, confirmed: !unconfirmed, seconds }
+    let asked: Option<u32> = .None
+    if property is .Some(text) {
+        let .Some(number) = bacnet.property_number(text) else { return complain("--property is the name of a property (present-value) or its number") }
+        asked = .Some(number)
+    }
+    let step: Option<f32> = .None
+    if increment is .Some(text) {
+        if asked is .None { return complain("--increment goes with --property: a subscription to an object has the increment of the object") }
+        let wrong = "--increment is a number of 0 or more"
+        let number = try std.num.parse_f32(text)
+        let .Ok(value) = number else { return complain(wrong) }
+        if !(std.f32.is_finite(value) && value >= 0.0) { return complain(wrong) }
+        step = .Some(value)
+    }
+    let watch = Watch { object: watched, property: asked, increment: step, lifetime_s, confirmed: !unconfirmed, seconds }
     let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
     let own = std.sys.Ipv4Addr.parse(bind)?
     // before the subscription: from here on Ctrl-C ends the watching and no longer kills the program
@@ -39,7 +56,13 @@ priv fn watch_object(address: str, object: str, seconds: Option<u64>, lifetime_s
     provide { bacnet.Wire.Udp(own, port, .Unheard) } {
         let client = bacnet.Client.new()
         let device = client.identify(target)?
-        client.subscribe_cov(device, watch.object, COV_PROCESS, watch.lifetime_s, watch.confirmed)?
+        try {
+            subscribe(mut client, device, watch)?
+        } catch {
+            // the answer for every other command ("no object list") would be wrong here
+            bacnet.Error.Device { class, code } => return complain("the device refused: ${bacnet.Error.Device { class, code }.show()}")
+            _ => ?
+        }
         errdefer { cancel_subscription(mut client, device, watch) }
         follow(mut client, device, watch, signals)?
         if cancel_subscription(mut client, device, watch) { 0 } else { 1 }
@@ -57,7 +80,7 @@ priv fn follow(mut client: bacnet.Client, device: bacnet.Device, watch: Watch, s
         if end is .Some(at) && now >= at { return }
         if std.sys.Signals.try_recv(signals)? is .Some(_) { return }
         if now >= renew_at {
-            client.subscribe_cov(device, watch.object, COV_PROCESS, watch.lifetime_s, watch.confirmed)?
+            subscribe(mut client, device, watch)?
             renew_at = now.saturating_add(renew_after)
             continue
         }
@@ -68,10 +91,27 @@ priv fn follow(mut client: bacnet.Client, device: bacnet.Device, watch: Watch, s
     }
 }
 
+/// Subscribes, or renews the subscription, to what was asked for.
+priv fn subscribe(mut client: bacnet.Client, device: bacnet.Device, watch: Watch) needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    if watch.property is .Some(property) {
+        client.subscribe_cov_property(device, watch.object, property, .None, watch.increment, COV_PROCESS, watch.lifetime_s, watch.confirmed)?
+    } else {
+        client.subscribe_cov(device, watch.object, COV_PROCESS, watch.lifetime_s, watch.confirmed)?
+    }
+}
+
+priv fn cancel(mut client: bacnet.Client, device: bacnet.Device, watch: Watch) needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    if watch.property is .Some(property) {
+        client.cancel_cov_property(device, watch.object, property, .None, COV_PROCESS)?
+    } else {
+        client.cancel_cov(device, watch.object, COV_PROCESS)?
+    }
+}
+
 /// True when the device confirmed the end of the subscription; else a remark says what remains.
 priv fn cancel_subscription(mut client: bacnet.Client, device: bacnet.Device, watch: Watch) -> bool needs { std.sys.Stdio, bacnet.Wire } {
     try {
-        client.cancel_cov(device, watch.object, COV_PROCESS)?
+        cancel(mut client, device, watch)?
         std.sys.Stdio.eprintln("bacnet_reader: subscription cancelled")
         true
     } catch {

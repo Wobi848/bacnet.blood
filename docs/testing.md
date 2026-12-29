@@ -159,7 +159,9 @@ request or lacks the service**, so a device that does is tested in memory only (
 unconfirmed, and writes from a second address of its side. Changes must be listed, also after the first lifetime of 4
 seconds has passed (the renewal); a first notification must come once (bacnet-stack sends an unacknowledged one again);
 after `--seconds` or SIGTERM nothing may arrive at the watcher's address for a change, while after a killed watch something
-does. Notifications from strangers, routers and the other faults are covered by the unit tests (`cov_tests.blood`).
+does. With `--property` the plant must keep an increment and renew and cancel the subscription, and bacnet-stack, which
+lacks SubscribeCOVProperty, must be reported as rejecting it. Notifications from strangers, routers and the other faults are
+covered by the unit tests (`cov_tests.blood`, `cov_property_tests.blood`).
 
 `tests/alarms.sh` lists alarms with `bacnet_reader alarms` and compares them with what bacnetio's web server lists for the
 same device (its alarm list, object by object with state and acknowledgement). Bacnetio's plant refuses GetEventInformation
