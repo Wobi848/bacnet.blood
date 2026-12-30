@@ -103,7 +103,7 @@ no other machine:
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`; `tests/mstp.sh` once `mstp_check` is built, `tests/ipv6.sh` once `bacnet_reader` is built).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`; `tests/mstp.sh` once `mstp_check` and `bacnet_reader` are built, `tests/ipv6.sh` once `bacnet_reader` is built).
 
 ### The router program
 
@@ -252,7 +252,8 @@ ending segments is covered by the unit tests (`segment_tests.blood`, and the in-
 opens no other serial device. The station opens and sets its port itself; `stty` sets only the side that a hub joins. What it checks is listed at the top of the script and in [MS/TP](mstp.md#what-was-tried).
 A pty pair has two ends, so where more stations are on the trunk (`mstpcap`, `router-mstp`) or the line echoes,
 `mstp_check hub` joins the ports. The layer itself, with its faults (echo, a second station, a port that is gone or
-takes nothing), is tested in memory (`mstp/wire_tests.blood`).
+takes nothing), is tested in memory (`mstp/wire_tests.blood`). The part `reader` of the script
+runs `bacnet_reader --mstp` against `simulated_mstp`.
 
 ## The tables of names
 
