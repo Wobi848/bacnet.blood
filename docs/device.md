@@ -1,12 +1,13 @@
 # Being a device
 
 Part of the [README](../README.md). **BACnet/IP has no authentication: whoever reaches the port can read the device,
-subscribe to it, write what the program made writable and acknowledge the alarms that the program said need it.** Make nothing writable that must not be changed from the
+subscribe to it, write what the program made writable (a writable schedule then also moves the objects it writes) and acknowledge the alarms that the program said need it.** Make nothing writable that must not be changed from the
 network, and keep the port off networks you do not trust.
 
 A program offers a device and a few values with `bacnet.Server`: others find it with Who-Is and Who-Has, read it with
 ReadProperty and ReadPropertyMultiple, write it with WriteProperty and WritePropertyMultiple and follow it with
-SubscribeCOV and SubscribeCOVProperty, and its objects can report [alarms](#alarms). `examples/device`
+SubscribeCOV and SubscribeCOVProperty, its objects can report [alarms](#alarms), and it can have
+[schedules and calendars](#schedules-and-calendars). `examples/device`
 is a small program around it.
 
 ```rust
@@ -38,7 +39,8 @@ Analog Input, Output and Value take a `Value.Real`; Binary Input, Output and Val
 1 to 255 and has to be given. `state_text` is empty (the object then has no State_Text) or one text of at most 255
 octets for each state. A present value outside the states is refused by `add`, `set_value` and a write. `units` is the number of `unit_name` and matters for analog objects. `set_value` changes
 the Present_Value of an input or a value, `present_value` reads it. The present value given for an output is its
-Relinquish_Default; its priority array starts empty, and `set_value` refuses an output. A server holds 256 objects,
+Relinquish_Default; its priority array starts empty, and `set_value` refuses an output. A server holds 256 objects
+(the classes, schedules and calendars included),
 with names that are unique, the device's included.
 
 Every object has Object_Identifier, Object_Name, Object_Type, Present_Value, Status_Flags (only in-alarm can be true), Event_State
@@ -51,7 +53,8 @@ Segmentation_Supported segmented-transmit, with APDU_Segment_Timeout and Max_Seg
 
 ## Written
 
-Only the Present_Value of an object with `writable: true` is taken, never of an input. An analog object may name a
+Of these objects only the Present_Value of one with `writable: true` is taken, never of an input (for schedules and
+calendars see [below](#schedules-and-calendars)). An analog object may name a
 `lowest` and a `highest` value; a write outside them is refused (they do not bind `set_value`). There is no way to
 reject a write after the fact.
 
@@ -136,6 +139,52 @@ Alarm_Values; a class has Notification_Class, Priority, Ack_Required and Recipie
   or multi-state **output** by comparing it with a feedback value (COMMAND_FAILURE), which the server does not have: here
   an output with `alarm_values` is reported like a value object, and clients may not expect that.
 
+## Schedules and calendars
+
+`add_calendar` adds a Calendar (`ServerCalendar`), `add_schedule` a Schedule (`ServerSchedule`). **The library has no
+clock:** the program gives the local date and time with `set_time`, and only then do schedules and calendars change.
+
+```rust
+fn keep_a_timetable(server: bacnet.Server, now: bacnet.DateTime) -> Vec<bacnet.ServerScheduleWrite> fails { bacnet.Error, bacnet.ObjectIdError } {
+    let setpoint = bacnet.ObjectId.new(2, 3)?
+    server.add(bacnet.ServerObject { id: setpoint, name: "Office setpoint", present_value: .Real(17.0), units: 62 })?
+    let christmas = bacnet.CalendarEntry.Date(bacnet.CalendarDate { year: bacnet.UNSPECIFIED, month: 12, day: 25, weekday: bacnet.UNSPECIFIED })
+    server.add_calendar(bacnet.ServerCalendar { instance: 1, name: "Holidays", dates: [christmas], writable: true })?
+    let morning = bacnet.TimeValue { time: bacnet.TimeOfDay { hour: 6, minute: 0, second: 0, hundredth: 0 }, value: .Real(21.5) }
+    let evening = bacnet.TimeValue { time: bacnet.TimeOfDay { hour: 18, minute: 0, second: 0, hundredth: 0 }, value: .Real(17.0) }
+    let day: Vec<bacnet.TimeValue> = [morning, evening]
+    server.add_schedule(bacnet.ServerSchedule { instance: 1, name: "Office hours", weekly: [day.clone() for _ in 0..7], default_value: .Real(17.0), controls: [setpoint] })?
+    server.set_time(now)?
+}
+```
+
+- At each `set_time` a schedule takes the value `Schedule.value_at` says ([schedules](schedules.md)): exceptions by
+  priority, then the day of the week, then the Schedule_Default. Outside the effective period, and where the rules do
+  not decide (a range of dates that is partly wildcards, a week of the month 7 to 9), the Present_Value stays and
+  nothing is written. Before the first `set_time` it is the Schedule_Default and a Calendar is false.
+- **A schedule writes only the objects of its own server that `controls` names**, their Present_Value, when its value
+  differs from what it wrote last (and the first time, and again after it was not active): an output at
+  `priority_for_writing` (16; not 6), where a Null releases, a value object directly, where a Null does nothing. What
+  somebody else writes meanwhile stays until the schedule changes. No input can be named, and every value of the
+  schedule has to fit every named object, its limits and states included. No request changes the list, and the server
+  writes nothing into another device. `set_time` returns what was written (`ServerScheduleWrite`); those objects need
+  not be `writable`.
+- The values are Boolean, Unsigned, Signed, Real, Double, Enumerated and Null, all but Null of one type. A server holds
+  32 schedules and 32 calendars; a day or an exception holds 32 changes (each later than the one before), a schedule
+  64 exceptions and 32 objects, a calendar 64 dates. A calendar that an exception names has to be added first.
+- A schedule has Present_Value, Effective_Period, Weekly_Schedule, Exception_Schedule, Schedule_Default,
+  List_Of_Object_Property_References, Priority_For_Writing, Status_Flags, Reliability (no fault) and Out_Of_Service
+  (false); a calendar Present_Value and Date_List. Once a time was given the device has Local_Date and Local_Time:
+  the time last given, which does not run between two calls. Neither object takes a subscription.
+- **Writing** is refused (write-access-denied) unless the object has `writable: true`. Then a WriteProperty (or one of a
+  WritePropertyMultiple) takes Weekly_Schedule (whole or one day), Exception_Schedule (whole, one element, or with the
+  index 0 its length; a new element has no changes), Effective_Period, Schedule_Default, or the Date_List of a
+  calendar. Each is **taken whole or not at all**, checked as `add_schedule` checks: invalid-data-type for what cannot
+  be read or has another type, value-out-of-range for a time, date, order or value that cannot be,
+  no-space-to-write-property for more than the bounds, invalid-array-index. It takes effect at the next `set_time`.
+  `serve` hands such a write to the program with `Value.Null` as its value; read what holds now with `schedule` or
+  `calendar`, which is also how a program keeps it: **the server saves nothing**.
+
 ## Long answers
 
 An answer to ReadProperty or ReadPropertyMultiple that is longer than the requester takes in one APDU (or than
@@ -160,7 +209,7 @@ say that they take no segments and are told segmentation-not-supported.
 |---|---|
 | Who-Is, Who-Has that mean this device | I-Am, I-Have: broadcast when the request was broadcast, else to who asked; behind a router, to the router for that station |
 | ReadProperty, ReadPropertyMultiple (ALL, REQUIRED, OPTIONAL) | the values, or the error of the object or property; the device's wildcard instance is taken |
-| WriteProperty, WritePropertyMultiple | a SimpleACK, or the error ([written](#written)) |
+| WriteProperty, WritePropertyMultiple | a SimpleACK, or the error ([written](#written), [schedules](#schedules-and-calendars)) |
 | SubscribeCOV, SubscribeCOVProperty | a SimpleACK and a notification, or an error: the object or property, value-out-of-range for a lifetime or increment, resources for a full table |
 | GetEventInformation, AcknowledgeAlarm | the list, a SimpleACK, or the error ([alarms](#alarms)) |
 | a reply longer than the requester takes (or `max_apdu`) | [segments](#long-answers); without them Abort, segmentation-not-supported, and a client then reads a list by index |

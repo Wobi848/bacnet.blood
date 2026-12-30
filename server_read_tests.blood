@@ -62,7 +62,7 @@ test "the device object says what it is and can do, and the wildcard is the devi
         // who-Has 33, who-Is 34, subscribeCOVProperty 38, getEventInformation 39, acknowledgeAlarm 0
         (PROPERTY_SERVICES_SUPPORTED, .BitString { unused: 7, octets: [0x84, 0x0b, 0x80, 0x00, 0x63, 0x00] })
         // analog input, output, value, binary input, output, value, device, multi-state input, output, value, notification class
-        (PROPERTY_OBJECT_TYPES_SUPPORTED, .BitString { unused: 1, octets: [0xfc, 0x87, 0x10, 0, 0, 0, 0] })
+        (PROPERTY_OBJECT_TYPES_SUPPORTED, .BitString { unused: 1, octets: [0xfe, 0x87, 0x50, 0, 0, 0, 0] })
     ]
     for (property, value) in expected {
         assert server_read_of(server, device, property, .None)? == .Ok(value_octets([value.clone()]))

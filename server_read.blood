@@ -99,12 +99,13 @@ priv fn device_value(state: ServerState, property: u32) -> Option<Vec<Value>> {
         // bits 0 acknowledgeAlarm, 5 subscribeCOV, 12 readProperty, 14 readPropertyMultiple, 15 writeProperty,
         // 16 writePropertyMultiple, 33 who-Has, 34 who-Is, 38 subscribeCOVProperty, 39 getEventInformation, of 41
         PROPERTY_SERVICES_SUPPORTED => [Value.BitString { unused: 7, octets: [0x84, 0x0b, 0x80, 0x00, 0x63, 0x00] }]
-        // bits 0 to 5, 8, 13, 14, 15 and 19, of 55
-        PROPERTY_OBJECT_TYPES_SUPPORTED => [Value.BitString { unused: 1, octets: [0xfc, 0x87, 0x10, 0, 0, 0, 0] }]
+        // bits 0 to 6, 8, 13, 14, 15, 17 and 19, of 55
+        PROPERTY_OBJECT_TYPES_SUPPORTED => [Value.BitString { unused: 1, octets: [0xfe, 0x87, 0x50, 0, 0, 0, 0] }]
         PROPERTY_OBJECT_LIST => {
             let listed: Vec<Value> = [Value.Object(device_id(options))]
             for object in state.objects { listed.push(Value.Object(object.id)) }
             for class in state.classes { listed.push(Value.Object(class_id(class.instance))) }
+            for id in timed_ids(state) { listed.push(Value.Object(id)) }
             listed
         }
         PROPERTY_MAX_APDU_LENGTH_ACCEPTED => [Value.Unsigned(options.max_apdu)]
@@ -114,6 +115,7 @@ priv fn device_value(state: ServerState, property: u32) -> Option<Vec<Value>> {
         // the server asks for no other device
         PROPERTY_DEVICE_ADDRESS_BINDING => []
         PROPERTY_DATABASE_REVISION => [Value.Unsigned(state.revision)]
+        PROPERTY_LOCAL_DATE | PROPERTY_LOCAL_TIME => return local_clock_value(state, property)
         PROPERTY_APDU_SEGMENT_TIMEOUT if options.segmented_answers > 0 => [Value.Unsigned(options.segment_timeout_ms)]
         // no segmented request is taken: one segment is a request as a whole
         PROPERTY_MAX_SEGMENTS_ACCEPTED if options.segmented_answers > 0 => [Value.Unsigned(1)]
@@ -125,9 +127,17 @@ priv fn device_value(state: ServerState, property: u32) -> Option<Vec<Value>> {
 
 /// The properties of the object `id`, or `.None` when the server has no such object.
 priv fn numbers_of(state: ServerState, id: ObjectId) -> Option<PropertyNumbers> {
-    if id == device_id(state.options) { return .Some(device_property_numbers(state.options)) }
+    if id == device_id(state.options) {
+        let numbers = device_property_numbers(state.options)
+        // the time its schedules go by, once the program has given one
+        if state.clock is .Some(_) {
+            numbers.optional.push(PROPERTY_LOCAL_DATE)
+            numbers.optional.push(PROPERTY_LOCAL_TIME)
+        }
+        return .Some(numbers)
+    }
     if class_of(state, id) is .Some(_) { return .Some(class_property_numbers()) }
-    let .Some(place) = server_place(state, id) else { return .None }
+    let .Some(place) = server_place(state, id) else { return timed_property_numbers(state, id) }
     .Some(object_property_numbers(state.objects[place].clone()))
 }
 
@@ -145,6 +155,9 @@ priv fn server_reading(state: ServerState, asked: ObjectId, property: u32, index
     }
     if server_place(state, id) is .Some(place) && property == PROPERTY_EVENT_TIME_STAMPS && numbers.optional.contains(property) {
         return stamps_reading(time_stamp_elements(state.events[place].times), index)
+    }
+    if property != PROPERTY_PROPERTY_LIST && timed_property_numbers(state, id) is .Some(_) {
+        if timed_reading(state, id, property, index) is .Some(reading) { return reading }
     }
     let found: Option<Vec<Value>> = if property == PROPERTY_PROPERTY_LIST {
         .Some(listed_properties(numbers))
@@ -186,7 +199,7 @@ priv fn reporting_value(state: ServerState, place: u64, numbers: PropertyNumbers
 }
 
 priv fn is_array_property(property: u32) -> bool {
-    property == PROPERTY_OBJECT_LIST || property == PROPERTY_PRIORITY_ARRAY || property == PROPERTY_PROPERTY_LIST || property == PROPERTY_STATE_TEXT || property == PROPERTY_PRIORITY || property == PROPERTY_EVENT_TIME_STAMPS
+    property == PROPERTY_OBJECT_LIST || property == PROPERTY_PRIORITY_ARRAY || property == PROPERTY_PROPERTY_LIST || property == PROPERTY_STATE_TEXT || property == PROPERTY_PRIORITY || property == PROPERTY_EVENT_TIME_STAMPS || property == PROPERTY_WEEKLY_SCHEDULE || property == PROPERTY_EXCEPTION_SCHEDULE
 }
 
 /// The octets of APDU the answer to `request` may have: what the requester takes, and no more than the server.

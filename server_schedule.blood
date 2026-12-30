@@ -1,0 +1,255 @@
+/// The Schedule and Calendar objects a program offers in its server: what they are, what is taken and how many. Nobody
+/// else adds one or changes the objects a schedule writes to. See docs/device.md.
+namespace bacnet
+
+/// The most schedules and the most calendars of a server; they count among its 256 objects.
+priv const MAX_SERVER_SCHEDULES: u64 = 32
+priv const MAX_SERVER_CALENDARS: u64 = 32
+/// The most changes of one day or one exception, exceptions of a schedule, dates of a calendar and objects of a
+/// schedule: what a write from the network can make a server keep.
+priv const MAX_SERVER_CHANGES: u64 = 32
+priv const MAX_SERVER_EXCEPTIONS: u64 = 64
+priv const MAX_SERVER_DATES: u64 = 64
+priv const MAX_SERVER_CONTROLS: u64 = 32
+
+priv const EVERY_DATE: CalendarDate = CalendarDate { year: 255, month: 255, day: 255, weekday: 255 }
+/// An Effective_Period without a start and an end.
+priv const ALL_DATES: DateRange = DateRange { start: EVERY_DATE, end: EVERY_DATE }
+
+/// A Calendar object of a `Server`. Its Present_Value says whether the day of the time last given to
+/// `Server.set_time` is in the dates.
+pub struct ServerCalendar {
+    pub instance: u32
+    /// Unique among the objects of the server, the device included; 1 to 255 octets.
+    pub name: str
+    pub description: str = ""
+    /// The Date_List, at most 64 entries.
+    pub dates: Vec<CalendarEntry> = []
+    /// Whether others may write the Date_List. Anyone who reaches the port can.
+    pub writable: bool = false
+}
+
+/// A Schedule object of a `Server`. Its Present_Value is what `Schedule.value_at` says at the time given to
+/// `Server.set_time`.
+pub struct ServerSchedule {
+    pub instance: u32
+    /// Unique among the objects of the server, the device included; 1 to 255 octets.
+    pub name: str
+    pub description: str = ""
+    /// The Weekly_Schedule, Monday first: seven days, or none for a week without changes. At most 32 changes a day,
+    /// each later than the one before.
+    pub weekly: Vec<Vec<TimeValue>> = []
+    /// The Exception_Schedule, at most 64. A calendar one names has to be in the server already.
+    pub exceptions: Vec<SpecialEvent> = []
+    /// The Effective_Period; every date unless said.
+    pub effective_period: DateRange = ALL_DATES
+    /// The Schedule_Default. It and the values of all changes are of one type (Null aside): Boolean, Unsigned,
+    /// Signed, Real, Double or Enumerated.
+    pub default_value: Value
+    /// The objects of this server whose Present_Value the schedule writes, at most 32; none unless the program names
+    /// them, and nobody else can. No input.
+    pub controls: Vec<ObjectId> = []
+    /// The Priority_For_Writing of the outputs among them, 1 to 16; not 6.
+    pub priority_for_writing: u8 = 16
+    /// Whether others may write the Weekly_Schedule, Exception_Schedule, Effective_Period and Schedule_Default.
+    /// Anyone who reaches the port can, and so reaches the objects the schedule writes, writable or not.
+    pub writable: bool = false
+}
+
+/// A schedule as the server holds it.
+priv struct ScheduleEntry {
+    priv given: ServerSchedule
+    /// What a read of Present_Value answers.
+    priv present: Value
+    /// What the controlled objects were last written; `.None` before the first time and while not active.
+    priv written: Option<Value>
+}
+
+/// Adds a Calendar object; it counts among the 256 objects, and a server holds 32 calendars. It fails with
+/// `Error.OutOfRange` for an instance above 4,194,302 or in use, a name that is empty, above 255 octets or in use,
+/// a description above 255 octets, more than 64 dates and a 33rd calendar, and with `Error.InvalidSchedule` for a date
+/// that cannot exist or a range that ends before it starts.
+pub fn Server.add_calendar(server: Server, calendar: ServerCalendar) fails { Error } {
+    if !is_named(calendar.instance, calendar.name, calendar.description) || calendar.dates.len() > MAX_SERVER_DATES { fail Error.OutOfRange }
+    check_dates(calendar.dates)?
+    std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
+        if state.calendars.len() >= MAX_SERVER_CALENDARS || object_count(state) >= MAX_SERVER_OBJECTS || is_name_taken(state, calendar.name) || calendar_place(state, calendar_id(calendar.instance)) is .Some(_) { return .Err(Error.OutOfRange) }
+        state.calendars.push(calendar.clone())
+        state.revision += 1
+        .Ok(())
+    }?
+}
+
+/// Adds a Schedule object; it counts among the 256 objects, and a server holds 32 schedules. It fails with
+/// `Error.OutOfRange` for an instance above 4,194,302 or in use, a name that is empty, above 255 octets or in use, a
+/// description above 255 octets, a week that has not seven days or none, more changes, exceptions or controlled objects
+/// than the bounds, a calendar or a controlled object the server does not have, an input among those, a value that one
+/// of them cannot take (docs/device.md), a priority that is not 1 to 16 or is 6, and a 33rd schedule; with
+/// `Error.InvalidSchedule` for a time, date, priority or value that `Client.write_schedule` would not send.
+pub fn Server.add_schedule(server: Server, schedule: ServerSchedule) fails { Error } {
+    if !is_named(schedule.instance, schedule.name, schedule.description) { fail Error.OutOfRange }
+    if schedule.priority_for_writing < HIGHEST_PRIORITY || schedule.priority_for_writing > LOWEST_PRIORITY || schedule.priority_for_writing == RESERVED_PRIORITY { fail Error.OutOfRange }
+    if schedule.controls.len() > MAX_SERVER_CONTROLS { fail Error.OutOfRange }
+    let given = schedule.clone()
+    if given.weekly.is_empty() { given.weekly = [[] for _ in 0..DAYS_OF_WEEK] }
+    check_schedule(given)?
+    std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
+        if state.schedules.len() >= MAX_SERVER_SCHEDULES || object_count(state) >= MAX_SERVER_OBJECTS || is_name_taken(state, given.name) || schedule_place(state, schedule_id(given.instance)) is .Some(_) { return .Err(Error.OutOfRange) }
+        for controlled in given.controls {
+            let .Some(place) = server_place(state, controlled) else { return .Err(Error.OutOfRange) }
+            if is_input_type(state.objects[place].id.kind()) { return .Err(Error.OutOfRange) }
+        }
+        if schedule_refusal(state, given) is .Some(_) { return .Err(Error.OutOfRange) }
+        state.schedules.push(ScheduleEntry { given: given.clone(), present: given.default_value.clone(), written: .None })
+        state.revision += 1
+        .Ok(())
+    }?
+}
+
+/// The schedule as it is now, with what others have written; to keep it beyond the run of the program. It fails with
+/// `Error.OutOfRange` for an instance that is no schedule of the server.
+pub fn Server.schedule(server: Server, instance: u32) -> ServerSchedule fails { Error } {
+    std.sync.Shared.with_mutex<ServerState, Result<ServerSchedule, Error>>(server.state) { mut state =>
+        for entry in state.schedules {
+            if entry.given.instance == instance { return .Ok(entry.given.clone()) }
+        }
+        .Err(Error.OutOfRange)
+    }?
+}
+
+/// The calendar as it is now, as `Server.schedule` does for a schedule.
+pub fn Server.calendar(server: Server, instance: u32) -> ServerCalendar fails { Error } {
+    std.sync.Shared.with_mutex<ServerState, Result<ServerCalendar, Error>>(server.state) { mut state =>
+        for calendar in state.calendars {
+            if calendar.instance == instance { return .Ok(calendar.clone()) }
+        }
+        .Err(Error.OutOfRange)
+    }?
+}
+
+priv fn is_named(instance: u32, name: str, description: str) -> bool {
+    instance < MAX_OBJECT_INSTANCE && !name.is_empty() && name.len() <= MAX_SERVER_TEXT && description.len() <= MAX_SERVER_TEXT
+}
+
+priv fn is_input_type(kind: u32) -> bool {
+    kind == ANALOG_INPUT_TYPE || kind == BINARY_INPUT_TYPE || kind == MULTI_STATE_INPUT_TYPE
+}
+
+/// The objects that count against the bound of a server.
+priv fn object_count(state: ServerState) -> u64 {
+    state.objects.len() + state.classes.len() + state.schedules.len() + state.calendars.len()
+}
+
+priv fn schedule_id(instance: u32) -> ObjectId {
+    ObjectId.from_bits(SCHEDULE_TYPE << 22 | instance)
+}
+
+priv fn calendar_id(instance: u32) -> ObjectId {
+    ObjectId.from_bits(CALENDAR_TYPE << 22 | instance)
+}
+
+priv fn schedule_place(state: ServerState, id: ObjectId) -> Option<u64> {
+    for place in 0..state.schedules.len() {
+        if schedule_id(state.schedules[place].given.instance) == id { return .Some(place) }
+    }
+    .None
+}
+
+priv fn calendar_place(state: ServerState, id: ObjectId) -> Option<u64> {
+    for place in 0..state.calendars.len() {
+        if calendar_id(state.calendars[place].instance) == id { return .Some(place) }
+    }
+    .None
+}
+
+/// The identifiers of the calendars and then of the schedules.
+priv fn timed_ids(state: ServerState) -> Vec<ObjectId> {
+    let ids: Vec<ObjectId> = [calendar_id(calendar.instance) for calendar in state.calendars]
+    for entry in state.schedules { ids.push(schedule_id(entry.given.instance)) }
+    ids
+}
+
+/// The name of the schedule or calendar `id`.
+priv fn timed_name(state: ServerState, id: ObjectId) -> Option<str> {
+    if schedule_place(state, id) is .Some(place) { return .Some(state.schedules[place].given.name.clone()) }
+    let .Some(place) = calendar_place(state, id) else { return .None }
+    .Some(state.calendars[place].name.clone())
+}
+
+/// The schedule as `Schedule.value_at` and the checks take it.
+priv fn as_schedule(given: ServerSchedule) -> Schedule {
+    Schedule { object: schedule_id(given.instance), effective_period: .Some(given.effective_period), weekly: given.weekly.clone(), exceptions: given.exceptions.clone(), default_value: .Some(given.default_value.clone()), controls: [], priority_for_writing: .Some(given.priority_for_writing), present_value: .None, reliability: .None, out_of_service: .None, complete: true }
+}
+
+priv fn check_dates(dates: Vec<CalendarEntry>) fails { Error } {
+    for position in 0..dates.len() {
+        if entry_fault(dates[position]) is .Some(fault) { fail spot_error(Spot { property: PROPERTY_DATE_LIST, element: .Some(position.to_u32() + 1), change: .None }, fault) }
+    }
+}
+
+/// What is wrong with a schedule by itself, without regard to the server it is in: its bounds, then what
+/// `Client.write_schedule` looks for, then the types of its values.
+priv fn check_schedule(given: ServerSchedule) fails { Error } {
+    if given.weekly.len() != DAYS_OF_WEEK || given.exceptions.len() > MAX_SERVER_EXCEPTIONS { fail Error.OutOfRange }
+    for day in given.weekly {
+        if day.len() > MAX_SERVER_CHANGES { fail Error.OutOfRange }
+    }
+    for event in given.exceptions {
+        if event.changes.len() > MAX_SERVER_CHANGES { fail Error.OutOfRange }
+    }
+    for day in 0..given.weekly.len() {
+        check_changes(given.weekly[day].clone(), Spot { property: PROPERTY_WEEKLY_SCHEDULE, element: .Some(day.to_u32() + 1), change: .None })?
+    }
+    for position in 0..given.exceptions.len() {
+        check_event(given.exceptions[position].clone(), position.to_u32() + 1)?
+    }
+    if range_fault(given.effective_period) is .Some(fault) { fail spot_error(Spot { property: PROPERTY_EFFECTIVE_PERIOD, element: .None, change: .None }, fault) }
+    let _ = change_value_octets(given.default_value, Spot { property: PROPERTY_SCHEDULE_DEFAULT, element: .None, change: .None })?
+    check_one_type(as_schedule(given))?
+    for value in scheduled_values(given) {
+        if !is_scheduled_type(value) { fail Error.OutOfRange }
+    }
+}
+
+/// Every value a schedule can take.
+priv fn scheduled_values(given: ServerSchedule) -> Vec<Value> {
+    let values: Vec<Value> = [given.default_value.clone()]
+    for day in given.weekly {
+        for change in day { values.push(change.value.clone()) }
+    }
+    for event in given.exceptions {
+        for change in event.changes { values.push(change.value.clone()) }
+    }
+    values
+}
+
+/// Texts, octets and the like are not scheduled: they would make what a schedule keeps as large as a request.
+priv fn is_scheduled_type(value: Value) -> bool {
+    value is .Null || value is .Boolean(_) || value is .Unsigned(_) || value is .Signed(_) || value is .Real(_) || value is .Double(_) || value is .Enumerated(_)
+}
+
+/// Why this server cannot take the schedule, as the class and code of the error: an exception names a calendar it does
+/// not have, or a controlled object cannot take one of the values.
+priv fn schedule_refusal(state: ServerState, given: ServerSchedule) -> Option<(u64, u64)> {
+    for event in given.exceptions {
+        if event.period is .Calendar(calendar) && calendar_place(state, calendar) is .None { return .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE)) }
+    }
+    if given.controls.is_empty() { return .None }
+    let values = scheduled_values(given)
+    for controlled in given.controls {
+        let .Some(place) = server_place(state, controlled) else { continue }
+        let kind = state.objects[place].id.kind()
+        for value in values {
+            if value is .Null { continue }
+            let typed = (value is .Real(_) && is_analog_type(kind)) || (value is .Enumerated(_) && is_binary_type(kind)) || (value is .Unsigned(_) && is_multistate_type(kind))
+            if !typed { return .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+            let fits = match value {
+                .Real(number) => is_within(state.objects[place].lowest, state.objects[place].highest, number)
+                .Enumerated(number) => number <= 1
+                _ => is_state_of(state.objects[place].number_of_states, value)
+            }
+            if !fits { return .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE)) }
+        }
+    }
+    .None
+}

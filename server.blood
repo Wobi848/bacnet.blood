@@ -63,6 +63,10 @@ priv struct ServerState {
     priv events: Vec<EventTrack>
     priv notices: Vec<EventNotice>
     priv sequence: u64
+    /// The Schedule and Calendar objects, and the last time `set_time` gave.
+    priv schedules: Vec<ScheduleEntry>
+    priv calendars: Vec<ServerCalendar>
+    priv clock: Option<DateTime>
 }
 
 /// The handle of a device. Build it with `Server.new` and `add`, answer with `serve` (or `Wire.Serving`), and end it with
@@ -80,7 +84,7 @@ pub fn Server.new(options: ServerOptions) -> Server fails { Error } {
         if text.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
     }
     if !is_apdu_size(options.max_apdu) || !are_segment_options(options) { fail Error.OutOfRange }
-    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND), commands: [], writes: [], subscriptions: [], notifications: new_rate(MAX_NOTIFICATIONS_A_SECOND), next_invoke: 0, now: 0, answers: [], segments: new_rate(MAX_SEGMENTS_A_SECOND), classes: [], events: [], notices: [], sequence: 0 }
+    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND), commands: [], writes: [], subscriptions: [], notifications: new_rate(MAX_NOTIFICATIONS_A_SECOND), next_invoke: 0, now: 0, answers: [], segments: new_rate(MAX_SEGMENTS_A_SECOND), classes: [], events: [], notices: [], sequence: 0, schedules: [], calendars: [], clock: .None }
     Server { state: std.sync.Shared.new_mutex<ServerState>(state) }
 }
 
@@ -116,7 +120,7 @@ pub fn Server.add(server: Server, object: ServerObject) fails { Error } {
     check_present_value(kind, object.present_value)?
     check_written(object)?
     std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
-        if state.objects.len() + state.classes.len() >= MAX_SERVER_OBJECTS || is_name_taken(state, object.name) || !check_alarm(state, object) { return .Err(Error.OutOfRange) }
+        if object_count(state) >= MAX_SERVER_OBJECTS || is_name_taken(state, object.name) || !check_alarm(state, object) { return .Err(Error.OutOfRange) }
         for known in state.objects {
             if known.id == object.id { return .Err(Error.OutOfRange) }
         }
@@ -145,10 +149,13 @@ pub fn Server.set_value(server: Server, object: ObjectId, value: Value) fails { 
 }
 
 /// The Present_Value of an object as others read it: for an output what its priority array decides. It fails with
-/// `Error.OutOfRange` for an object the server does not have.
+/// `Error.OutOfRange` for an object the server does not have. For a schedule or calendar it is what `set_time` made it.
 pub fn Server.present_value(server: Server, object: ObjectId) -> Value fails { Error } {
     std.sync.Shared.with_mutex<ServerState, Result<Value, Error>>(server.state) { mut state =>
-        let .Some(place) = server_place(state, object) else { return .Err(Error.OutOfRange) }
+        let .Some(place) = server_place(state, object) else {
+            let .Some(value) = timed_present_value(state, object) else { return .Err(Error.OutOfRange) }
+            return .Ok(value.clone())
+        }
         .Ok(commanded_value(state.objects[place].present_value.clone(), state.commands[place].clone()))
     }?
 }
