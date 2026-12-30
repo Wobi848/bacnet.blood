@@ -1,7 +1,8 @@
 # BACnet/IPv6: the plan for 0.6.0
 
-Part of the [roadmap](roadmap.md#060-ipv6). A design, nothing of it is built. BACnet/IPv6 is annex U of ASHRAE 135;
-what is said here about its frames is to be checked against the standard by whoever writes the code.
+Part of the [roadmap](roadmap.md#060-ipv6). A design; of it, the frames are built (task 2, `bvlc6.blood`), and nothing
+uses them yet. BACnet/IPv6 is annex U of ASHRAE 135; what is said here about its frames is to be checked against the
+standard by whoever writes the code.
 
 ## The shape: a second layer, the same frames inside
 
@@ -10,19 +11,34 @@ the client and gives to it are the BACnet/IPv4 frames (`0x81`) the library alrea
 `Mstp` of [MS/TP](mstp.md) does for a trunk. The client, the services and `parse` stay as they are, and no public name
 or signature changes.
 
+What the client sends (`bip6_of`):
+
 | Client's side (`0x81`) | On the network (`0x82`) |
 |---|---|
 | Original-Unicast-NPDU `0A` | Original-Unicast-NPDU `01`: source VMAC, destination VMAC, NPDU |
 | Original-Broadcast-NPDU `0B` | Original-Broadcast-NPDU `02`: source VMAC, NPDU; the caller's target is a multicast group |
 | Register-Foreign-Device `05` | `09`: source VMAC, time to live |
-| Delete-Foreign-Device-Table-Entry `08` | `0A`: source VMAC, 16 octets of address, port |
+| Delete-Foreign-Device-Table-Entry `08` with 18 octets (16 of address, 2 of port); the 6 octets that the client writes today are not translated (task 5) | `0A`: source VMAC, the same 18 octets |
 | Distribute-Broadcast-To-Network `09` | `0C`: source VMAC, NPDU |
-| BVLC-Result `00` | `00`: source VMAC, code; the codes differ: `0090`, `00A0`, `00C0` become `0030`, `0050`, `0060`. The IPv6 codes `0030` and `0060` (resolution refused) are dropped, never passed on |
-| an Original-Unicast-NPDU from the original source | Forwarded-NPDU `08`: VMAC, 18 octets of original address, NPDU |
 
-The last line needs no IPv6 form of the 6-octet origin: the layer puts the original address into `Datagram.from`.
-A received `02` becomes `0B`. The broadcast and foreign device tables have no function in annex U: with an IPv6 BBMD,
-`read_broadcast_table` and `read_foreign_table` fail with `Error.OutOfRange` and send nothing.
+The client sends no BVLC-Result and no Forwarded-NPDU, so neither is translated this way. The broadcast and foreign
+device tables have no function in annex U: nothing is translated for them, and with an IPv6 BBMD `read_broadcast_table`
+and `read_foreign_table` are to fail with `Error.OutOfRange` and send nothing (task 5).
+
+What arrives (`parse_bip6`, `bip4_of`):
+
+| On the network (`0x82`) | Client's side (`0x81`) |
+|---|---|
+| `01` | `0A`; the layer drops one whose destination VMAC is not its own |
+| `02` | `0B` |
+| Forwarded-NPDU `08`: original VMAC, 18 octets of original address, NPDU | `0B`, from the original address: a BBMD forwards only broadcasts, and as `0A` a confirmed request in one would pass for a direct one at a server |
+| BVLC-Result `00`: source VMAC, code | `00` with the code of IPv4: `0000` stays, `0090`, `00A0`, `00C0` become `0030`, `0050`, `0060`. Every other code is dropped: `0030` and `0060` (resolution refused), and a code annex U does not have, which IPv4 could read as something else |
+| `03` to `07`, the resolutions | nothing; the layer answers or learns from them |
+| `09`, `0A`, `0C` (only a BBMD receives them) and every other function | refused |
+
+The Forwarded-NPDU needs no IPv6 form of the 6-octet origin: the original address goes into `Datagram.from`. An
+original address that is a multicast group, in `::/96` (unspecified, loopback) or IPv4-mapped, or has port 0, is refused (in `04` too): no
+device is there. A link-local one gets the scope id of the datagram's sender.
 
 ## Virtual addresses (VMAC)
 
@@ -31,7 +47,8 @@ Every node has a VMAC of 3 octets, and a unicast names the one it is for. The la
 - **Its own** is the number the caller gives (22 bits, as a device instance) or, when there is none, `0x400000` plus 22
   bits from the clock (the random form of clause H.7.2; the caps stay `[.Net, .Clock]`, there is no random source).
   Datagrams with the own VMAC as their source are dropped: they are its own multicasts, looped back.
-- **Learned** from every frame that arrives: VMAC and address. The table is bounded (1024 entries, the oldest goes).
+- **Learned** from every frame that arrives and is read: VMAC and address, for `04` and `08` the original ones, not the
+  BBMD's (`bip6_sender`). The table is bounded (1024 entries, the oldest goes).
 - **Unknown** when a unicast is to be sent: the layer sends Virtual-Address-Resolution `06` to the address and waits
   for the Ack `07` (three times, one second each). Datagrams that arrive meanwhile are kept, at most 64, for the next
   `receive`. No answer: the frame is not sent, and the client's own timeout says `NoAnswer`. It waits inside `send`
@@ -112,13 +129,13 @@ longer headers than IPv4 ones, so `Wire.Udp6` receives into a larger buffer and 
 
 ## Tasks for the board
 
-In this order; 0 and 1 are done (0.4.1), 4 and 5 can run side by side.
+In this order; 0 and 1 are done (0.4.1), 2 is done, 4 and 5 can run side by side.
 
 | Nr | Task | Files |
 |---|---|---|
 | 0 | Done: skip a datagram that is too long, in `Wire.Udp` (not IPv6, a fault of 0.4.0) | `wire.blood` and a test; `foreign.blood` (its check for a cut-off table) |
 | 1 | Done: the MS/TP layer refuses to send to an address that is not a station | `mstp/bvlc.blood`, `mstp/wire.blood`, their tests |
-| 2 | The frames of annex U and their translation both ways, pure; changed and random frames | new `bvlc6.blood`, `bvlc6_tests.blood`, `bvlc6_mutation_tests.blood`; `tests/structure.sh`, `docs/layout.md` |
+| 2 | Done: the frames of annex U and their translation both ways, pure; changed and random frames | new `bvlc6.blood`, `bvlc6_tests.blood`, `bvlc6_mutation_tests.blood`; `tests/structure.sh`, `docs/layout.md` |
 | 3 | `Wire.Udp6`: VMAC table, resolution, the groups' constants; a script against the server of bacnet-stack (search, read) | new `vmac_table.blood`, `wire6.blood` and tests; `tests/ipv6.sh`, `tests/simulators.sh`, `docs/testing.md`; new `docs/ipv6.md` |
 | 4 | Writing to IPv6 devices | `write_request.blood`, `write_request_tests.blood`, `tests/ipv6.sh`, `docs/writing.md` |
 | 5 | Foreign devices over IPv6, checked in memory only | `bvlc.blood`, `foreign.blood` and tests, `fake_service.blood`, `docs/other-subnets.md` |

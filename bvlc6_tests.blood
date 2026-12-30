@@ -1,0 +1,221 @@
+namespace bacnet
+
+// The byte sequences are written out from ASHRAE 135, annex U (BACnet/IPv6): type 0x82, the BVLC
+// functions of U.2 (Result 0x00, Original-Unicast-NPDU 0x01, Original-Broadcast-NPDU 0x02,
+// Address-Resolution 0x03, Forwarded-Address-Resolution 0x04, Address-Resolution-Ack 0x05,
+// Virtual-Address-Resolution 0x06 and its Ack 0x07, Forwarded-NPDU 0x08, Register-Foreign-Device
+// 0x09, Delete-Foreign-Device-Table-Entry 0x0A, Distribute-Broadcast-To-Network 0x0C), a virtual
+// address of 3 octets and a B/IPv6 address of 18 (16 of address, 2 of port). The result codes:
+// 0x0000 success; NAK 0x0030 address resolution, 0x0060 virtual address resolution, 0x0090 register,
+// 0x00A0 delete the FDT entry, 0x00C0 distribute broadcast.
+
+/// The sender of the datagrams: fe80::1 on interface 3.
+fn router_side() -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v6_scoped(std.sys.Ipv6Addr { hi: 0xfe80000000000000, lo: 1 }, 47808, 3)
+}
+
+/// 2001:db8::9, port 47809.
+fn far_side() -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0x20010db800000000, lo: 9 }, 47809)
+}
+
+const FAR_OCTETS: [u8; 18] = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0xba, 0xc1]
+
+/// A Forwarded-NPDU from the virtual address 0x010203 whose original source is the 18 octets `origin`.
+fn forwarded_frame(origin: [u8]) -> Vec<u8> {
+    let frame = std.bytes.Bytes.new()
+    frame.push_bytes(b"\x82\x08\x00\x1b\x01\x02\x03")
+    frame.push_bytes(origin)
+    frame.push_bytes(b"\x01\x00")
+    frame.view_of().to_vec()
+}
+
+/// What the client gets for `frame`, heard from `router_side`.
+fn translated(frame: [u8]) -> Option<Bip4> fails { BadMessage } {
+    bip4_of(parse_bip6(frame)?, router_side())
+}
+
+test "a unicast becomes an Original-Unicast-NPDU from its sender" {
+    let heard = parse_bip6(b"\x82\x01\x00\x0c\x01\x02\x03\x0a\x0b\x0c\x01\x04")?
+    assert heard.source == 0x010203
+    assert heard.message is .Unicast { destination, .. } && destination == 0x0a0b0c
+    let .Some(got) = bip4_of(heard, router_side()) else { return assert false }
+    assert got.from == router_side()
+    assert got.frame.view_of().eq(b"\x81\x0a\x00\x06\x01\x04")
+}
+
+test "a broadcast becomes an Original-Broadcast-NPDU" {
+    let .Some(got) = translated(b"\x82\x02\x00\x09\x01\x02\x03\x01\x00")? else { return assert false }
+    assert got.from == router_side()
+    assert got.frame.view_of().eq(b"\x81\x0b\x00\x06\x01\x00")
+}
+
+test "a Forwarded-NPDU becomes a broadcast from the original source, never a direct request" {
+    let heard = parse_bip6(forwarded_frame(FAR_OCTETS).view_of())?
+    assert heard.source == 0x010203
+    assert bip6_sender(heard, router_side()) == far_side()
+    let .Some(got) = bip4_of(heard, router_side()) else { return assert false }
+    assert got.from == far_side()
+    assert got.frame.view_of().eq(b"\x81\x0b\x00\x06\x01\x00")
+}
+
+test "a link-local original source is on the interface the frame came in on" {
+    let .Some(got) = translated(forwarded_frame(b"\xfe\x80\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x07\xba\xc0").view_of())? else { return assert false }
+    assert got.from == std.sys.SocketAddr.v6_scoped(std.sys.Ipv6Addr { hi: 0xfe80000000000000, lo: 7 }, 47808, 3)
+}
+
+test "an original source that no device can have is refused" {
+    let multicast = b"\xff\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xba\xc0\xba\xc0"
+    let unspecified = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xba\xc0"
+    let mapped = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x0a\x00\x00\x01\xba\xc0"
+    let no_port = b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x09\x00\x00"
+    let loopback = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\xba\xc0"
+    let compatible = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0a\x00\x00\x01\xba\xc0"
+    for origin in [multicast.to_vec(), unspecified.to_vec(), mapped.to_vec(), no_port.to_vec(), loopback.to_vec(), compatible.to_vec()] {
+        assert (try parse_bip6(forwarded_frame(origin.view_of()).view_of())) is .Err(_)
+    }
+}
+
+test "the result codes of a BBMD become those of BACnet/IPv4" {
+    let pairs: [u16; 8] = [0x0000, 0x0000, 0x0090, 0x0030, 0x00a0, 0x0050, 0x00c0, 0x0060]
+    for index in 0..4 {
+        let frame = std.bytes.Bytes.new()
+        frame.push_bytes(b"\x82\x00\x00\x09\x01\x02\x03")
+        frame.push_u16_be(pairs[index * 2])
+        let .Some(got) = translated(frame.view_of())? else { return assert false }
+        let answer = parse(got.frame.view_of())?.answer
+        assert answer is .BvlcResult { code } && code == pairs[index * 2 + 1]
+    }
+}
+
+test "a result that refuses a resolution, or has another code, is not passed on" {
+    let codes: [u16; 6] = [0x0030, 0x0060, 0x0010, 0x0050, 0x00b0, 0xffff]
+    for code in codes {
+        let frame = std.bytes.Bytes.new()
+        frame.push_bytes(b"\x82\x00\x00\x09\x01\x02\x03")
+        frame.push_u16_be(code)
+        assert translated(frame.view_of())? is .None
+    }
+}
+
+test "the frames of the address resolutions are read and are nothing for the client" {
+    let asked = parse_bip6(b"\x82\x03\x00\x0a\x01\x02\x03\x0a\x0b\x0c")?
+    assert asked.message is .Resolution { target } && target == 0x0a0b0c
+    let forwarded = std.bytes.Bytes.new()
+    forwarded.push_bytes(b"\x82\x04\x00\x1c\x01\x02\x03\x0a\x0b\x0c")
+    forwarded.push_bytes(FAR_OCTETS)
+    let relayed = parse_bip6(forwarded.view_of())?
+    assert relayed.message is .ForwardedResolution { target, .. } && target == 0x0a0b0c
+    assert bip6_sender(relayed, router_side()) == far_side()
+    let ack = parse_bip6(b"\x82\x05\x00\x0a\x01\x02\x03\x0a\x0b\x0c")?
+    assert ack.message is .ResolutionAck { destination } && destination == 0x0a0b0c
+    let virtual_asked = parse_bip6(b"\x82\x06\x00\x07\x01\x02\x03")?
+    assert virtual_asked.message is .VirtualResolution && virtual_asked.source == 0x010203
+    let virtual_ack = parse_bip6(b"\x82\x07\x00\x0a\x01\x02\x03\x0a\x0b\x0c")?
+    assert virtual_ack.message is .VirtualResolutionAck { destination } && destination == 0x0a0b0c
+    for heard in [move asked, move relayed, move ack, move virtual_asked, move virtual_ack] {
+        assert bip4_of(heard, router_side()) is .None
+        assert bip6_sender(heard, router_side()) != std.sys.SocketAddr.unspecified_v6(0)
+    }
+}
+
+test "the resolutions this node sends" {
+    assert virtual_address_resolution(0x010203).view_of().eq(b"\x82\x06\x00\x07\x01\x02\x03")
+    assert virtual_address_resolution_ack(0x010203, 0x0a0b0c).view_of().eq(b"\x82\x07\x00\x0a\x01\x02\x03\x0a\x0b\x0c")
+    assert address_resolution_ack(0x7fffff, 1).view_of().eq(b"\x82\x05\x00\x0a\x7f\xff\xff\x00\x00\x01")
+}
+
+test "a frame that is cut, too long for its function, or of a function without use is refused" {
+    let frames: Vec<Vec<u8>> = [
+        b"\x00".to_vec()
+        b"\x82".to_vec()
+        b"\x81\x02\x00\x07\x01\x02\x03".to_vec()
+        b"\x82\x02\x00\x08\x01\x02\x03".to_vec()
+        b"\x82\x02\x00\x06\x01\x02".to_vec()
+        b"\x82\x00\x00\x08\x01\x02\x03\x00".to_vec()
+        b"\x82\x00\x00\x0a\x01\x02\x03\x00\x00\x00".to_vec()
+        b"\x82\x01\x00\x09\x01\x02\x03\x0a\x0b".to_vec()
+        b"\x82\x03\x00\x0b\x01\x02\x03\x0a\x0b\x0c\x00".to_vec()
+        b"\x82\x05\x00\x09\x01\x02\x03\x0a\x0b".to_vec()
+        b"\x82\x06\x00\x08\x01\x02\x03\x00".to_vec()
+        b"\x82\x07\x00\x07\x01\x02\x03".to_vec()
+        b"\x82\x08\x00\x18\x01\x02\x03\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x09\xba".to_vec()
+        b"\x82\x09\x00\x09\x01\x02\x03\x00\x3c".to_vec()
+        b"\x82\x0b\x00\x07\x01\x02\x03".to_vec()
+        b"\x82\x0d\x00\x07\x01\x02\x03".to_vec()
+    ]
+    for frame in frames { assert (try parse_bip6(frame.view_of())) is .Err(_) }
+}
+
+test "the client's unicast names both virtual addresses" {
+    let frame = b"\x81\x0a\x00\x06\x01\x04"
+    assert bip6_needs_destination(frame)
+    let .Some(out) = bip6_of(frame, 0x010203, 0x0a0b0c) else { return assert false }
+    assert out.view_of().eq(b"\x82\x01\x00\x0c\x01\x02\x03\x0a\x0b\x0c\x01\x04")
+}
+
+test "the client's broadcast, registration, distribution and deletion name their source only" {
+    let delete = std.bytes.Bytes.new()
+    delete.push_bytes(b"\x81\x08\x00\x16")
+    delete.push_bytes(FAR_OCTETS)
+    let deleted = std.bytes.Bytes.new()
+    deleted.push_bytes(b"\x82\x0a\x00\x19\x01\x02\x03")
+    deleted.push_bytes(FAR_OCTETS)
+    let cases: Vec<(Vec<u8>, Vec<u8>)> = [
+        (b"\x81\x0b\x00\x06\x01\x00".to_vec(), b"\x82\x02\x00\x09\x01\x02\x03\x01\x00".to_vec())
+        (b"\x81\x05\x00\x06\x00\x3c".to_vec(), b"\x82\x09\x00\x09\x01\x02\x03\x00\x3c".to_vec())
+        (b"\x81\x09\x00\x06\x01\x00".to_vec(), b"\x82\x0c\x00\x09\x01\x02\x03\x01\x00".to_vec())
+        (delete.view_of().to_vec(), deleted.view_of().to_vec())
+    ]
+    for (frame, wanted) in cases {
+        assert !bip6_needs_destination(frame.view_of())
+        let .Some(out) = bip6_of(frame.view_of(), 0x010203, 0) else { return assert false }
+        assert out.view_of().eq(wanted.view_of())
+    }
+}
+
+test "what BACnet/IPv6 has no frame for is not translated" {
+    let frames: Vec<Vec<u8>> = [
+        read_broadcast_table().view_of().to_vec()
+        read_foreign_table().view_of().to_vec()
+        // an entry of BACnet/IPv4, a time to live of the wrong size
+        b"\x81\x08\x00\x0a\x0a\x00\x00\x09\xba\xc0".to_vec()
+        b"\x81\x05\x00\x07\x00\x3c\x00".to_vec()
+        // a result and a forwarded frame, which this library never sends
+        b"\x81\x00\x00\x06\x00\x00".to_vec()
+        b"\x81\x04\x00\x0c\x0a\x00\x00\x09\xba\xc0\x01\x00".to_vec()
+        // a length that is not the frame's, another type, too short
+        b"\x81\x0a\x00\x07\x01\x04".to_vec()
+        b"\x82\x0a\x00\x06\x01\x04".to_vec()
+        b"\x81\x0a\x00".to_vec()
+    ]
+    for frame in frames { assert bip6_of(frame.view_of(), 1, 2) is .None }
+}
+
+test "a frame that would not fit the length field of BACnet/IPv6 is not translated" {
+    let frame = std.bytes.Bytes.new()
+    frame.push_bytes(b"\x81\x0a\xff\xff")
+    for _ in 0..65531 { frame.push_byte(0) }
+    assert bip6_of(frame.view_of(), 1, 2) is .None
+}
+
+test "the largest frames the length field can name are translated and read" {
+    // the header and one virtual address of 7 octets, or two of 10
+    for (function, rest) in [(0x0bu8, 65_528u64), (0x0a, 65_525)] {
+        for more in 0..2 {
+            let frame = std.bytes.Bytes.new()
+            frame.push_bytes(b"\x81")
+            frame.push_byte(function)
+            frame.push_u16_be((rest + more + 4).to_u16())
+            for _ in 0..rest + more { frame.push_byte(0) }
+            let out = bip6_of(frame.view_of(), 1, 2)
+            if more == 1 {
+                assert out is .None
+            } else {
+                let .Some(largest) = out else { return assert false }
+                assert largest.len() == 65_535
+                assert (try parse_bip6(largest.view_of())) is .Ok(_)
+            }
+        }
+    }
+}

@@ -1,0 +1,207 @@
+/// The frames of BACnet/IPv6 (ASHRAE 135, annex U) as bytes, and their translation to and from the frames of
+/// BACnet/IPv4 that the rest of the library writes and reads. It knows no network. The layer that will use
+/// it keeps the virtual addresses (VMAC, 3 octets) and resolves them.
+namespace bacnet
+
+priv const BACNET_IP6: u8 = 0x82
+priv const BIP6_RESULT: u8 = 0x00
+priv const BIP6_UNICAST: u8 = 0x01
+priv const BIP6_BROADCAST: u8 = 0x02
+priv const BIP6_RESOLUTION: u8 = 0x03
+priv const BIP6_FORWARDED_RESOLUTION: u8 = 0x04
+priv const BIP6_RESOLUTION_ACK: u8 = 0x05
+priv const BIP6_VIRTUAL_RESOLUTION: u8 = 0x06
+priv const BIP6_VIRTUAL_RESOLUTION_ACK: u8 = 0x07
+priv const BIP6_FORWARDED: u8 = 0x08
+priv const BIP6_REGISTER_FOREIGN_DEVICE: u8 = 0x09
+priv const BIP6_DELETE_FOREIGN_ENTRY: u8 = 0x0a
+priv const BIP6_DISTRIBUTE_BROADCAST: u8 = 0x0c
+/// The octets of a B/IPv6 address: 16 of address and 2 of port.
+priv const BIP6_ADDRESS_OCTETS: u64 = 18
+/// The largest frame the length field can name.
+priv const BIP6_MAX_OCTETS: u64 = 0xffff
+
+/// A BACnet/IPv6 frame that was read.
+priv struct Bip6 {
+    /// The virtual address of the sender; of the original sender in a forwarded frame.
+    priv source: u32
+    priv message: Bip6Message
+}
+
+/// What the functions that a node which is no BBMD receives say.
+priv enum Bip6Message {
+    Unicast { destination: u32, npdu: Vec<u8> }
+    Broadcast { npdu: Vec<u8> }
+    Forwarded { origin: std.sys.SocketAddr, npdu: Vec<u8> }
+    Result { code: u16 }
+    Resolution { target: u32 }
+    ForwardedResolution { target: u32, origin: std.sys.SocketAddr }
+    ResolutionAck { destination: u32 }
+    VirtualResolution
+    VirtualResolutionAck { destination: u32 }
+}
+
+/// A frame of BACnet/IPv4 for the client, and where it is from.
+priv struct Bip4 {
+    priv from: std.sys.SocketAddr
+    priv frame: std.bytes.Bytes
+}
+
+/// Reads a frame of BACnet/IPv6. It fails for a frame whose length is not right for itself or its function,
+/// for an original source no device can have, and for a function that only a BBMD receives or that is not known.
+priv fn parse_bip6(frame: [u8]) -> Bip6 fails { BadMessage } {
+    let at: u64 = 0
+    if take_number(frame, mut at, 1)? != BACNET_IP6.to_u64() { fail BadMessage { why: "not BACnet/IPv6" } }
+    let function = take_number(frame, mut at, 1)?.to_u8()
+    if take_number(frame, mut at, 2)? != frame.len() { fail BadMessage { why: "the length does not match" } }
+    let source = take_vmac(frame, mut at)?
+    let message: Bip6Message = match function {
+        BIP6_RESULT => .Result { code: take_number(frame, mut at, 2)?.to_u16() }
+        BIP6_UNICAST => .Unicast { destination: take_vmac(frame, mut at)?, npdu: take_rest(frame, mut at) }
+        BIP6_BROADCAST => .Broadcast { npdu: take_rest(frame, mut at) }
+        BIP6_RESOLUTION => .Resolution { target: take_vmac(frame, mut at)? }
+        BIP6_FORWARDED_RESOLUTION => .ForwardedResolution { target: take_vmac(frame, mut at)?, origin: take_bip6_address(frame, mut at)? }
+        BIP6_RESOLUTION_ACK => .ResolutionAck { destination: take_vmac(frame, mut at)? }
+        BIP6_VIRTUAL_RESOLUTION => .VirtualResolution
+        BIP6_VIRTUAL_RESOLUTION_ACK => .VirtualResolutionAck { destination: take_vmac(frame, mut at)? }
+        BIP6_FORWARDED => .Forwarded { origin: take_bip6_address(frame, mut at)?, npdu: take_rest(frame, mut at) }
+        _ => fail BadMessage { why: "a function of BACnet/IPv6 that is not read" }
+    }
+    if at != frame.len() { fail BadMessage { why: "octets after the end of the message" } }
+    Bip6 { source, message }
+}
+
+priv fn take_vmac(frame: [u8], mut at: u64) -> u32 fails { BadMessage } {
+    take_number(frame, mut at, 3)?.to_u32()
+}
+
+priv fn take_rest(frame: [u8], mut at: u64) -> Vec<u8> {
+    let rest = frame[at..frame.len()].to_vec()
+    at = frame.len()
+    rest
+}
+
+/// The address and port of an original source. A multicast group, the unspecified and the loopback address, an
+/// IPv4-mapped or IPv4-compatible address and port 0 are refused: no device is there, and what answers it would go astray.
+priv fn take_bip6_address(frame: [u8], mut at: u64) -> std.sys.SocketAddr fails { BadMessage } {
+    let hi = take_number(frame, mut at, 8)?
+    let lo = take_number(frame, mut at, 8)?
+    let port = take_number(frame, mut at, 2)?.to_u16()
+    let multicast = hi >> 56 == 0xff
+    // ::/96: unspecified, loopback and the old IPv4-compatible addresses
+    let special = hi == 0 && lo >> 32 == 0
+    let mapped = hi == 0 && lo >> 32 == 0xffff
+    if multicast || special || mapped || port == 0 { fail BadMessage { why: "an original source that no device can have" } }
+    std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi, lo }, port)
+}
+
+/// Where the node with the virtual address `heard.source` is: the original source of a forwarded frame, else
+/// `heard_from`, the sender of the datagram. A link-local original source is on the interface of `heard_from`.
+priv fn bip6_sender(heard: Bip6, heard_from: std.sys.SocketAddr) -> std.sys.SocketAddr {
+    match heard.message {
+        .Forwarded { origin, .. } => scoped_as(origin, heard_from)
+        .ForwardedResolution { origin, .. } => scoped_as(origin, heard_from)
+        _ => heard_from
+    }
+}
+
+priv fn scoped_as(address: std.sys.SocketAddr, heard_from: std.sys.SocketAddr) -> std.sys.SocketAddr {
+    let .V6 { ip, port, .. } = address else { return address }
+    // fe80::/10
+    if ip.hi >> 54 != 0x3fa { return address }
+    std.sys.SocketAddr.v6_scoped(ip, port, heard_from.scope_id())
+}
+
+/// What the client gets for `heard`, a datagram of `heard_from`, or `.None` when it is nothing for the client:
+/// a resolution, or a result that has no meaning in BACnet/IPv4. Whether the frame is for this node (its own
+/// source, the destination of a unicast) is for the caller to check.
+priv fn bip4_of(heard: Bip6, heard_from: std.sys.SocketAddr) -> Option<Bip4> {
+    let from = bip6_sender(heard, heard_from)
+    let frame: std.bytes.Bytes = match heard.message {
+        .Unicast { npdu, .. } => framed(UNICAST, npdu.view_of())
+        // a BBMD forwards broadcasts: as a unicast, a confirmed request in one would pass for a direct one
+        .Forwarded { npdu, .. } => framed(BROADCAST, npdu.view_of())
+        .Broadcast { npdu } => framed(BROADCAST, npdu.view_of())
+        .Result { code } => {
+            let .Some(known) = bip4_result(code) else { return .None }
+            let body = std.bytes.Bytes.new()
+            body.push_u16_be(known)
+            framed(RESULT, body.view_of())
+        }
+        _ => return .None
+    }
+    .Some(Bip4 { from, frame })
+}
+
+/// The result code of BACnet/IPv4 that says what `code` of BACnet/IPv6 says. A refused resolution has none,
+/// and a code that annex U does not have would be read as something else.
+priv fn bip4_result(code: u16) -> Option<u16> {
+    match code {
+        0x0000 => .Some(RESULT_SUCCESS)
+        0x0090 => .Some(RESULT_REGISTER_REFUSED)
+        0x00a0 => .Some(RESULT_DELETE_ENTRY_REFUSED)
+        0x00c0 => .Some(RESULT_DISTRIBUTE_REFUSED)
+        _ => .None
+    }
+}
+
+/// Whether `frame` of the client is a unicast: its frame of BACnet/IPv6 names the destination's virtual
+/// address, which has to be known before.
+priv fn bip6_needs_destination(frame: [u8]) -> bool {
+    frame.len() >= BVLC_HEADER_OCTETS && frame[0] == BACNET_IP && frame[1] == UNICAST
+}
+
+/// A frame of BACnet/IPv4 as the client writes it, as one of BACnet/IPv6 from `source`; `destination` is used
+/// for a unicast only. `.None` for a frame whose length is not right and for one that BACnet/IPv6 has no
+/// frame for (the two table reads; an entry to delete that is not IPv6).
+priv fn bip6_of(frame: [u8], source: u32, destination: u32) -> Option<std.bytes.Bytes> {
+    if frame.len() < BVLC_HEADER_OCTETS || frame[0] != BACNET_IP { return .None }
+    if frame[2].to_u64() * 256 + frame[3].to_u64() != frame.len() { return .None }
+    let rest = frame[BVLC_HEADER_OCTETS..frame.len()]
+    let function: u8 = match frame[1] {
+        UNICAST => BIP6_UNICAST
+        BROADCAST => BIP6_BROADCAST
+        REGISTER_FOREIGN_DEVICE if rest.len() == 2 => BIP6_REGISTER_FOREIGN_DEVICE
+        DELETE_FOREIGN_ENTRY if rest.len() == BIP6_ADDRESS_OCTETS => BIP6_DELETE_FOREIGN_ENTRY
+        DISTRIBUTE_BROADCAST => BIP6_DISTRIBUTE_BROADCAST
+        _ => return .None
+    }
+    let body = std.bytes.Bytes.new()
+    if function == BIP6_UNICAST { body.push_u24_be(destination) }
+    body.push_bytes(rest)
+    // the header and the source
+    if body.len() + BVLC_HEADER_OCTETS + 3 > BIP6_MAX_OCTETS { return .None }
+    .Some(framed6(function, source, body.view_of()))
+}
+
+/// Virtual-Address-Resolution: asks the node it is sent to for its virtual address.
+priv fn virtual_address_resolution(source: u32) -> std.bytes.Bytes {
+    framed6(BIP6_VIRTUAL_RESOLUTION, source, b"")
+}
+
+/// The answer to a Virtual-Address-Resolution of the node `destination`.
+priv fn virtual_address_resolution_ack(source: u32, destination: u32) -> std.bytes.Bytes {
+    addressed(BIP6_VIRTUAL_RESOLUTION_ACK, source, destination)
+}
+
+/// The answer to an Address-Resolution (also a forwarded one) of the node `destination` for `source`.
+priv fn address_resolution_ack(source: u32, destination: u32) -> std.bytes.Bytes {
+    addressed(BIP6_RESOLUTION_ACK, source, destination)
+}
+
+priv fn addressed(function: u8, source: u32, destination: u32) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    body.push_u24_be(destination)
+    framed6(function, source, body.view_of())
+}
+
+priv fn framed6(function: u8, source: u32, body: [u8]) -> std.bytes.Bytes {
+    let length = body.len() + BVLC_HEADER_OCTETS + 3
+    let frame = std.bytes.Bytes.with_capacity(length)
+    frame.push_byte(BACNET_IP6)
+    frame.push_byte(function)
+    frame.push_u16_be(length.to_u16())
+    frame.push_u24_be(source)
+    frame.push_bytes(body)
+    frame
+}
