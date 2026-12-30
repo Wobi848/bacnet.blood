@@ -25,6 +25,10 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
   `Server.set_time`, and a schedule then writes the objects of its own server that the program named (`ServerScheduleWrite` says what). Others
   can write one only when the program made it `writable`, **and so move the objects it controls**; `Server.schedule` and `Server.calendar`
   give what holds. The device object then has Local_Date and Local_Time. `examples/device` has `--clock`.
+- **A program as a device keeps trend logs** ([page](docs/device.md)): `Server.add_trend_log` (`ServerTrendLog`, `ServerLogging`: an interval or a
+  change of value) records one of its objects in a ring of 2 to 65,536 records, at the times given to `Server.set_time`, and answers ReadRange.
+  A `writable` log can be stopped and emptied by others. No start and stop time, no triggered logging, no notification of a full
+  buffer. `examples/device` has `--trend`.
 - BACnet/SC is being prepared: the workspace has a package `bacnet_sc` (folder `sc/`) with its messages and the connection of a node
   to its hubs (heartbeat, pauses, failover hub) as pure code. **It cannot connect to
   anything yet**, and no real hub can be reached before Blood has TLS client certificates ([plan](docs/sc-plan.md)).

@@ -2,6 +2,14 @@
 /// clause 21), from the values a ReadRange gave.
 namespace bacnet
 
+/// The object type numbers of the logs, and the properties that count their records.
+priv const TREND_LOG_TYPE: u32 = 20
+priv const TREND_LOG_MULTIPLE_TYPE: u32 = 27
+priv const PROPERTY_RECORD_COUNT: u32 = 141
+priv const PROPERTY_TOTAL_RECORD_COUNT: u32 = 145
+/// Sequence numbers run from 1 to this and then start at 1 again (the Total_Record_Count of clause 12.25).
+priv const SEQUENCE_NUMBERS: u64 = 4_294_967_295
+
 /// What a log says of itself in a record (BACnetLogStatus).
 @derive(Copy, Eq)
 pub struct LogStatus {

@@ -1,0 +1,49 @@
+/// ReadRange and writes to trend logs that are cut, repeated, flipped or random, to a whole server: it does not trap,
+/// every answer fits a datagram, and the logs stay within their buffers and can be read. The seeds are fixed.
+namespace bacnet
+
+priv const LOG_MUTATION_SEEDS: u64 = 6000
+
+fn log_requests() -> Vec<Vec<u8>> fails { Error } {
+    let moment = log_time(8, 3, 0)
+    let ranges: Vec<Option<RangeBy>> = [.None, .Some(.Position { index: 2, count: 3 }), .Some(.Sequence { number: 3, count: -2 }), .Some(.Time { time: moment, count: 4 })]
+    let all: Vec<Vec<u8>> = []
+    for range in ranges {
+        let apdu: Vec<u8> = [0x00, 0x05, 0x09, 0x1a]
+        apdu.push_bytes(read_range_parameters(log_of(1), PROPERTY_LOG_BUFFER, .None, range)?.view_of())
+        all.push(server_frame(0x0a, 4, apdu.view_of()))
+    }
+    all.push(write_request(log_of(1), 133, .None, [.Boolean(false)], .None))
+    all.push(write_request(log_of(1), 133, .None, [.Boolean(true)], .None))
+    all.push(write_request(log_of(1), 141, .None, [.Unsigned(0)], .None))
+    all
+}
+
+test "changed requests to trend logs never trap and keep the logs within their buffers" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    let log = interval_log(1, ObjectId.new(2, 1)?, 8)
+    log.writable = true
+    server.add_trend_log(log)?
+    for minute in 0..12u8 { server.set_time(log_time(8, minute, 0))? }
+    let requests = log_requests()?
+    let answered: u64 = 0
+    let written: u64 = 0
+    for seed in 0..LOG_MUTATION_SEEDS {
+        let rng = std.rand.seeded(seed)
+        let changed = mutated(requests[rng.below(requests.len())].view_of(), mut rng)
+        server.set_time(log_time((9 + seed / 3600).to_u8(), (seed / 60 % 60).to_u8(), (seed % 60).to_u8()))?
+        let Some(sent) = ask_at(server, address_of(10), changed.view_of(), seed * NANOS_PER_SECOND) else { continue }
+        assert sent.frame.len() <= 1500
+        match parse(sent.frame.view_of())?.answer {
+            .Range { page, .. } => {
+                assert page.item_count <= 8
+                answered += 1
+            }
+            .SimpleAck { .. } => written += 1
+            _ => {}
+        }
+        assert records_held(server, 1) <= 8
+    }
+    assert answered > 100 && written > 20
+}

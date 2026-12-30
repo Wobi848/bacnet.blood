@@ -1,0 +1,124 @@
+/// ReadRange of a trend log of a server, asked by the client of this library.
+namespace bacnet
+
+/// A server whose log 1 recorded the setpoints 0, 1, … one a minute from 08:00, `records` of them.
+fn filled_server(records: u64, buffer_size: u32) -> Server fails { Error, ObjectIdError } {
+    let server = logged_server()?
+    errdefer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    server.add_trend_log(interval_log(1, setpoint, buffer_size))?
+    for minute in 0..records {
+        server.set_value(setpoint, .Real(minute.to_f64().to_f32()))?
+        server.set_time(log_time((8 + minute / 60).to_u8(), (minute % 60).to_u8(), 0))?
+    }
+    server
+}
+
+fn log_values_of(records: Vec<LogRecord>) -> Vec<str> {
+    [match record.entry {
+        .Data(values) => values[0].show()
+        .Status(_) => "status"
+        .TimeChange(_) => "time"
+    } for record in records]
+}
+
+fn numbers_from(first: u64, count: u64) -> Vec<str> {
+    ["${first + place}.0" for place in 0..count]
+}
+
+test "a whole log is read, in as many requests as it takes" {
+    let server = filled_server(300, 1000)?
+    defer Server.close(move server)
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        let log = client.read_log(device, log_of(1))?
+        assert !log.has_gap && log_values_of(log.records) == numbers_from(0, 300)
+        assert log.records[0].time.weekday == 1 && log.records[61].time.hour == 9 && log.records[61].time.minute == 1
+        assert log.records[0].status_flags is .Some(flags) && !flags.in_alarm
+        let page = client.read_log_records(device, log_of(1), .None)?
+        assert page.first_item && !page.last_item && page.more_items && page.records.len() > 50
+    }
+}
+
+test "records are asked by position, sequence number and time, in both directions" {
+    // records 1 to 10 are made, 5 to 10 are held
+    let server = filled_server(10, 6)?
+    defer Server.close(move server)
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        let page = client.read_log_records(device, log_of(1), .Some(.Position { index: 2, count: 3 }))?
+        assert log_values_of(page.records) == ["5.0", "6.0", "7.0"] && !page.first_item && !page.last_item && !page.more_items && page.first_sequence is .None
+        page = client.read_log_records(device, log_of(1), .Some(.Position { index: 3, count: -5 }))?
+        assert log_values_of(page.records) == ["4.0", "5.0", "6.0"] && page.first_item
+        page = client.read_log_records(device, log_of(1), .Some(.Position { index: 7, count: 1 }))?
+        assert page.records.is_empty() && !page.first_item && !page.last_item
+        page = client.read_log_records(device, log_of(1), .Some(.Sequence { number: 9, count: 10 }))?
+        assert log_values_of(page.records) == ["8.0", "9.0"] && page.last_item && page.first_sequence == .Some(9)
+        page = client.read_log_records(device, log_of(1), .Some(.Sequence { number: 7, count: -2 }))?
+        assert log_values_of(page.records) == ["5.0", "6.0"] && page.first_sequence == .Some(6)
+        for gone in [1u32, 4, 11, 0] { assert client.read_log_records(device, log_of(1), .Some(.Sequence { number: gone, count: 2 }))?.records.is_empty() }
+        page = client.read_log_records(device, log_of(1), .Some(.Time { time: log_time(8, 6, 0), count: 2 }))?
+        assert log_values_of(page.records) == ["7.0", "8.0"] && page.first_sequence == .Some(8)
+        page = client.read_log_records(device, log_of(1), .Some(.Time { time: log_time(8, 6, 0), count: -10 }))?
+        assert log_values_of(page.records) == ["4.0", "5.0"] && page.first_item && page.first_sequence == .Some(5)
+        assert client.read_log_records(device, log_of(1), .Some(.Time { time: log_time(8, 9, 0), count: 5 }))?.records.is_empty()
+        assert client.read_log_records(device, log_of(1), .Some(.Time { time: log_time(8, 4, 0), count: -5 }))?.records.is_empty()
+    }
+}
+
+test "a small APDU gets as many records as fit, from the end the range starts at" {
+    let server = filled_server(20, 100)?
+    defer Server.close(move server)
+    let answers = std.sync.Shared.with_mutex<ServerState, (Vec<u8>, Vec<u8>)>(server.state) { mut state =>
+        (range_answer_octets(state.logs[0], log_of(1), .Some(.Position { index: 1, count: 20 }), 128), range_answer_octets(state.logs[0], log_of(1), .Some(.Position { index: 20, count: -20 }), 128))
+    }
+    assert answers.0.len() + 3 <= 128 && answers.1.len() + 3 <= 128
+    let start: u64 = 0
+    let forwards = take_range_answer(answers.0.view_of(), mut start, 1)?
+    let start: u64 = 0
+    let backwards = take_range_answer(answers.1.view_of(), mut start, 1)?
+    assert forwards is .Range { page, .. } && page.more_items && page.first_item && page.item_count > 2 && page.item_count < 20
+    assert backwards is .Range { page, .. } && page.more_items && page.last_item && !page.first_item
+}
+
+test "the records of a binary and a multi-state object are read as what they are" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    server.set_time(log_time(8, 0, 0))?
+    server.add_trend_log(interval_log(1, ObjectId.new(5, 1)?, 10))?
+    server.add_trend_log(interval_log(2, ObjectId.new(19, 1)?, 10))?
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        let pump = client.read_log(device, log_of(1))?
+        let mode = client.read_log(device, log_of(2))?
+        assert pump.records[0].entry is .Data(values) && values[0] is .Value(.Enumerated(0))
+        assert mode.records[0].entry is .Data(values) && values[0] is .Value(.Unsigned(1))
+    }
+}
+
+fn range_refused(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>) -> (u64, u64) needs { Wire } fails { std.sys.IoError, Error } {
+    try {
+        let _ = client.read_range(device, object, property, index, .None)?
+        (999, 999)
+    } catch {
+        Error.Device { class, code } => (class, code)
+        _ => ?
+    }
+}
+
+test "ReadRange of anything but a log buffer is refused with its error" {
+    let server = filled_server(1, 10)?
+    defer Server.close(move server)
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        assert range_refused(mut client, device, log_of(9), 131, .None)? == (1, 31)
+        assert range_refused(mut client, device, log_of(1), 85, .None)? == (2, 32)
+        assert range_refused(mut client, device, log_of(1), 77, .None)? == (5, 22)
+        assert range_refused(mut client, device, device.id, PROPERTY_OBJECT_LIST, .None)? == (5, 22)
+        assert range_refused(mut client, device, log_of(1), 131, .Some(1))? == (2, 50)
+    }
+}

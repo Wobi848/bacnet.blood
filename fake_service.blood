@@ -71,7 +71,7 @@ priv fn answer_request(mut state: FakeState, place: u64, request: ServedRequest)
                 report_changes(mut state, place)
             }
         }
-        .Unrecognized { .. } | .EventQuery { .. } | .Acknowledge(_) => deliver(mut state, device, reject_frame(.None, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
+        .Unrecognized { .. } | .ReadRange(_) | .EventQuery { .. } | .Acknowledge(_) => deliver(mut state, device, reject_frame(.None, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
         _ => {}
     }
 }

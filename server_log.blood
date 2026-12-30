@@ -1,0 +1,89 @@
+/// The Trend Log objects a program adds to its server over objects of the same server: what they are, what is taken and
+/// how many. See docs/device.md.
+namespace bacnet
+
+/// The most trend logs of a server; they count among its 256 objects.
+priv const MAX_SERVER_LOGS: u64 = 32
+/// The most records of one trend log: what a program can make a server keep.
+priv const MAX_SERVER_LOG_RECORDS: u32 = 65_536
+
+/// When a `ServerTrendLog` makes a record.
+@derive(Copy)
+pub enum ServerLogging {
+    /// At the first `Server.set_time` that is at least `seconds` (1 or more) after the last record of this kind.
+    Interval { seconds: u32 }
+    /// When the Present_Value changes: an analog one by at least `increment` (0: every change), others at all.
+    Change { increment: f32 }
+}
+
+/// A Trend Log object of a `Server`: a ring of the values that one of its objects had. The server has no clock: a
+/// record carries the time last given to `Server.set_time`, and before the first one nothing is recorded.
+pub struct ServerTrendLog {
+    pub instance: u32
+    /// Unique among the objects of the server, the device included; 1 to 255 octets.
+    pub name: str
+    pub description: str = ""
+    /// The object of this server whose Present_Value is recorded; it has to be added first.
+    pub object: ObjectId
+    pub logging: ServerLogging
+    /// The Buffer_Size, 2 to 65,536 records; the server keeps no more.
+    pub buffer_size: u32
+    /// Whether the log stops when it is full (its last record then says log-disabled); else the oldest record goes.
+    pub stop_when_full: bool = false
+    /// The Enable at the start.
+    pub enabled: bool = true
+    /// Whether others may write Enable, and empty the log by writing 0 to Record_Count. Anyone who reaches the port can.
+    pub writable: bool = false
+}
+
+/// A trend log as the server holds it.
+priv struct ServerLog {
+    priv given: ServerTrendLog
+    /// The place of the recorded object among the objects of the server.
+    priv place: u64
+    priv enabled: bool
+    /// A ring of at most `buffer_size` records; `start` is the place of the oldest once it is full.
+    priv records: Vec<ServerRecord>
+    priv start: u64
+    /// How many records were made in all.
+    priv total: u64
+    /// The time of the last record of an interval log, in hundredths of a second since 1970.
+    priv sampled: Option<i64>
+    /// The last value a change log recorded.
+    priv reported: Option<Value>
+}
+
+/// Adds a Trend Log object; it counts among the 256 objects, and a server holds 32 logs. It fails with
+/// `Error.OutOfRange` for an instance above 4,194,302 or in use, a name that is empty, above 255 octets or in use, a
+/// description above 255 octets, an object the server does not have (a schedule, calendar or log is none that can be
+/// recorded), an interval of 0, an increment below 0 or above 0 for an object that is not analog, a buffer of less than 2
+/// or more than 65,536 records and a 33rd log; with `Error.Unwritable` for an increment that is not finite.
+pub fn Server.add_trend_log(server: Server, log: ServerTrendLog) fails { Error } {
+    if !is_named(log.instance, log.name, log.description) || log.buffer_size < 2 || log.buffer_size > MAX_SERVER_LOG_RECORDS { fail Error.OutOfRange }
+    match log.logging {
+        .Interval { seconds } => if seconds == 0 { fail Error.OutOfRange }
+        .Change { increment } => {
+            check_number(.Real(increment))?
+            if increment < 0.0 || (increment != 0.0 && !is_analog_type(log.object.kind())) { fail Error.OutOfRange }
+        }
+    }
+    std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
+        if state.logs.len() >= MAX_SERVER_LOGS || object_count(state) >= MAX_SERVER_OBJECTS || is_name_taken(state, log.name) || log_place(state, log_id(log.instance)) is .Some(_) { return .Err(Error.OutOfRange) }
+        let .Some(place) = server_place(state, log.object) else { return .Err(Error.OutOfRange) }
+        state.logs.push(ServerLog { given: log.clone(), place, enabled: log.enabled, records: [], start: 0, total: 0, sampled: .None, reported: .None })
+        state.revision += 1
+        take_log_sample(mut state, state.logs.len() - 1)
+        .Ok(())
+    }?
+}
+
+priv fn log_id(instance: u32) -> ObjectId {
+    ObjectId.from_bits(TREND_LOG_TYPE << 22 | instance)
+}
+
+priv fn log_place(state: ServerState, id: ObjectId) -> Option<u64> {
+    for place in 0..state.logs.len() {
+        if log_id(state.logs[place].given.instance) == id { return .Some(place) }
+    }
+    .None
+}
