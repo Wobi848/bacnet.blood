@@ -21,7 +21,7 @@ pub struct ScOptions {
 }
 
 /// Why the layer does not start.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Show)
 pub enum ScError {
     /// A hub that is not on loopback: without client certificates no other one is connected to.
     NotALoopbackHub
@@ -41,6 +41,8 @@ pub enum ScError {
     NoAnswer
     /// The thread of the connection did not start.
     Thread
+    /// The system gave no random octets.
+    NoRandom
 }
 
 /// What the layer announces as its longest message and NPDU (from memory of annex AB).

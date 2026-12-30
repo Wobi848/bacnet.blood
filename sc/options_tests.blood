@@ -2,10 +2,10 @@ namespace bacnet_sc
 
 // The certificate of a test authority, made for these tests; its key was thrown away.
 priv fn options(hub: str, ca: str) -> ScOptions {
-    ScOptions { hub: hub.clone(), ca_pem: ca.as_bytes().to_vec(), uuid: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] }
+    ScOptions { hub: hub.clone(), ca_pem: std.bytes.of_str(ca), uuid: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] }
 }
 
-priv fn refusal(given: ScOptions) -> Option<ScError> {
+priv fn start_refusal(given: ScOptions) -> Option<ScError> {
     let made: Result<Plan, ScError> = try plan_of(given)
     match made {
         .Ok(_) => .None
@@ -14,21 +14,21 @@ priv fn refusal(given: ScOptions) -> Option<ScError> {
 }
 
 test "a hub that is not on loopback is refused before anything else" {
-    assert refusal(options("wss://192.168.1.10:47900", TEST_CA)) == .Some(.NotALoopbackHub)
+    assert start_refusal(options("wss://192.168.1.10:47900", TEST_CA)) == .Some(.NotALoopbackHub)
     let with_failover = options("wss://127.0.0.1:47900", TEST_CA)
     with_failover.failover = .Some("wss://10.0.0.1:47900")
-    assert refusal(with_failover) == .Some(.NotALoopbackHub)
+    assert start_refusal(with_failover) == .Some(.NotALoopbackHub)
 }
 
 test "a CA that is no certificate is refused" {
-    assert refusal(options("wss://127.0.0.1:47900", "")) == .Some(.BadCa)
-    assert refusal(options("wss://127.0.0.1:47900", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")) == .Some(.BadCa)
+    assert start_refusal(options("wss://127.0.0.1:47900", "")) == .Some(.BadCa)
+    assert start_refusal(options("wss://127.0.0.1:47900", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")) == .Some(.BadCa)
 }
 
 test "times of zero are refused" {
     let zero = options("wss://127.0.0.1:47900", TEST_CA)
     zero.heartbeat_ns = 0
-    assert refusal(zero) == .Some(.BadTimes)
+    assert start_refusal(zero) == .Some(.BadTimes)
 }
 
 test "good options make a plan with the UUID in order" {
