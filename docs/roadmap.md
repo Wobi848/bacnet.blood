@@ -89,8 +89,7 @@ Done, in the package `bacnet_mstp` ([MS/TP](mstp.md)):
 Open:
 
 6. **How users add `bacnet_mstp`**: Blood 0.0.26 cannot fetch it from the folder of this repository, so it may need one of its own.
-7. **An option of the reader** for MS/TP.
-8. **A real controller** on the trunk.
+7. **A real controller** on the trunk.
 
 **Files:**
 

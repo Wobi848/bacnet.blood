@@ -43,7 +43,8 @@ fn asked(args: Vec<str>) -> Option<u8> {
         let command = cli.parse<Command>(args)?
         asks_about(command)
     } catch {
-        usage => if usage.code == 0 { .None } else { .None }
+        // a line that is no command: never what a test expects
+        _ => .Some(255)
     }
 }
 

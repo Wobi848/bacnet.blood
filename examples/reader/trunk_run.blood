@@ -12,7 +12,8 @@ priv fn join_problem(state: bacnet_mstp.TrunkState, trunk: Trunk) -> str {
 }
 
 priv fn port_problem(kind: std.sys.IoKind, path: str) -> str {
-    if kind is .UnexpectedEof { return "the serial port $path is gone" }
+    if kind is .UnexpectedEof || kind is .BrokenPipe { return "the serial port $path is gone" }
+    if kind is .WouldBlock { return "the serial port $path takes nothing" }
     let why = if kind is .NotFound {
         "there is no such port"
     } else if kind is .Denied {
@@ -24,7 +25,7 @@ priv fn port_problem(kind: std.sys.IoKind, path: str) -> str {
     } else if kind is .Other { code } && code == std.os.ENOTTY {
         "it is not a serial port"
     } else {
-        "$kind"
+        return "the serial port $path failed: $kind"
     }
     "cannot open the serial port $path: $why"
 }
@@ -41,8 +42,8 @@ priv fn run_on_trunk(trunk: Trunk, move command: Command) -> u8 needs { serial.S
     } catch {
         std.sys.IoError { path, kind } => {
             if kind is .Other { code } && code == std.os.EADDRINUSE { return complain(join_problem(.AddressInUse, trunk)) }
-            // the faults of the port carry its path
-            if path == trunk.path { return complain(port_problem(kind, path)) }
+            // the faults of the port carry its path; a station whose thread ended is a broken pipe
+            if path == trunk.path || kind is .BrokenPipe { return complain(port_problem(kind, path)) }
             fail std.sys.IoError { path, kind }
         }
         bacnet.Error.NoAnswer => complain("station does not answer: no reply after ${bacnet.Options.default().attempts} tries; check the number of the station and the trunk")

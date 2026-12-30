@@ -18,7 +18,7 @@
 #
 #   reader   bacnet_reader (examples/reader) with --mstp as station 6: scan, read compared with bacnetio, a write
 #            only with --yes and its release, watch ended by Ctrl-C; a wrong port, a trunk without anyone and a
-#            taken address end with a plain error
+#            taken address end with a plain error; so does a port that goes away during a watch
 #
 # The parts run at the same time, each with its own simulator. Everything runs in a network namespace of its own.
 #
@@ -242,7 +242,7 @@ part_reader() {
 
     on_trunk watch 5 analog-input,1 --seconds 2
     grep -q "subscription cancelled" "$work/reader.err" || fail "watch did not cancel: $(cat "$work/reader.err")"
-    timeout -s INT 6 "$reader" watch 5 analog-input,1 --mstp "$simulated" --station 6 >"$work/watch.out" 2>"$work/watch.err" || true
+    timeout -k 10 -s INT 6 "$reader" watch 5 analog-input,1 --mstp "$simulated" --station 6 >"$work/watch.out" 2>"$work/watch.err" || true
     grep -q "subscription cancelled" "$work/watch.err" || fail "Ctrl-C did not end watch with a cancel: $(cat "$work/watch.err")"
     echo "ok: watch --mstp cancels its subscription, also at Ctrl-C"
 
@@ -253,6 +253,28 @@ part_reader() {
     refused "nobody else is heard on $work/lonely" read 5 --mstp "$work/lonely" --station 6
     refused "has the address 5" read 7 --mstp "$simulated" --station 5
     echo "ok: a wrong port, an empty trunk and a taken address end with one plain sentence"
+}
+
+part_reader_unplug() {
+    start_simulator reader_unplug
+    set_other_side
+    pair reader_plug
+    local cable=$pair_pid program status=0
+    hub reader_unplug quiet "$work/reader_plug.bus" "$simulated"
+    timeout 60 "$reader" watch 5 analog-input,1 --seconds 50 --mstp "$work/reader_plug" --station 6 \
+        >"$work/reader_unplug.out" 2>"$work/reader_unplug.err" &
+    program=$!
+    remember_pid "$program"
+    for _ in $(seq 200); do
+        [ -s "$work/reader_unplug.out" ] && break
+        sleep 0.1
+    done
+    [ -s "$work/reader_unplug.out" ] || fail "watch showed nothing: $(cat "$work/reader_unplug.err")"
+    kill "$cable"
+    wait "$program" || status=$?
+    [ "$status" -eq 1 ] && grep -qF "the serial port $work/reader_plug is gone" "$work/reader_unplug.err" \
+        || fail "after the port went away watch ended with status $status: $(cat "$work/reader_unplug.err")"
+    echo "ok: watch --mstp says that the port is gone when it goes away"
 }
 
 part_others() {
@@ -331,7 +353,7 @@ others_at() {
     echo "ok: mstpcap records the three stations and no bad frame at $speed baud"
 }
 
-parts=(values pause echo unplug speeds reader others)
+parts=(values pause echo unplug speeds reader reader_unplug others)
 part_pids=()
 for part in "${parts[@]}"; do
     (

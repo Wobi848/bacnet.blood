@@ -14,6 +14,9 @@ test "a port that cannot be used is named with the reason" {
     assert port_problem(.Other { code: std.os.ENOTTY }, "/dev/x") == "cannot open the serial port /dev/x: it is not a serial port"
     assert port_problem(.Invalid, "/dev/x") == "cannot open the serial port /dev/x: its driver does not take this --baud"
     assert port_problem(.UnexpectedEof, "/dev/x") == "the serial port /dev/x is gone"
+    assert port_problem(.BrokenPipe, "/dev/x") == "the serial port /dev/x is gone"
+    assert port_problem(.WouldBlock, "/dev/x") == "the serial port /dev/x takes nothing"
+    assert port_problem(.Other { code: 5 }, "/dev/x").starts_with("the serial port /dev/x failed: ")
 }
 
 test "an address of a station is shown as its number, and a client of one stays within a frame" {

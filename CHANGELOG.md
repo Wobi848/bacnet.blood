@@ -4,7 +4,15 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+### New
+
+- The example program `bacnet_reader` goes over MS/TP: every command except `bbmd`, with `--mstp PORT --station N`
+  (`--baud`, default 38400; `--echo`). ADDRESS is then the number of a station, and `scan`, `find` and `routers` ask the whole
+  trunk ([page](docs/reader.md#over-mstp)). It ran against simulators only, never with a real controller.
+
 ### Changed
+
+- `bacnet_reader` depends on `bacnet_mstp` and `serial` and declares `ffi`; the package `bacnet` still has none.
 
 - `bacnet_mstp` uses [serial.blood](https://github.com/Wobi848/serial.blood) 0.2.0. A program that names `serial` in its own
   `package.blood` has to name the tag `v0.2.0` too.
