@@ -48,3 +48,25 @@ test "the alarms of docs/device.md are added and served" {
     }
     assert server.event_state(ObjectId.new(0, 2)?)? == .Normal
 }
+
+fn keep_a_timetable(server: bacnet.Server, now: bacnet.DateTime) -> Vec<bacnet.ServerScheduleWrite> fails { bacnet.Error, bacnet.ObjectIdError } {
+    let setpoint = bacnet.ObjectId.new(2, 3)?
+    server.add(bacnet.ServerObject { id: setpoint, name: "Office setpoint", present_value: .Real(17.0), units: 62 })?
+    let christmas = bacnet.CalendarEntry.Date(bacnet.CalendarDate { year: bacnet.UNSPECIFIED, month: 12, day: 25, weekday: bacnet.UNSPECIFIED })
+    server.add_calendar(bacnet.ServerCalendar { instance: 1, name: "Holidays", dates: [christmas], writable: true })?
+    let morning = bacnet.TimeValue { time: bacnet.TimeOfDay { hour: 6, minute: 0, second: 0, hundredth: 0 }, value: .Real(21.5) }
+    let evening = bacnet.TimeValue { time: bacnet.TimeOfDay { hour: 18, minute: 0, second: 0, hundredth: 0 }, value: .Real(17.0) }
+    let day: Vec<bacnet.TimeValue> = [morning, evening]
+    server.add_schedule(bacnet.ServerSchedule { instance: 1, name: "Office hours", weekly: [day.clone() for _ in 0..7], default_value: .Real(17.0), controls: [setpoint] })?
+    server.set_time(now)?
+}
+
+test "the timetable of docs/device.md writes its setpoint at the time it is given" {
+    let own = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, 5]), 47808)
+    let server = bacnet.Server.new(bacnet.ServerOptions { instance: 4321, name: "Office", vendor_identifier: 260, model_name: "Timetable", firmware_revision: "1", application_software_version: "1", address: own, broadcast: own })?
+    defer bacnet.Server.close(move server)
+    // Monday 4 January 2027, 07:00
+    let written = keep_a_timetable(server, bacnet.DateTime { year: 127, month: 1, day: 4, weekday: bacnet.UNSPECIFIED, hour: 7, minute: 0, second: 0, hundredth: 0 })?
+    assert written.len() == 1 && written[0].object == bacnet.ObjectId.new(2, 3)?
+    assert written[0].present_value.show() == "21.5"
+}

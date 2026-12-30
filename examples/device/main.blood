@@ -1,6 +1,6 @@
 /// A small device that others can find, read, write and follow: a few points of an air handling unit on a `bacnet.Server`.
 ///
-/// Usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT] [--max-apdu N] [--notify IP] [--notify-unconfirmed IP]
+/// Usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT] [--max-apdu N] [--notify IP] [--notify-unconfirmed IP] [--clock YYYY-MM-DDTHH:MM:SS]
 ///   --bind        the own address the device is at
 ///   --broadcast   the broadcast address of the subnet, where it hears Who-Is and sends its I-Am
 ///   --vendor      the vendor identifier ASHRAE assigned to you
@@ -9,6 +9,7 @@
 ///   --notify      turns the alarms on and tells them to this address (the port of --port, process 7), confirmed;
 ///   --notify-unconfirmed   the same without asking for an answer. Alarms: a setpoint outside 11 to 29 degrees, the
 ///                 pump disabled, the operating mode Manual. Off-normal and normal wait for an acknowledgement.
+///   --clock       adds a calendar and a schedule that runs the fan, with this as the local time at the start
 /// It runs until it is stopped. The setpoint, the heating valve, the pump, the fan, its stage and the operating mode
 /// can be written by anyone who reaches the port; every write is printed.
 namespace bacnet_device
@@ -16,7 +17,7 @@ namespace bacnet_device
 priv const DEFAULT_PORT: u16 = 47808
 priv const DEFAULT_INSTANCE: u32 = 4321
 priv const ONE_SECOND_NS: u64 = 1_000_000_000
-priv const USAGE: str = "usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT] [--max-apdu N] [--notify IP] [--notify-unconfirmed IP]"
+priv const USAGE: str = "usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT] [--max-apdu N] [--notify IP] [--notify-unconfirmed IP] [--clock YYYY-MM-DDTHH:MM:SS]"
 priv const NOTIFIED_PROCESS: u32 = 7
 priv const ALARM_CLASS: u32 = 1
 
@@ -30,6 +31,8 @@ priv struct Settings {
     priv max_apdu: u64
     /// Who is told the alarms, and whether it has to answer; without one there are no alarms.
     priv notify: Option<(std.sys.Ipv4Addr, bool)>
+    /// The local time at the start, in seconds since 1970; without it there is no schedule.
+    priv clock: Option<i64>
 }
 
 /// The options of the command line, or `.None` when one is missing, unknown or not a number.
@@ -42,6 +45,7 @@ priv fn settings(args: Vec<str>) -> Option<Settings> fails { std.Malformed, std.
     let name = "bacnet.blood device"
     let max_apdu: u64 = 1476
     let notify: Option<(std.sys.Ipv4Addr, bool)> = .None
+    let clock: Option<i64> = .None
     if args.len() % 2 != 0 { return .None }
     for place in 0..args.len() / 2 {
         let value = args[place * 2 + 1].clone()
@@ -54,6 +58,10 @@ priv fn settings(args: Vec<str>) -> Option<Settings> fails { std.Malformed, std.
             "--name" => name = value
             "--max-apdu" => max_apdu = std.num.parse_u64(value)?
             "--notify" => notify = .Some((std.sys.Ipv4Addr.parse(value)?, true))
+            "--clock" => {
+                let .Some(start) = moment_of(value) else { return .None }
+                clock = .Some(start)
+            }
             "--notify-unconfirmed" => notify = .Some((std.sys.Ipv4Addr.parse(value)?, false))
             _ => return .None
         }
@@ -62,7 +70,7 @@ priv fn settings(args: Vec<str>) -> Option<Settings> fails { std.Malformed, std.
     let .Some(everyone) = broadcast else { return .None }
     let .Some(number) = vendor else { return .None }
     if number > std.u16.MAX.to_u64() || port > std.u16.MAX.to_u64() || instance > bacnet.MAX_OBJECT_INSTANCE.to_u64() { return .None }
-    .Some(Settings { own: address, broadcast: everyone, vendor: number.to_u16(), port: port.to_u16(), instance: instance.to_u32(), name, max_apdu, notify })
+    .Some(Settings { own: address, broadcast: everyone, vendor: number.to_u16(), port: port.to_u16(), instance: instance.to_u32(), name, max_apdu, notify, clock })
 }
 
 priv fn point(kind: u32, instance: u32, name: str, present_value: bacnet.Value, units: u64, description: str) -> bacnet.ServerObject fails { bacnet.ObjectIdError } {
@@ -110,10 +118,18 @@ priv fn text_of(value: bacnet.Value) -> str {
     }
 }
 
+/// Gives the server the time, `elapsed` seconds after `start`, and prints what the schedule wrote.
+priv fn tell_time(server: bacnet.Server, start: i64, elapsed: u64) needs { std.sys.Stdio } fails { bacnet.Error } {
+    for write in server.set_time(date_time(start, elapsed))? {
+        std.sys.Stdio.eprintln("scheduled: ${write.object.show()} = ${text_of(write.value)}, now ${text_of(write.present_value)}")
+    }
+}
+
 /// Announces the device and answers until it is stopped, with a temperature that moves a little every second.
-priv fn run(server: bacnet.Server) needs { bacnet.Wire, std.sys.Stdio } fails { std.sys.IoError, bacnet.Error, bacnet.ObjectIdError } {
+priv fn run(server: bacnet.Server, clock: Option<i64>) needs { bacnet.Wire, std.sys.Stdio } fails { std.sys.IoError, bacnet.Error, bacnet.ObjectIdError } {
     let temperature = bacnet.ObjectId.new(0, 1)?
     server.announce()?
+    if clock is .Some(start) { tell_time(server, start, 0)? }
     let second: u64 = 0
     let next = bacnet.Wire.now() + ONE_SECOND_NS
     loop {
@@ -122,6 +138,7 @@ priv fn run(server: bacnet.Server) needs { bacnet.Wire, std.sys.Stdio } fails { 
             second += 1
             next = now + ONE_SECOND_NS
             server.set_value(temperature, .Real(21.5 + (second % 10).to_f64().to_f32() / 10.0))?
+            if clock is .Some(start) { tell_time(server, start, second)? }
         }
         if server.serve(next - now)? is .Some(write) {
             std.sys.Stdio.eprintln("written: ${write.object.show()} = ${text_of(write.value)}, now ${text_of(write.present_value)}")
@@ -159,8 +176,9 @@ priv fn start(given: Settings) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll,
         server.add_notification_class(bacnet.ServerNotificationClass { instance: ALARM_CLASS, name: "Alarms", ack_required, recipients: [recipient] })?
     }
     add_points(server, given.notify is .Some(_))?
+    if given.clock is .Some(_) { add_schedule(server)? }
     provide { bacnet.Wire.Udp(given.own, given.port, .Subnet(given.broadcast)) } {
         std.sys.Stdio.eprintln("bacnet_device: device ${given.instance} at ${given.own.text()}:${given.port}")
-        run(server)?
+        run(server, given.clock)?
     }
 }
