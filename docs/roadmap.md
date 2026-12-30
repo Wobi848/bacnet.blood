@@ -50,7 +50,7 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done |
 | **0.4.0 MS/TP, files, managing a device** | devices on an RS-485 trunk; reading and writing files; restart, silencing, backup and restore, creating and deleting objects, single list elements | done; [open points](#040-mstp-files-managing-a-device) |
 | **0.5.0 Being a device** | offering values of one's own to the network: found, read, written where allowed, followed | done; [open points](#050-being-a-device) |
-| 0.6.0 IPv6 | BACnet/IPv6 (annex U) | planned |
+| 0.6.0 IPv6 | BACnet/IPv6 (annex U) | done but for hearing a group, not released |
 | 1.0.0 | a stable public interface | a long way off: only when everything is finished and tested ([conditions](#before-100)) |
 
 A try with **real devices** does not wait for a version: it comes as soon as there is a test setup
@@ -115,7 +115,8 @@ the server.
 
 ### 0.6.0 IPv6
 
-A second network layer beside `Wire.Udp`, which nothing public breaks for. The plan is in [BACnet/IPv6](ipv6-plan.md). Blood
+Done ([BACnet/IPv6](ipv6.md); the [plan](ipv6-plan.md) has the reasons): a second network layer beside `Wire.Udp`, with search, reading,
+writing, COV and foreign devices; the last were tried against no BBMD. Blood
 0.0.26 cannot join an IPv6 multicast group, so what a device sends to a group is not heard until Blood can.
 
 ### Before 1.0.0

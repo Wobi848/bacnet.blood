@@ -6,9 +6,20 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ### New
 
-- **BACnet/IPv6** ([page](docs/ipv6.md)): the layer `Wire.Udp6` carries search, read and the other services that change nothing;
-  `LINK_LOCAL_GROUP` and `SITE_LOCAL_GROUP` are the groups to search. Tried against the server of bacnet-stack 1.8.0 only.
-  Blood 0.0.26 cannot join a multicast group, so what is sent to a group is not heard: a search finds the devices that answer directly.
+- **BACnet/IPv6** ([page](docs/ipv6.md)): under the layer `Wire.Udp6` the client searches, reads, writes and subscribes as over IPv4;
+  `LINK_LOCAL_GROUP` and `SITE_LOCAL_GROUP` are the groups to search. A write goes to one host, never to a group.
+- Registering as a foreign device, searching through the BBMD and deleting the entry take IPv6 addresses.
+- `bacnet_reader` takes IPv6 addresses, a link-local one with the number of the interface (`fe80::1%2`).
+- `bacnet.Fake` takes a search of an IPv6 group for a broadcast.
+
+### Changed
+
+- `Client.register_foreign_device` fails with `Error.OutOfRange` when `own` is of IPv4 and `bbmd` of IPv6; nothing could come of it before.
+
+### Known limits
+
+- BACnet/IPv6 was tried against the server of bacnet-stack 1.8.0 only, and against no IPv6 BBMD: that part rests on tests in memory.
+- Blood 0.0.26 cannot join a multicast group, so what is sent to a group is not heard: a search finds the devices that answer directly.
 
 ## 0.5.0 - being a device
 

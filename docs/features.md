@@ -123,4 +123,4 @@ Shown as such (never guessed), or ignored:
   purpose beyond the few behaviours it names ([fake](fake.md#what-is-missing)).
 - **Names are not read from the device.** The state texts of a multi-state object and the active and inactive texts of a binary one are
   properties to read yourself ([names](names.md#what-is-deliberately-not-named)); life safety, access control, lift and lighting enumerations stay numbers.
-- IPv6.
+- What is sent to an IPv6 multicast group is not heard: Blood 0.0.26 cannot join one ([IPv6](ipv6.md#what-is-not-heard)).

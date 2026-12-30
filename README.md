@@ -251,7 +251,7 @@ you can `match` on them; `error.show()` gives a sentence for a person. The list 
 
 - **Writing is to one device at a time**, and a structure (a value with context tags) is written only as part of a schedule or a
   calendar, as far as [schedules](docs/schedules.md#writing) says. Alarms are read, received and acknowledged, never configured.
-- **No BACnet/SC or IPv6.** The library speaks BACnet/IP over IPv4. **MS/TP** is a package beside it, never tried with a real controller and not
+- **No BACnet/SC.** Over [IPv6](docs/ipv6.md) (`Wire.Udp6`) nothing that is sent to a multicast group is heard yet, and no IPv6 BBMD was tried. **MS/TP** is a package beside it, never tried with a real controller and not
   for use on a plant: [MS/TP](docs/mstp.md).
 - **Routers are tried against one independent router only**, the program of bacnet-stack 1.8.0: finding it, a search and
   Who-Has behind it, and reading a name. Writing and segments through a router are not tried against it, and the example's
