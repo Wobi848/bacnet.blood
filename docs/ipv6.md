@@ -40,7 +40,7 @@ without one and would not count as the device's.
 
 ## What is not heard
 
-**Blood 0.0.26 cannot join an IPv6 multicast group.** So this layer does not hear what is sent to a group:
+**Blood 0.0.28 cannot join an IPv6 multicast group.** So this layer does not hear what is sent to a group:
 
 - an I-Am that a device multicasts, so a search finds only the devices that answer the searcher directly, and says
   nothing about the others;

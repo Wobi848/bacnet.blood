@@ -1,5 +1,5 @@
 // The package of BACnet MS/TP, written here and added by users from its own repository, bacnet-mstp.blood, into which
-// tests/export_mstp.sh copies it: with Blood 0.0.26 a package fetched from a folder of a repository may not name `bacnet` by
+// tests/export_mstp.sh copies it: with Blood 0.0.28 (as with 0.0.26) a package fetched from a folder of a repository may not name `bacnet` by
 // path, and a `.Git` source for `bacnet` here would give this workspace two packages of that name.
 //
 // `serial` opens and sets the port. It declares system calls, so every `Dep` on the way to it says `allow_ffi: true`.

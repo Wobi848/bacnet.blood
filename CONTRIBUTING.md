@@ -1,7 +1,7 @@
 # Contributing to bacnet.blood
 
 Thank you for helping. bacnet.blood is a BACnet/IP client library written in
-[Blood](https://github.com/anomalyco/blood) 0.0.26. Both Blood and this library are pre-alpha, and the
+[Blood](https://github.com/anomalyco/blood) 0.0.28. Both Blood and this library are pre-alpha, and the
 library has been tried only against simulators and bacnet-stack, not on real equipment. Building automation
 equipment runs buildings, so care comes before speed: the library writes only when the caller
 asks for exactly that, and every change to what it writes is made on purpose and well tested.
@@ -26,8 +26,8 @@ post. Use `192.168.10.x` and names like `AHU-01`.
 
 ## Build and test
 
-You need only Blood 0.0.26 (other versions are not tried). Download the archive for your system from
-[release v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), compare it with `SHA256SUMS.txt` from
+You need only Blood 0.0.28 (other versions are not tried). Download the archive for your system from
+[release v0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), compare it with `SHA256SUMS.txt` from
 the same page, unpack it into a folder of its own and put that folder on your `PATH`. Only Linux x86-64 was tried.
 
 
