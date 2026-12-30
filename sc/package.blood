@@ -1,4 +1,4 @@
-// BACnet/SC, being built after docs/sc-plan.md: so far the frames only, pure code. No client can connect to a
+// BACnet/SC, being built after docs/sc-plan.md: so far the frames and the connections of a node, pure code. No client can connect to a
 // real hub with this yet. The layer will need more caps (docs/sc-plan.md); they come with the code that uses them.
 Package {
     name: "bacnet_sc"

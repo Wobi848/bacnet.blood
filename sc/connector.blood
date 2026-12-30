@@ -1,0 +1,293 @@
+/// Which hub, when: the connections of a node to its primary and its failover hub, without a socket and without
+/// a clock. The caller opens and closes the links as the actions say, and hands in what happens on them. After
+/// docs/sc-plan.md; from annex AB of ASHRAE 135 only from memory, to be checked against its text: the primary
+/// hub first, the failover hub when it fails, the way back to the primary hub, the pause that grows, and that a
+/// node takes another virtual address when its own is taken. No client certificate can be given to the TLS of
+/// Blood yet, so no real hub has seen any of this code. Pure: the random numbers of the virtual address and
+/// the message IDs come from a seed that the caller takes from a random source.
+///
+/// How it is driven: call `connector_wake` at the start and at `wake_at_ns` of the last `Step`, hand in every
+/// event of a link, and do the actions in their order. After `Close`, nothing of that link may be handed in any
+/// more: the next `Open` of the same hub is another link.
+///
+/// Choices of this package: while on the failover hub the primary hub is tried beside it, so that the working
+/// connection stays until the better one is there; the pause starts again at the minimum only after a
+/// connection that stayed up as long as the longest pause, so that two programs with one device UUID, which
+/// push each other out, meet more and more rarely.
+namespace bacnet_sc
+
+/// The virtual address of a node is random: locally administered and single, the low four bits of the first
+/// octet being 2 (from memory of annex AB).
+priv const VMAC_RANDOM_BITS: u64 = 0xf0ff_ffff_ffff
+priv const VMAC_KIND: u64 = 0x0200_0000_0000
+
+/// A Connect-Accept, and what a message with an NPDU needs besides the NPDU.
+priv const CONNECT_OCTETS: u16 = 30
+priv const HEADER_OCTETS: u16 = 16
+
+priv struct ConnectorSettings {
+    priv uuid: DeviceUuid
+    /// The longest message and NPDU this node takes.
+    priv max_bvlc: u16
+    priv max_npdu: u16
+    priv has_failover: bool
+    priv times: Times
+}
+
+/// A time of zero, pauses in the wrong order, or sizes no message fits in.
+@derive(Copy)
+priv struct BadSettings {}
+
+/// What the caller has to do.
+priv enum Action {
+    /// Open the link to this hub and say `connector_opened`, or `connector_lost` when it fails.
+    Open(Hub)
+    Send { hub: Hub, octets: Vec<u8> }
+    /// Close the WebSocket with this status, and the link. Also said for a link that is lost already.
+    Close { hub: Hub, code: u16 }
+}
+
+priv struct Step {
+    priv actions: Vec<Action>
+    priv data: Option<Received>
+    /// When to call `connector_wake`, unless something happens before. `.None` once the node has stopped.
+    priv wake_at_ns: Option<u64>
+}
+
+priv struct Connector {
+    priv settings: ConnectorSettings
+    priv rng: std.rand.Rng
+    priv vmac: Vmac
+    /// At most one for each hub.
+    priv links: Vec<Connection>
+    priv in_use: Option<Hub>
+    priv up_since_ns: u64
+    /// The next pause, and the moment before which no new round starts.
+    priv pause_ns: u64
+    priv not_before_ns: u64
+    priv next_hub: Hub
+    /// On the failover hub: when the primary hub is tried again.
+    priv primary_retry_at_ns: Option<u64>
+    priv stopping: bool
+    priv last_end: Option<End>
+}
+
+priv fn new_connector(move settings: ConnectorSettings, seed: u64, now_ns: u64) -> Connector fails { BadSettings } {
+    let least = std.num.max(CONNECT_OCTETS, settings.max_npdu.saturating_add(HEADER_OCTETS))
+    if !times_are_usable(settings.times) || settings.max_npdu == 0 || settings.max_bvlc < least { fail BadSettings {} }
+    let rng = std.rand.seeded(seed)
+    let vmac = random_vmac(mut rng)
+    let links: Vec<Connection> = []
+    let pause_ns = settings.times.reconnect_min_ns
+    Connector {
+        settings,
+        rng,
+        vmac,
+        links,
+        in_use: .None,
+        up_since_ns: now_ns,
+        pause_ns,
+        not_before_ns: now_ns,
+        next_hub: .Primary,
+        primary_retry_at_ns: .None,
+        stopping: false,
+        last_end: .None,
+    }
+}
+
+priv fn connector_wake(mut c: Connector, now_ns: u64) -> Step {
+    let step = empty_step()
+    settle(mut c, mut step, now_ns)
+    step
+}
+
+/// The link to `hub` is open.
+priv fn connector_opened(mut c: Connector, hub: Hub, now_ns: u64) -> Step {
+    let step = empty_step()
+    if link_of_hub(c, hub) is .Some(i) {
+        let out = link_opened(mut c.links[i], now_ns)
+        apply(mut c, mut step, hub, out, now_ns)
+    }
+    settle(mut c, mut step, now_ns)
+    step
+}
+
+/// A binary message arrived from `hub`.
+priv fn connector_received(mut c: Connector, hub: Hub, octets: [u8], now_ns: u64) -> Step {
+    let step = empty_step()
+    if link_of_hub(c, hub) is .Some(i) {
+        let out = receive_message(mut c.links[i], octets, now_ns)
+        apply(mut c, mut step, hub, out, now_ns)
+    }
+    settle(mut c, mut step, now_ns)
+    step
+}
+
+/// A text message arrived from `hub`.
+priv fn connector_text(mut c: Connector, hub: Hub, now_ns: u64) -> Step {
+    let step = empty_step()
+    if link_of_hub(c, hub) is .Some(i) {
+        let out = text_received(mut c.links[i])
+        apply(mut c, mut step, hub, out, now_ns)
+    }
+    settle(mut c, mut step, now_ns)
+    step
+}
+
+/// The link to `hub` could not be opened, or is closed.
+priv fn connector_lost(mut c: Connector, hub: Hub, now_ns: u64) -> Step {
+    let step = empty_step()
+    if link_of_hub(c, hub) is .Some(i) {
+        let out = link_lost(mut c.links[i])
+        apply(mut c, mut step, hub, out, now_ns)
+    }
+    settle(mut c, mut step, now_ns)
+    step
+}
+
+/// Sends `npdu` through the hub in use. The step holds the one message.
+priv fn connector_send(mut c: Connector, destination: Vmac, npdu: [u8]) -> Step fails { SendRefused } {
+    let .Some(hub) = connected_hub(c) else { fail SendRefused.NotConnected }
+    let .Some(i) = link_of_hub(c, hub) else { fail SendRefused.NotConnected }
+    let octets = send_npdu(mut c.links[i], destination, npdu)?
+    let step = empty_step()
+    step.actions.push(.Send { hub, octets })
+    step.wake_at_ns = next_wake(c)
+    step
+}
+
+/// Leaves the hubs for good.
+priv fn connector_stop(mut c: Connector, now_ns: u64) -> Step {
+    let step = empty_step()
+    c.stopping = true
+    for hub in [Hub.Primary, Hub.Failover] {
+        if link_of_hub(c, hub) is .Some(i) {
+            let out = begin_disconnect(mut c.links[i], now_ns)
+            apply(mut c, mut step, hub, out, now_ns)
+        }
+    }
+    settle(mut c, mut step, now_ns)
+    step
+}
+
+/// The hub that data goes to and comes from.
+priv fn connected_hub(c: Connector) -> Option<Hub> {
+    if c.stopping { .None } else { c.in_use }
+}
+
+/// Why the last connection that ended did so.
+priv fn last_end(c: Connector) -> Option<End> { c.last_end }
+
+/// Every link is closed after `connector_stop`.
+priv fn is_stopped(c: Connector) -> bool { c.stopping && c.links.is_empty() }
+
+priv fn empty_step() -> Step {
+    let actions: Vec<Action> = []
+    Step { actions, data: .None, wake_at_ns: .None }
+}
+
+priv fn link_of_hub(c: Connector, hub: Hub) -> Option<u64> {
+    for i in 0..c.links.len() {
+        if c.links[i].hub == hub { return .Some(i) }
+    }
+    .None
+}
+
+/// Takes over what a connection brought.
+priv fn apply(mut c: Connector, mut step: Step, hub: Hub, out: Outcome, now_ns: u64) {
+    if out.send is .Some(octets) { step.actions.push(.Send { hub, octets: octets.clone() }) }
+    if out.data is .Some(data) { step.data = .Some(Received { origin: data.origin, broadcast: data.broadcast, npdu: data.npdu.clone() }) }
+    if out.end is .Some(end) {
+        ended(mut c, mut step, hub, end, now_ns)
+    } else if link_of_hub(c, hub) is .Some(i) && c.links[i].state == .Connected && c.in_use != .Some(hub) {
+        now_connected(mut c, mut step, hub, now_ns)
+    }
+}
+
+priv fn now_connected(mut c: Connector, mut step: Step, hub: Hub, now_ns: u64) {
+    let before = c.in_use
+    c.in_use = .Some(hub)
+    c.up_since_ns = now_ns
+    c.next_hub = .Primary
+    c.primary_retry_at_ns = if hub == .Failover { .Some(now_ns.saturating_add(c.settings.times.primary_retry_ns)) } else { .None }
+    // back on the primary hub: leave the failover hub
+    if before is .Some(old) && link_of_hub(c, old) is .Some(i) {
+        let out = begin_disconnect(mut c.links[i], now_ns)
+        apply(mut c, mut step, old, out, now_ns)
+    }
+}
+
+priv fn ended(mut c: Connector, mut step: Step, hub: Hub, end: End, now_ns: u64) {
+    let .Some(i) = link_of_hub(c, hub) else { return }
+    let .Ok(link) = move (try c.links.remove(i)) else { return }
+    step.actions.push(.Close { hub, code: close_code(end) })
+    c.last_end = .Some(end)
+    let was_in_use = c.in_use == .Some(hub)
+    if was_in_use { c.in_use = .None }
+    if end == .DuplicateVmac { c.vmac = random_vmac(mut c.rng) }
+    if c.stopping || link.leaving { return }
+    if was_in_use {
+        if now_ns.saturating_sub(c.up_since_ns) >= c.settings.times.reconnect_max_ns { c.pause_ns = c.settings.times.reconnect_min_ns }
+        c.primary_retry_at_ns = .None
+        pause(mut c, now_ns)
+    } else if c.in_use == .Some(.Failover) {
+        // the primary hub is still not there
+        c.primary_retry_at_ns = .Some(now_ns.saturating_add(c.settings.times.primary_retry_ns))
+    } else if hub == .Primary && c.settings.has_failover && end != .DuplicateVmac {
+        c.next_hub = .Failover
+    } else {
+        pause(mut c, now_ns)
+    }
+}
+
+/// The next round starts with the primary hub, after the pause.
+priv fn pause(mut c: Connector, now_ns: u64) {
+    c.next_hub = .Primary
+    c.not_before_ns = now_ns.saturating_add(c.pause_ns)
+    c.pause_ns = std.num.min(c.pause_ns.saturating_mul(2), c.settings.times.reconnect_max_ns)
+}
+
+/// Does what is due, opens what is to be opened, and says when to wake.
+priv fn settle(mut c: Connector, mut step: Step, now_ns: u64) {
+    for hub in [Hub.Primary, Hub.Failover] {
+        if link_of_hub(c, hub) is .Some(i) {
+            let out = wake_connection(mut c.links[i], now_ns)
+            apply(mut c, mut step, hub, out, now_ns)
+        }
+    }
+    if !c.stopping {
+        if c.in_use is .None && c.links.is_empty() && now_ns >= c.not_before_ns {
+            open(mut c, mut step, c.next_hub, now_ns)
+        } else if c.primary_retry_at_ns is .Some(at) && now_ns >= at && link_of_hub(c, .Primary) is .None {
+            c.primary_retry_at_ns = .None
+            open(mut c, mut step, .Primary, now_ns)
+        }
+    }
+    step.wake_at_ns = next_wake(c)
+}
+
+priv fn open(mut c: Connector, mut step: Step, hub: Hub, now_ns: u64) {
+    let node = NodeInfo { vmac: c.vmac, uuid: c.settings.uuid, max_bvlc: c.settings.max_bvlc, max_npdu: c.settings.max_npdu }
+    let first_id = c.rng.below(0x1_0000).to_u16()
+    c.links.push(new_connection(node, hub, c.settings.times, first_id, now_ns))
+    step.actions.push(.Open(hub))
+}
+
+priv fn next_wake(c: Connector) -> Option<u64> {
+    let next: Option<u64> = .None
+    for i in 0..c.links.len() { next = earlier(next, connection_wake_at(c.links[i])) }
+    if c.stopping { return next }
+    if c.in_use is .None && c.links.is_empty() { next = earlier(next, .Some(c.not_before_ns)) }
+    earlier(next, c.primary_retry_at_ns)
+}
+
+priv fn earlier(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    let .Some(x) = a else { return b }
+    let .Some(y) = b else { return a }
+    .Some(std.num.min(x, y))
+}
+
+priv fn random_vmac(mut rng: std.rand.Rng) -> Vmac {
+    // never more than six octets, and never the broadcast address
+    vmac_from(rng.next() & VMAC_RANDOM_BITS | VMAC_KIND) ?? broadcast_vmac()
+}

@@ -47,6 +47,7 @@ sc_layers=(
     "sc/payload.blood"
     "sc/frame.blood"
     "sc/connection.blood sc/connection_receive.blood"
+    "sc/connector.blood"
 )
 
 problems=0
