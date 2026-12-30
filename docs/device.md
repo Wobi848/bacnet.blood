@@ -5,7 +5,8 @@ subscribe to it and write what the program made writable.** Make nothing writabl
 network, and keep the port off networks you do not trust.
 
 A program offers a device and a few values with `bacnet.Server`: others find it with Who-Is and Who-Has, read it with
-ReadProperty and ReadPropertyMultiple, write it with WriteProperty and follow it with SubscribeCOV. `examples/device`
+ReadProperty and ReadPropertyMultiple, write it with WriteProperty and WritePropertyMultiple and follow it with
+SubscribeCOV and SubscribeCOVProperty. `examples/device`
 is a small program around it.
 
 ```rust
@@ -33,14 +34,16 @@ the identifier ASHRAE assigned to you; there is no default. A `Server` is a hand
 ## Objects
 
 Analog Input, Output and Value take a `Value.Real`; Binary Input, Output and Value a `Value.Enumerated` of 0
-(inactive) or 1 (active). `units` is the number of `unit_name` and matters for analog objects. `set_value` changes
+(inactive) or 1 (active); Multi-State Input, Output and Value a `Value.Unsigned` from 1 to `number_of_states`, which is
+1 to 255 and has to be given. `state_text` is empty (the object then has no State_Text) or one text of at most 255
+octets for each state. A present value outside the states is refused by `add`, `set_value` and a write. `units` is the number of `unit_name` and matters for analog objects. `set_value` changes
 the Present_Value of an input or a value, `present_value` reads it. The present value given for an output is its
 Relinquish_Default; its priority array starts empty, and `set_value` refuses an output. A server holds 256 objects,
 with names that are unique, the device's included.
 
 Every object has Object_Identifier, Object_Name, Object_Type, Present_Value, Status_Flags (all false), Event_State
 (normal), Out_Of_Service (false) and Property_List; analog ones Units and COV_Increment (`cov_increment`, 0 unless
-said), binary inputs and outputs Polarity (normal), outputs Priority_Array and Relinquish_Default, and any with a
+said), binary inputs and outputs Polarity (normal), multi-state ones Number_Of_States and, with texts, State_Text, outputs Priority_Array and Relinquish_Default, and any with a
 description Description. The device object has the properties the standard requires of it and
 Active_COV_Subscriptions, with Protocol_Revision 14, Segmentation_Supported none and Database_Revision growing with
 every object added.
@@ -54,6 +57,7 @@ reject a write after the fact.
 - An output is commanded at a priority from 1 to 16 (16 when the write names none); the highest one that holds a
   value decides, Null releases one, and with none the Relinquish_Default is the value. Priority 6 is reserved by the
   standard for minimum on and off times and refused.
+- A multi-state value or output takes an unsigned number from 1 to the number of states.
 - A value object has no priority array: the value is written, a priority is ignored and Null is refused.
 - The errors are write-access-denied, value-out-of-range, invalid-data-type, unknown-object, unknown-property and
   property-is-not-an-array.
@@ -63,6 +67,12 @@ Present_Value is now and the address it came from (which can be forged). At most
 and `present_value` still says what holds. A client that did not hear the answer writes again, and the program is told
 again.
 
+WritePropertyMultiple makes its writes one after the other, in the order of the request, each as a WriteProperty would.
+**It is not all or nothing:** the first write that is refused ends the request, the error names it (object, property,
+element), what came before stays written and is told to the program, and what comes after is not looked at. A request
+that cannot be read to its end is rejected and writes nothing, one without a write is rejected (missing required
+parameter). One with more than 64 writes leaves only the last 64 for the program.
+
 ## Followed
 
 SubscribeCOV is taken for every object but the device, confirmed or unconfirmed, for 1 second to 8 hours; a subscription without an
@@ -71,7 +81,15 @@ once and then when the value changes, an analog one by at least its COV_Incremen
 subscription (a value that changes back within that second is not told). A confirmed notification is sent again three
 times, 3 seconds apart, and then given up: **the subscriber then has an old value until the next change**; until its answer no further one is sent for that subscription.
 Notifications go out in `serve` and, beside a client, while the client waits: a value that `set_value` changes is sent
-then. SubscribeCOVProperty is not served.
+then.
+
+SubscribeCOVProperty follows the Present_Value or the Status_Flags of an object, with the same lifetimes, confirmed or
+not. For the Present_Value of an analog object the increment of the subscriber counts, without one the object's
+COV_Increment; a notification holds the Present_Value and the Status_Flags. A subscription to the Status_Flags, which
+never change here, is told them once and again when renewed. It is a subscription of its own beside a SubscribeCOV of
+the same process and object, ends on its own cancellation, and counts in the same table. Another property is refused
+(not-cov-property or unknown-property), as are an element (property-is-not-an-array) and an increment that is negative
+or not finite (value-out-of-range).
 
 ## What is answered, and to whom
 
@@ -79,10 +97,10 @@ then. SubscribeCOVProperty is not served.
 |---|---|
 | Who-Is, Who-Has that mean this device | I-Am, I-Have: broadcast when the request was broadcast, else to who asked; behind a router, to the router for that station |
 | ReadProperty, ReadPropertyMultiple (ALL, REQUIRED, OPTIONAL) | the values, or the error of the object or property; the device's wildcard instance is taken |
-| WriteProperty | a SimpleACK, or the error ([written](#written)) |
-| SubscribeCOV | a SimpleACK and a notification, or an error: the object, value-out-of-range for a lifetime, resources for a full table |
+| WriteProperty, WritePropertyMultiple | a SimpleACK, or the error ([written](#written)) |
+| SubscribeCOV, SubscribeCOVProperty | a SimpleACK and a notification, or an error: the object or property, value-out-of-range for a lifetime or increment, resources for a full table |
 | a reply longer than the requester takes (or `max_apdu`) | Abort, segmentation-not-supported; a client then reads a list by index |
-| any other confirmed service, WritePropertyMultiple among them | Reject, unrecognized-service |
+| any other confirmed service | Reject, unrecognized-service |
 | a confirmed request whose parameters cannot be read | Reject, other |
 | a segmented request | Abort, segmentation-not-supported |
 

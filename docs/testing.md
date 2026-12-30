@@ -70,7 +70,7 @@ tests/simulators.sh
 builds the examples `bacnet_reader`, `mstp_check` and `bacnet_device`, then runs fifteen parts side by side, each in a network namespace of its own
 (`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/mstp.sh` and `tests/ipv6.sh`. `tests/serving.sh` turns it round: the
 device of `examples/device` is found, read, written and followed by bacnetio (which has no COV on its command line), by
-`bacnet_reader` and by the client programs of bacnet-stack. It takes
+`bacnet_reader` (also WritePropertyMultiple and SubscribeCOVProperty) and by the client programs of bacnet-stack. It takes
 about two minutes (one silencing is left to run out). It first lists everything this machine lacks, then stops.
 
 What it needs:

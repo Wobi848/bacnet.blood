@@ -4,8 +4,8 @@
 ///   --bind        the own address the device is at
 ///   --broadcast   the broadcast address of the subnet, where it hears Who-Is and sends its I-Am
 ///   --vendor      the vendor identifier ASHRAE assigned to you
-/// It runs until it is stopped. The setpoint, the heating valve, the pump and the fan can be written by anyone who
-/// reaches the port; every write is printed.
+/// It runs until it is stopped. The setpoint, the heating valve, the pump, the fan, its stage and the operating mode
+/// can be written by anyone who reaches the port; every write is printed.
 namespace bacnet_device
 
 priv const DEFAULT_PORT: u16 = 47808
@@ -59,6 +59,11 @@ priv fn writable(kind: u32, instance: u32, name: str, present_value: bacnet.Valu
     bacnet.ServerObject { id: bacnet.ObjectId.new(kind, instance)?, name: name.clone(), present_value: present_value.clone(), units, writable: true, lowest, highest }
 }
 
+/// A multi-state point others may write, with a text for each of its states, the first of which is 1.
+priv fn choice(kind: u32, instance: u32, name: str, present: u64, texts: Vec<str>) -> bacnet.ServerObject fails { bacnet.ObjectIdError } {
+    bacnet.ServerObject { id: bacnet.ObjectId.new(kind, instance)?, name: name.clone(), present_value: .Unsigned(present), writable: true, number_of_states: texts.len().to_u32(), state_text: texts.clone() }
+}
+
 /// The points of the unit. The units are the numbers of the standard: 62 degrees Celsius, 98 percent, 95 none.
 priv fn add_points(server: bacnet.Server) fails { bacnet.Error, bacnet.ObjectIdError } {
     server.add(bacnet.ServerObject { id: bacnet.ObjectId.new(0, 1)?, name: "Supply air temperature", present_value: .Real(21.5), units: 62, description: "after the heating coil", cov_increment: 0.5 })?
@@ -67,6 +72,8 @@ priv fn add_points(server: bacnet.Server) fails { bacnet.Error, bacnet.ObjectIdE
     server.add(point(3, 1, "Filter alarm", .Enumerated(0), 95, "")?)?
     server.add(writable(5, 1, "Pump enable", .Enumerated(1), 95, .None, .None)?)?
     server.add(writable(4, 1, "Fan", .Enumerated(0), 95, .None, .None)?)?
+    server.add(choice(14, 1, "Fan stage", 1, ["Off", "Low", "High"])?)?
+    server.add(choice(19, 1, "Operating mode", 2, ["Off", "Auto", "Manual"])?)?
 }
 
 /// A value as the example prints it.
@@ -75,6 +82,7 @@ priv fn text_of(value: bacnet.Value) -> str {
         .Null => "released"
         .Real(number) => "$number"
         .Enumerated(state) => "$state"
+        .Unsigned(state) => "$state"
         _ => "?"
     }
 }
