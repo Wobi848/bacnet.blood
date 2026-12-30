@@ -1,13 +1,13 @@
 # Being a device
 
 Part of the [README](../README.md). **BACnet/IP has no authentication: whoever reaches the port can read the device,
-subscribe to it, write what the program made writable (a writable schedule then also moves the objects it writes) and acknowledge the alarms that the program said need it.** Make nothing writable that must not be changed from the
+subscribe to it, write what the program made writable (a writable schedule then also moves the objects it writes, a writable trend log can be stopped and emptied) and acknowledge the alarms that the program said need it.** Make nothing writable that must not be changed from the
 network, and keep the port off networks you do not trust.
 
 A program offers a device and a few values with `bacnet.Server`: others find it with Who-Is and Who-Has, read it with
 ReadProperty and ReadPropertyMultiple, write it with WriteProperty and WritePropertyMultiple and follow it with
 SubscribeCOV and SubscribeCOVProperty, its objects can report [alarms](#alarms), and it can have
-[schedules and calendars](#schedules-and-calendars). `examples/device`
+[schedules and calendars](#schedules-and-calendars) and [trend logs](#trend-logs). `examples/device`
 is a small program around it.
 
 ```rust
@@ -40,7 +40,7 @@ Analog Input, Output and Value take a `Value.Real`; Binary Input, Output and Val
 octets for each state. A present value outside the states is refused by `add`, `set_value` and a write. `units` is the number of `unit_name` and matters for analog objects. `set_value` changes
 the Present_Value of an input or a value, `present_value` reads it. The present value given for an output is its
 Relinquish_Default; its priority array starts empty, and `set_value` refuses an output. A server holds 256 objects
-(the classes, schedules and calendars included),
+(the classes, schedules, calendars and trend logs included),
 with names that are unique, the device's included.
 
 Every object has Object_Identifier, Object_Name, Object_Type, Present_Value, Status_Flags (only in-alarm can be true), Event_State
@@ -54,7 +54,7 @@ Segmentation_Supported segmented-transmit, with APDU_Segment_Timeout and Max_Seg
 ## Written
 
 Of these objects only the Present_Value of one with `writable: true` is taken, never of an input (for schedules and
-calendars see [below](#schedules-and-calendars)). An analog object may name a
+calendars see [below](#schedules-and-calendars), for trend logs [there](#trend-logs)). An analog object may name a
 `lowest` and a `highest` value; a write outside them is refused (they do not bind `set_value`). There is no way to
 reject a write after the fact.
 
@@ -185,6 +185,44 @@ fn keep_a_timetable(server: bacnet.Server, now: bacnet.DateTime) -> Vec<bacnet.S
   `serve` hands such a write to the program with `Value.Null` as its value; read what holds now with `schedule` or
   `calendar`, which is also how a program keeps it: **the server saves nothing**.
 
+## Trend logs
+
+`add_trend_log` adds a Trend Log (`ServerTrendLog`) over an object of the same server: it keeps the Present_Value of
+that object in a ring of `buffer_size` records, 2 to 65,536, which is all the memory it takes for them. A server holds
+32 logs. **The clock is the program's**, as for schedules: a record carries the time last given to `set_time`, and
+before the first one nothing is recorded.
+
+```rust
+fn keep_a_history(server: bacnet.Server, now: bacnet.DateTime) fails { bacnet.Error, bacnet.ObjectIdError } {
+    let temperature = bacnet.ObjectId.new(0, 4)?
+    server.add(bacnet.ServerObject { id: temperature, name: "Outside temperature", present_value: .Real(4.0), units: 62 })?
+    server.add_trend_log(bacnet.ServerTrendLog { instance: 1, name: "Outside, every quarter", object: temperature, logging: .Interval { seconds: 900 }, buffer_size: 672 })?
+    server.add_trend_log(bacnet.ServerTrendLog { instance: 2, name: "Outside, changes", object: temperature, logging: .Change { increment: 0.5 }, buffer_size: 1000 })?
+    server.set_time(now)?
+    server.set_value(temperature, .Real(5.0))?
+}
+```
+
+- An **interval** log records at a `set_time` that is at least its interval after its last record, also after the clock
+  was set back. So call `set_time` at least as often; missed intervals are not made up.
+- A **change** log records when the Present_Value changes (`set_value`, a write or a schedule), an analog one by at
+  least `increment`, and the value it finds at the first time given. Two changes between two calls of `set_time` carry
+  the same time. A change of the Status_Flags alone is not recorded.
+- A record is the time, the value and the Status_Flags, or a status of the log: stopped, started or emptied. When the
+  ring is full the oldest record goes. With `stop_when_full` the last place takes "log-disabled" instead and Enable
+  becomes false. A record counts from 1 (Total_Record_Count, after 4,294,967,295 again 1).
+- **ReadRange** of Log_Buffer is answered by position, sequence number and time, and without a range. An answer is one
+  APDU, never segments: it has as many records as fit and says more-items, and the requester asks again
+  (`Client.read_log` does). A count of 0, a time that is not one moment or anything else that cannot be read is
+  rejected. By time, the records are looked at in the order they were made, also when the clock was set back.
+- A log has Enable, Stop_When_Full, Buffer_Size, Record_Count, Total_Record_Count, Logging_Type, Log_Interval,
+  Log_DeviceObjectProperty, Status_Flags, Event_State and Log_Buffer (a ReadProperty of it is refused,
+  read-access-denied), and an analog change log Client_COV_Increment. It has no Start_Time and Stop_Time, takes no
+  subscription and reports no alarm (no Notification_Threshold).
+- **Writing** is refused unless the log has `writable: true`. Then Enable takes a Boolean and Record_Count takes 0,
+  which empties the log; `serve` hands such a write to the program. Enabling a full log that stops is refused
+  (log-buffer-full). The server saves nothing, and the program cannot read the records back: they are for the network.
+
 ## Long answers
 
 An answer to ReadProperty or ReadPropertyMultiple that is longer than the requester takes in one APDU (or than
@@ -209,8 +247,9 @@ say that they take no segments and are told segmentation-not-supported.
 |---|---|
 | Who-Is, Who-Has that mean this device | I-Am, I-Have: broadcast when the request was broadcast, else to who asked; behind a router, to the router for that station |
 | ReadProperty, ReadPropertyMultiple (ALL, REQUIRED, OPTIONAL) | the values, or the error of the object or property; the device's wildcard instance is taken |
-| WriteProperty, WritePropertyMultiple | a SimpleACK, or the error ([written](#written), [schedules](#schedules-and-calendars)) |
+| WriteProperty, WritePropertyMultiple | a SimpleACK, or the error ([written](#written), [schedules](#schedules-and-calendars), [trend logs](#trend-logs)) |
 | SubscribeCOV, SubscribeCOVProperty | a SimpleACK and a notification, or an error: the object or property, value-out-of-range for a lifetime or increment, resources for a full table |
+| ReadRange | the records of a [trend log](#trend-logs), or the error (property-is-not-a-list for any other property) |
 | GetEventInformation, AcknowledgeAlarm | the list, a SimpleACK, or the error ([alarms](#alarms)) |
 | a reply longer than the requester takes (or `max_apdu`) | [segments](#long-answers); without them Abort, segmentation-not-supported, and a client then reads a list by index |
 | any other confirmed service | Reject, unrecognized-service |
