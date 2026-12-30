@@ -57,30 +57,27 @@ priv fn named_bits(what: str, bits: Vec<(str, bool)>) -> str {
 priv const EVENT_LOG_OBJECT_TYPE: u32 = 25
 
 /// Writes the records page by page as they come, the oldest first; with `last` only the newest so many.
-priv fn show_trend(address: str, object: str, last: Option<u64>, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn show_trend(address: str, object: str, last: Option<u64>, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let .Some(log) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example trend-log,1 or 20,1, or event-log,1") }
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let device = client.identify(target)?
-        let cursor = if last is .Some(count) { bacnet.LogCursor.newest(log, count) } else { bacnet.LogCursor.new(log) }
-        let shown: u64 = 0
-        while !cursor.is_finished() {
-            if log.kind() == EVENT_LOG_OBJECT_TYPE {
-                for record in client.read_next_event_records(device, mut cursor, bacnet.EVENT_RECORDS_PER_REQUEST)? {
-                    write_row(event_record_row(record))?
-                    shown += 1
-                }
-            } else {
-                for record in client.read_next_log_records(device, mut cursor, bacnet.RECORDS_PER_REQUEST)? {
-                    write_row(record_row(record))?
-                    shown += 1
-                }
+    let target = address_of(address, port)?
+    let client = bacnet.Client.new()
+    let device = client.identify(target)?
+    let cursor = if last is .Some(count) { bacnet.LogCursor.newest(log, count) } else { bacnet.LogCursor.new(log) }
+    let shown: u64 = 0
+    while !cursor.is_finished() {
+        if log.kind() == EVENT_LOG_OBJECT_TYPE {
+            for record in client.read_next_event_records(device, mut cursor, bacnet.EVENT_RECORDS_PER_REQUEST)? {
+                write_row(event_record_row(record))?
+                shown += 1
+            }
+        } else {
+            for record in client.read_next_log_records(device, mut cursor, bacnet.RECORDS_PER_REQUEST)? {
+                write_row(record_row(record))?
+                shown += 1
             }
         }
-        if cursor.has_gap { std.sys.Stdio.eprintln("bacnet_reader: the device overwrote records before they could be read; some are missing") }
-        std.sys.Stdio.eprintln("$shown record(s)")
-        0
     }
+    if cursor.has_gap { std.sys.Stdio.eprintln("bacnet_reader: the device overwrote records before they could be read; some are missing") }
+    std.sys.Stdio.eprintln("$shown record(s)")
+    0
 }

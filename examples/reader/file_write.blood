@@ -3,7 +3,7 @@
 namespace bacnet_reader
 
 /// The `write-file` command; returns the exit code: 1 unless the whole content was accepted.
-priv fn write_file(link: Link, object: str, input: str, start: Option<u32>, append: bool, max_octets: u64, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn write_file(link: Link, object: str, input: str, start: Option<u32>, append: bool, max_octets: u64, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     try {
         let .Some(file) = bacnet.ObjectId.parse(object) else { fail Refusal { reason: NOT_AN_OBJECT } }
         if file.kind() != FILE_OBJECT_TYPE { fail Refusal { reason: NOT_A_FILE } }
@@ -49,30 +49,27 @@ priv fn records_of(content: [u8]) -> Vec<Vec<u8>> {
 }
 
 /// Says what would be written, writes it when `yes`, and says how far it came.
-priv fn send_content(link: Link, file: bacnet.ObjectId, from: bacnet.FileStart, content: Vec<u8>, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
-    let own = std.sys.Ipv4Addr.parse(link.bind)?
-    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let device = client.identify(target)?
-        let by_record = is_record_file(mut client, device, file)?
-        let records: Vec<Vec<u8>> = if by_record { records_of(content.view_of()) } else { [] }
-        let total = if by_record { records.len() } else { content.len() }
-        let unit = if by_record { "records" } else { "octets" }
-        let place = if from is .At(position) { "from $position" } else { "at the end" }
-        write_row(["will write", file.show(), "$total $unit", place])?
-        write_row(["before", "file-size", file_size(mut client, device, file)])?
-        if !yes {
-            std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
-            return 0
-        }
-        let report = if by_record { client.write_record_file(device, file, from, records)? } else { client.write_file(device, file, from, content.view_of())? }
-        write_row(report_fields(report, total, unit))?
-        write_row(["after", "file-size", file_size(mut client, device, file)])?
-        if report.state == bacnet.PieceState.Accepted { return 0 }
-        std.sys.Stdio.eprintln("bacnet_reader: the write stopped: the file in the device may now hold a part of the new content and a part of the old")
-        1
+priv fn send_content(link: Link, file: bacnet.ObjectId, from: bacnet.FileStart, content: Vec<u8>, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
+    let target = address_of(link.address, link.port)?
+    let client = bacnet.Client.new()
+    let device = client.identify(target)?
+    let by_record = is_record_file(mut client, device, file)?
+    let records: Vec<Vec<u8>> = if by_record { records_of(content.view_of()) } else { [] }
+    let total = if by_record { records.len() } else { content.len() }
+    let unit = if by_record { "records" } else { "octets" }
+    let place = if from is .At(position) { "from $position" } else { "at the end" }
+    write_row(["will write", file.show(), "$total $unit", place])?
+    write_row(["before", "file-size", file_size(mut client, device, file)])?
+    if !yes {
+        std.sys.Stdio.eprintln("bacnet_reader: nothing was written; add --yes to write it")
+        return 0
     }
+    let report = if by_record { client.write_record_file(device, file, from, records)? } else { client.write_file(device, file, from, content.view_of())? }
+    write_row(report_fields(report, total, unit))?
+    write_row(["after", "file-size", file_size(mut client, device, file)])?
+    if report.state == bacnet.PieceState.Accepted { return 0 }
+    std.sys.Stdio.eprintln("bacnet_reader: the write stopped: the file in the device may now hold a part of the new content and a part of the old")
+    1
 }
 
 /// The File_Size of the file in words, or why it could not be read: it is shown, never relied on.

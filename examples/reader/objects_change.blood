@@ -38,70 +38,64 @@ priv fn initial_of(item: str) -> Option<bacnet.InitialValue> {
 }
 
 /// The `create` command; returns the exit code: 1 when no object is known to have been made.
-priv fn create_object_command(link: Link, object: str, items: Vec<str>, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn create_object_command(link: Link, object: str, items: Vec<str>, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let .Some(asked) = new_object_of(object) else { return complain("the object is a type (analog-value) or a type and an instance (analog-value,5)") }
     let initial: Vec<bacnet.InitialValue> = []
     for item in items {
         let .Some(value) = initial_of(item) else { return complain("an initial value is PROPERTY=KIND:VALUE, KIND one of real, double, unsigned, signed, enum, bool, text, or PROPERTY=null") }
         initial.push(value)
     }
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
-    let own = std.sys.Ipv4Addr.parse(link.bind)?
-    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let device = client.identify(target)?
-        let what = match asked {
-            .OfType(_) => "a new object of the type $object"
-            .Identified(id) => id.show()
-        }
-        write_row(["will create", link.address.clone(), what, std.text.join(items, " ")])?
-        if !yes {
-            std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to send it")
-            return 0
-        }
-        try {
-            match client.create_object(device, asked, initial)? {
-                .Created(made) => {
-                    write_row(["created", made.show()])?
-                    0
-                }
-                .Refused { error, value } => {
-                    let failed = if value is .Some(place) { ", at the initial value $place (${items[place.to_u64() - 1].clone()})" } else { "" }
-                    complain("the device made no object: ${error.show()}$failed")
-                }
-                .Unconfirmed => complain("the device did not answer: it is not known whether an object was made; read its object list before asking again")
+    let target = address_of(link.address, link.port)?
+    let client = bacnet.Client.new()
+    let device = client.identify(target)?
+    let what = match asked {
+        .OfType(_) => "a new object of the type $object"
+        .Identified(id) => id.show()
+    }
+    write_row(["will create", link.address.clone(), what, std.text.join(items, " ")])?
+    if !yes {
+        std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to send it")
+        return 0
+    }
+    try {
+        match client.create_object(device, asked, initial)? {
+            .Created(made) => {
+                write_row(["created", made.show()])?
+                0
             }
-        } catch {
-            bacnet.Error.OutOfRange => complain("not sent: the instance or the type is out of range, or the address is not that of one device")
-            _ => ?
+            .Refused { error, value } => {
+                let failed = if value is .Some(place) { ", at the initial value $place (${items[place.to_u64() - 1].clone()})" } else { "" }
+                complain("the device made no object: ${error.show()}$failed")
+            }
+            .Unconfirmed => complain("the device did not answer: it is not known whether an object was made; read its object list before asking again")
         }
+    } catch {
+        bacnet.Error.OutOfRange => complain("not sent: the instance or the type is out of range, or the address is not that of one device")
+        _ => ?
     }
 }
 
 /// The `delete` command; returns the exit code: 1 when the object is not known to be deleted.
-priv fn delete_object_command(link: Link, object: str, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn delete_object_command(link: Link, object: str, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let .Some(id) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example analog-value,5 or 2,5") }
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
-    let own = std.sys.Ipv4Addr.parse(link.bind)?
-    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let device = client.identify(target)?
-        write_row(["will delete", link.address.clone(), id.show()])?
-        if !yes {
-            std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to send it")
-            return 0
-        }
-        try {
-            match client.delete_object(device, id)? {
-                .Accepted => {
-                    write_row(["deleted", id.show()])?
-                    0
-                }
-                .Unconfirmed => complain("the device did not answer: it may or may not have deleted the object")
+    let target = address_of(link.address, link.port)?
+    let client = bacnet.Client.new()
+    let device = client.identify(target)?
+    write_row(["will delete", link.address.clone(), id.show()])?
+    if !yes {
+        std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to send it")
+        return 0
+    }
+    try {
+        match client.delete_object(device, id)? {
+            .Accepted => {
+                write_row(["deleted", id.show()])?
+                0
             }
-        } catch {
-            bacnet.Error.OutOfRange => complain("not sent: that object or address cannot be named for a deletion")
-            _ => ?
+            .Unconfirmed => complain("the device did not answer: it may or may not have deleted the object")
         }
+    } catch {
+        bacnet.Error.OutOfRange => complain("not sent: that object or address cannot be named for a deletion")
+        _ => ?
     }
 }

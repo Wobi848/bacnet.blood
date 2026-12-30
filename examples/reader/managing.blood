@@ -41,13 +41,13 @@ priv fn order_text(order: Order) -> str {
 }
 
 /// The `restart` command; returns the exit code.
-priv fn restart_device(link: Link, kind: str, password: Option<str>, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn restart_device(link: Link, kind: str, password: Option<str>, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let .Some(state) = restart_state_of(kind) else { return complain("the restart is coldstart or warmstart") }
     carry_out_order(.Restart(state), link, password, yes)?
 }
 
 /// The `silence` command; returns the exit code.
-priv fn silence_device(link: Link, minutes: Option<u16>, everything: bool, password: Option<str>, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn silence_device(link: Link, minutes: Option<u16>, everything: bool, password: Option<str>, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let .Some(order) = silence_of(minutes, everything) else { return complain("--minutes is how long the device is silent, 1 to 65535; there is no silencing without an end") }
     carry_out_order(order, link, password, yes)?
 }
@@ -63,29 +63,26 @@ priv fn device_to_order(mut client: bacnet.Client, target: std.sys.SocketAddr, o
     }
 }
 
-priv fn carry_out_order(order: Order, link: Link, password: Option<str>, yes: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(link.address)?, link.port)
-    let own = std.sys.Ipv4Addr.parse(link.bind)?
-    provide { bacnet.Wire.Udp(own, link.port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let device = device_to_order(mut client, target, order)?
-        write_row(["will send", link.address.clone(), order_text(order)])?
-        if !yes {
-            std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to send it")
-            return 0
-        }
-        try {
-            match send_order(mut client, device, order, password)? {
-                .Accepted => {
-                    write_row(["accepted"])?
-                    0
-                }
-                .Unconfirmed => complain("the device did not answer: it may or may not have done it")
+priv fn carry_out_order(order: Order, link: Link, password: Option<str>, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let target = address_of(link.address, link.port)?
+    let client = bacnet.Client.new()
+    let device = device_to_order(mut client, target, order)?
+    write_row(["will send", link.address.clone(), order_text(order)])?
+    if !yes {
+        std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to send it")
+        return 0
+    }
+    try {
+        match send_order(mut client, device, order, password)? {
+            .Accepted => {
+                write_row(["accepted"])?
+                0
             }
-        } catch {
-            bacnet.Error.OutOfRange => complain("not sent: a password has 1 to 20 characters, and the address has to be that of one device")
-            _ => ?
+            .Unconfirmed => complain("the device did not answer: it may or may not have done it")
         }
+    } catch {
+        bacnet.Error.OutOfRange => complain("not sent: a password has 1 to 20 characters, and the address has to be that of one device")
+        _ => ?
     }
 }
 

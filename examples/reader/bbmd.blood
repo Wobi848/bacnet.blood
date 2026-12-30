@@ -3,32 +3,30 @@ namespace bacnet_reader
 
 /// The two tables of a BBMD, one tab-separated line for each entry. A table the BBMD does not give is
 /// said on stderr and makes the exit code 1; the other is still shown.
-priv fn show_bbmd_tables(address: str, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let bbmd = socket_address(address, port)?
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let failures: u8 = 0
-        try {
-            for entry in client.read_broadcast_table(bbmd)? {
-                write_row(["bdt", entry.address.text(), entry.mask.text()])?
-            }
-        } catch {
-            bacnet.Error.BbmdRefused { code } => failures += report_table_problem("broadcast distribution table", bacnet.Error.BbmdRefused { code })
-            bacnet.Error.NoAnswer => failures += report_table_problem("broadcast distribution table", bacnet.Error.NoAnswer)
-            _ => ?
+priv fn show_bbmd_tables(address: str, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let bbmd = address_and_port(address, port)?
+    if bbmd.is_v6() { return complain("BACnet/IPv6 has no broadcast distribution table and no foreign device table to show") }
+    let client = bacnet.Client.new()
+    let failures: u8 = 0
+    try {
+        for entry in client.read_broadcast_table(bbmd)? {
+            write_row(["bdt", entry.address.text(), entry.mask.text()])?
         }
-        try {
-            for entry in client.read_foreign_table(bbmd)? {
-                write_row(["fdt", entry.address.text(), "${entry.time_to_live}", "${entry.remaining}"])?
-            }
-        } catch {
-            bacnet.Error.BbmdRefused { code } => failures += report_table_problem("foreign device table", bacnet.Error.BbmdRefused { code })
-            bacnet.Error.NoAnswer => failures += report_table_problem("foreign device table", bacnet.Error.NoAnswer)
-            _ => ?
-        }
-        if failures > 0 { 1 } else { 0 }
+    } catch {
+        bacnet.Error.BbmdRefused { code } => failures += report_table_problem("broadcast distribution table", bacnet.Error.BbmdRefused { code })
+        bacnet.Error.NoAnswer => failures += report_table_problem("broadcast distribution table", bacnet.Error.NoAnswer)
+        _ => ?
     }
+    try {
+        for entry in client.read_foreign_table(bbmd)? {
+            write_row(["fdt", entry.address.text(), "${entry.time_to_live}", "${entry.remaining}"])?
+        }
+    } catch {
+        bacnet.Error.BbmdRefused { code } => failures += report_table_problem("foreign device table", bacnet.Error.BbmdRefused { code })
+        bacnet.Error.NoAnswer => failures += report_table_problem("foreign device table", bacnet.Error.NoAnswer)
+        _ => ?
+    }
+    if failures > 0 { 1 } else { 0 }
 }
 
 priv fn report_table_problem(table: str, error: bacnet.Error) -> u8 needs { std.sys.Stdio } {
@@ -40,18 +38,17 @@ priv fn report_table_problem(table: str, error: bacnet.Error) -> u8 needs { std.
 /// again right after the search, also when the search fails, so that naming the devices or writing the
 /// output cannot let it run out. The search is one request, so the registration is not renewed; `ttl` is only for
 /// the case that the entry cannot be deleted.
-priv fn scan_through_bbmd(bbmd: str, bind: str, port: u16, wait: u64, query: bacnet.Query, ttl: u16) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    if own == std.sys.Ipv4Addr.UNSPECIFIED { fail bacnet.Error.OutOfRange }
-    let bbmd_address = socket_address(bbmd, port)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let registration = client.register_foreign_device(std.sys.SocketAddr.v4(own, port), bbmd_address, ttl)?
-        errdefer { delete_entry(mut client, registration) }
-        let devices = bacnet.search_through(mut registration, query, wait * NANOS_PER_SECOND)?
-        delete_entry(mut client, registration)
-        report_devices(mut client, devices)?
-    }
+priv fn scan_through_bbmd(bbmd: str, bind: str, port: u16, wait: u64, query: bacnet.Query, ttl: u16) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let own = address_of(bind, port)?
+    // the BBMD is told this address, so it has to be one
+    if own.ip().text() == "0.0.0.0" || own.ip().text() == "::" { fail bacnet.Error.OutOfRange }
+    let bbmd_address = address_and_port(bbmd, port)?
+    let client = bacnet.Client.new()
+    let registration = client.register_foreign_device(own, bbmd_address, ttl)?
+    errdefer { delete_entry(mut client, registration) }
+    let devices = bacnet.search_through(mut registration, query, wait * NANOS_PER_SECOND)?
+    delete_entry(mut client, registration)
+    report_devices(mut client, devices)?
 }
 
 /// Deletes the entry of this host at the BBMD. A BBMD that does not is a remark on stderr and not a failure: the
@@ -67,10 +64,4 @@ priv fn delete_entry(mut client: bacnet.Client, registration: bacnet.Registratio
 
 priv fn report_entry_left(problem: str, registration: bacnet.Registration) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("bacnet_reader: the entry at the BBMD was not deleted ($problem); it ends by itself after ${registration.time_to_live} seconds, plus the BBMD's grace period")
-}
-
-/// `ADDRESS` with the default port, or `ADDRESS:PORT`.
-priv fn socket_address(text: str, port: u16) -> std.sys.SocketAddr fails { std.Malformed } {
-    if std.text.contains(text, ":") { return std.sys.SocketAddr.parse(text)? }
-    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(text)?, port)
 }

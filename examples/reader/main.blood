@@ -1,9 +1,9 @@
-/// A small BACnet/IP reader for the terminal: finds devices and lists a device's objects.
+/// A small BACnet reader for the terminal, over IPv4 and IPv6 (`medium.blood`): finds devices and lists a device's objects.
 namespace bacnet_reader
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000
 
-/// Finds BACnet/IP devices and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates`, `write-file`, `backup save`, `backup restore`, `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove` are told to, and only with `--yes`.
+/// Finds BACnet devices (over IPv4, or over IPv6 for an IPv6 ADDRESS, such as fe80::1%2) and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates`, `write-file`, `backup save`, `backup restore`, `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove` are told to, and only with `--yes`.
 @derive(cli.Command)
 pub enum Command {
     /// List the devices that answer a bacnet.search

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds bacnet_reader, mstp_check, ipv6_check and bacnet_device and runs the checks against the simulated devices and the reference
+# Builds bacnet_reader, mstp_check and bacnet_device and runs the checks against the simulated devices and the reference
 # implementations, in parts that run at the same time, each in a network namespace of its own:
 #
 #   tests/devices.sh   bacnetio's plant and controller and the server of bacnet-stack: scan and read,
@@ -58,12 +58,10 @@ missing=$(missing_requirements)
 $missing"
 (cd "$root" && blood build bacnet_reader.main -o bacnet_reader >/dev/null) || fail "blood build failed"
 (cd "$root" && blood build mstp_check.main -o mstp_check >/dev/null) || fail "blood build failed"
-(cd "$root" && blood build ipv6_check.main -o ipv6_check >/dev/null) || fail "blood build failed"
 (cd "$root" && blood build bacnet_device.main -o bacnet_device >/dev/null) || fail "blood build failed"
 export BACNET_READER=$root/bacnet_reader
 export BACNET_MSTP_CHECK=$root/mstp_check
 export BACNET_DEVICE=$root/bacnet_device
-export BACNET_IPV6_CHECK=$root/ipv6_check
 
 log_dir=$(mktemp -d "${TMPDIR:-/tmp}/bacnet-blood-parts.XXXXXX")
 part_pids=()

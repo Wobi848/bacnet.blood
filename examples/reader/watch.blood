@@ -29,7 +29,7 @@ priv fn notification_row(notification: bacnet.CovNotification) -> Vec<str> {
 }
 
 /// Subscribes, follows until the time is up or a signal asks to end, and cancels, also when following fails.
-priv fn watch_object(address: str, object: str, property: Option<str>, increment: Option<str>, seconds: Option<u64>, lifetime_s: u32, unconfirmed: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn watch_object(address: str, object: str, property: Option<str>, increment: Option<str>, seconds: Option<u64>, lifetime_s: u32, unconfirmed: bool, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let .Some(watched) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example analog-input,1 or 0,1") }
     if lifetime_s == 0 { return complain("--lifetime is the number of seconds the device keeps the subscription, at least 1") }
     if seconds is .Some(wanted) && wanted > MAX_WAIT_SECONDS { return complain("--seconds is at most $MAX_WAIT_SECONDS; leave it out to watch until Ctrl-C") }
@@ -48,25 +48,22 @@ priv fn watch_object(address: str, object: str, property: Option<str>, increment
         step = .Some(value)
     }
     let watch = Watch { object: watched, property: asked, increment: step, lifetime_s, confirmed: !unconfirmed, seconds }
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
-    let own = std.sys.Ipv4Addr.parse(bind)?
+    let target = address_of(address, port)?
     // before the subscription: from here on Ctrl-C ends the watching and no longer kills the program
     let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer std.sys.Signals.close(move signals)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let device = client.identify(target)?
-        try {
-            subscribe(mut client, device, watch)?
-        } catch {
-            // the answer for every other command ("no object list") would be wrong here
-            bacnet.Error.Device { class, code } => return complain("the device refused: ${bacnet.Error.Device { class, code }.show()}")
-            _ => ?
-        }
-        errdefer { cancel_subscription(mut client, device, watch) }
-        follow(mut client, device, watch, signals)?
-        if cancel_subscription(mut client, device, watch) { 0 } else { 1 }
+    let client = bacnet.Client.new()
+    let device = client.identify(target)?
+    try {
+        subscribe(mut client, device, watch)?
+    } catch {
+        // the answer for every other command ("no object list") would be wrong here
+        bacnet.Error.Device { class, code } => return complain("the device refused: ${bacnet.Error.Device { class, code }.show()}")
+        _ => ?
     }
+    errdefer { cancel_subscription(mut client, device, watch) }
+    follow(mut client, device, watch, signals)?
+    if cancel_subscription(mut client, device, watch) { 0 } else { 1 }
 }
 
 /// Writes the notifications as they come and renews the subscription when half of its time has passed.

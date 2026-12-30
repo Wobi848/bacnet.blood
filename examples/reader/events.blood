@@ -12,25 +12,22 @@ priv fn event_row(event: bacnet.EventNotification) -> Vec<str> {
 }
 
 /// Listens for `seconds`, for the notifications of `process` from the device at `address`.
-priv fn listen_for_events(address: str, process: u32, seconds: u64, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+priv fn listen_for_events(address: str, process: u32, seconds: u64, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     if seconds == 0 || seconds > MAX_WAIT_SECONDS { return complain("--seconds is 1 to $MAX_WAIT_SECONDS") }
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        // the device is named by its address alone: it names itself in what it sends
-        client.accept_events(bacnet.Device { id: bacnet.ANY_DEVICE, address: target, station: .None, max_apdu: .None }, process)
-        let end = std.sys.Clock.now().saturating_add(seconds * NANOS_PER_SECOND)
-        let heard: u64 = 0
-        loop {
-            let now = std.sys.Clock.now()
-            if now >= end { break }
-            if client.next_event(end - now)? is .Some(event) {
-                write_row(event_row(event))?
-                heard += 1
-            }
+    let target = address_of(address, port)?
+    let client = bacnet.Client.new()
+    // the device is named by its address alone: it names itself in what it sends
+    client.accept_events(bacnet.Device { id: bacnet.ANY_DEVICE, address: target, station: .None, max_apdu: .None }, process)
+    let end = std.sys.Clock.now().saturating_add(seconds * NANOS_PER_SECOND)
+    let heard: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { break }
+        if client.next_event(end - now)? is .Some(event) {
+            write_row(event_row(event))?
+            heard += 1
         }
-        std.sys.Stdio.eprintln("$heard event notification(s) in $seconds seconds")
-        0
     }
+    std.sys.Stdio.eprintln("$heard event notification(s) in $seconds seconds")
+    0
 }
