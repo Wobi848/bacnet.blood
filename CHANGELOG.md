@@ -20,7 +20,8 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
   the program sets (`Server.add_notification_class`, `Server.set_recipients`); confirmed and unconfirmed event notifications;
   GetEventInformation and AcknowledgeAlarm; `Server.event_state` and `Server.acknowledged`. Time stamps are sequence numbers;
   there is no fault detection and no GetAlarmSummary. `examples/device` has `--notify` and `--notify-unconfirmed`.
-- BACnet/SC is being prepared: the workspace has a package `bacnet_sc` (folder `sc/`) with its messages as pure code. **It cannot connect to
+- BACnet/SC is being prepared: the workspace has a package `bacnet_sc` (folder `sc/`) with its messages and the connection of a node
+  to its hubs (heartbeat, pauses, failover hub) as pure code. **It cannot connect to
   anything yet**, and no real hub can be reached before Blood has TLS client certificates ([plan](docs/sc-plan.md)).
 
 ### Changed
