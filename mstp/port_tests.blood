@@ -98,8 +98,8 @@ test "a port by name that is not there or is no terminal is not opened, and the 
 }
 
 test "each reason for which a port is not used has a kind of its own" {
-    let kinds: Vec<std.sys.IoKind> = [.NotFound, .Denied, .Other { code: std.os.EBUSY }, .Other { code: std.os.ENOTTY }, .Invalid, .UnexpectedEof, .WouldBlock, .Other { code: 71 }]
-    let reasons: Vec<serial.Error> = [.NotFound, .Denied, .InUse, .NotSerial, .Refused { setting: .Speed }, .Disconnected, .WriteTimeout { written: 3 }, .System { code: 71 }]
+    let kinds: Vec<std.sys.IoKind> = [.NotFound, .Denied, .Other { code: std.os.EBUSY }, .Other { code: std.os.ENOTTY }, .Invalid, .UnexpectedEof, .WouldBlock, .Other { code: std.os.ENOTSUP }, .Other { code: 71 }]
+    let reasons: Vec<serial.Error> = [.NotFound, .Denied, .InUse, .NotSerial, .Refused { setting: .Speed }, .Disconnected, .WriteTimeout { written: 3 }, .Unsupported, .System { code: 71 }]
     for i in 0..reasons.len() {
         let told = serial_error("/dev/ttyS9", reasons[i])
         assert told.kind == kinds[i]
