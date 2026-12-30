@@ -4,7 +4,10 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
-Nothing yet.
+### Changed
+
+- `bacnet_mstp` uses [serial.blood](https://github.com/Wobi848/serial.blood) 0.2.0. A program that names `serial` in its own
+  `package.blood` has to name the tag `v0.2.0` too.
 
 ## 0.6.0 - IPv6
 
