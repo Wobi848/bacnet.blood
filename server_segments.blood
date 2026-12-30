@@ -1,0 +1,147 @@
+/// The long answers of a server, sent in segments (clause 5.4): at most `ServerOptions.segmented_answers` at once, one
+/// segment at a time, sent again when no SegmentACK comes and given up after `apdu_retries`. Only the acknowledgement of
+/// the segment that is on its way counts, so each answer ends by itself. Pure: no `Wire`.
+namespace bacnet
+
+/// The proposed window: one. bacnetio (bacnet-client 0.15) waits for a whole window before it acknowledges the first
+/// segment, which goes alone (clause 5.4.4), so a larger one would cost it a timeout for every answer.
+priv const SEGMENT_WINDOW: u8 = 1
+priv const MAX_SEGMENTED_ANSWERS: u64 = 16
+priv const MAX_SEGMENTS_A_SECOND: u64 = 200
+/// The octets of APDU before the service octets of a segment of a ComplexACK.
+priv const SERVED_SEGMENT_HEADER_OCTETS: u64 = 5
+priv const SEGMENTED_ACK: u8 = 0x38
+priv const MORE_SEGMENTS: u8 = 0x04
+
+/// An answer on its way in segments, to the requester it is for.
+priv struct SegmentedReply {
+    priv from: std.sys.SocketAddr
+    priv station: Option<Station>
+    priv invoke: u8
+    priv service: u8
+    /// The service octets of the whole answer.
+    priv octets: Vec<u8>
+    /// How many of them a segment holds.
+    priv size: u64
+    /// The segment that is on its way.
+    priv number: u64
+    /// Whether an acknowledgement asks for the next segment now.
+    priv due: bool
+    priv retry_at: u64
+    priv retries_left: u64
+}
+
+priv fn are_segment_options(options: ServerOptions) -> bool {
+    options.segmented_answers <= MAX_SEGMENTED_ANSWERS && options.segment_timeout_ms >= 100 && options.segment_timeout_ms <= 60_000 && options.apdu_retries <= 10
+}
+
+priv fn segment_wait_ns(options: ServerOptions) -> u64 {
+    options.segment_timeout_ms * 1_000_000
+}
+
+priv fn segment_total(answer: SegmentedReply) -> u64 {
+    (answer.octets.len() + answer.size - 1) / answer.size
+}
+
+/// Segment `number` of the answer. Its data expects a reply.
+priv fn reply_segment(answer: SegmentedReply, number: u64) -> Vec<u8> {
+    let from = number * answer.size
+    let more = from + answer.size < answer.octets.len()
+    let to = if more { from + answer.size } else { answer.octets.len() }
+    // at most `MAX_ANSWER_SEGMENTS` segments, so the number never wraps
+    let apdu: Vec<u8> = [SEGMENTED_ACK | if more { MORE_SEGMENTS } else { 0 }, answer.invoke, number.to_u8(), SEGMENT_WINDOW, answer.service]
+    apdu.push_bytes(answer.octets[from..to])
+    served_frame(.Direct, answer.station, true, apdu.view_of())
+}
+
+/// The place of the answer to the request `invoke` of this requester.
+priv fn answer_place(state: ServerState, from: std.sys.SocketAddr, station: Option<Station>, invoke: u8) -> Option<u64> {
+    for place in 0..state.answers.len() {
+        if state.answers[place].from == from && state.answers[place].invoke == invoke && state.answers[place].station == station { return .Some(place) }
+    }
+    .None
+}
+
+priv fn forget_answer(mut state: ServerState, from: std.sys.SocketAddr, station: Option<Station>, invoke: u8) {
+    if answer_place(state, from, station, invoke) is .Some(place) { drop_answer(mut state, place) }
+}
+
+priv fn drop_answer(mut state: ServerState, place: u64) {
+    let removed = try state.answers.remove(place)
+    assert removed is .Ok(_)
+}
+
+/// Whether another answer for this IP address may be started: one address gets half of the places at most.
+priv fn has_answer_place(state: ServerState, from: std.sys.SocketAddr) -> bool {
+    let most = state.options.segmented_answers
+    if state.answers.len() >= most { return false }
+    let of_address: u64 = 0
+    for answer in state.answers {
+        if answer.from.ip() == from.ip() { of_address += 1 }
+    }
+    of_address == 0 || of_address < most / 2
+}
+
+/// Starts to send `octets` in segments of up to `apdu` octets of APDU and gives the first one, which goes alone; or an
+/// Abort when there is no place for another answer.
+priv fn open_answer(mut state: ServerState, from: std.sys.SocketAddr, request: ServedRequest, service: u8, octets: Vec<u8>, apdu: u64, now: u64) -> Vec<u8> {
+    if !has_answer_place(state, from) { return abort_frame(request.source, request.invoke, ABORT_REASON_BUFFER_OVERFLOW) }
+    let answer = SegmentedReply { from, station: request.source.clone(), invoke: request.invoke, service, octets: octets.clone(), size: apdu - SERVED_SEGMENT_HEADER_OCTETS, number: 0, due: false, retry_at: now + segment_wait_ns(state.options), retries_left: state.options.apdu_retries }
+    let first = reply_segment(answer, 0)
+    state.answers.push(answer.clone())
+    first
+}
+
+/// A SegmentACK, also a negative one: the requester has the segments up to `sequence`. The next one is then due. One
+/// for another segment (repeated, too old or too new) changes nothing.
+priv fn segment_acknowledged(mut state: ServerState, from: std.sys.SocketAddr, station: Option<Station>, invoke: u8, sequence: u64) {
+    let .Some(place) = answer_place(state, from, station, invoke) else { return }
+    if sequence != state.answers[place].number { return }
+    if sequence + 1 >= segment_total(state.answers[place]) {
+        drop_answer(mut state, place)
+        return
+    }
+    state.answers[place].number = sequence + 1
+    state.answers[place].due = true
+    state.answers[place].retries_left = state.options.apdu_retries
+}
+
+/// The segments to send at `now`: the next one after an acknowledgement, or the one that was not acknowledged in time.
+/// An answer whose retries are used up is given up. What the bound on segments a second holds back goes with the next
+/// retry.
+priv fn due_segments(mut state: ServerState, now: u64) -> Vec<Outgoing> {
+    state.now = now
+    let due: Vec<Outgoing> = []
+    let place: u64 = 0
+    while place < state.answers.len() {
+        if !state.answers[place].due {
+            if now < state.answers[place].retry_at {
+                place += 1
+                continue
+            }
+            if state.answers[place].retries_left == 0 {
+                drop_answer(mut state, place)
+                continue
+            }
+            state.answers[place].retries_left -= 1
+        }
+        if rate_allows(mut state.segments, now) {
+            due.push(Outgoing { to: state.answers[place].from, frame: reply_segment(state.answers[place], state.answers[place].number) })
+        }
+        state.answers[place].due = false
+        state.answers[place].retry_at = now + segment_wait_ns(state.options)
+        place += 1
+    }
+    due
+}
+
+/// The time at which `due_segments` has something again, when nothing else happens.
+priv fn next_segment_time(state: ServerState, now: u64) -> Option<u64> {
+    let wake: Option<u64> = .None
+    for answer in state.answers {
+        let at = if answer.due { now } else { answer.retry_at }
+        if wake is .Some(known) && known <= at { continue }
+        wake = .Some(at)
+    }
+    wake
+}

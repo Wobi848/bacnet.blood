@@ -46,8 +46,19 @@ priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [
         notification_answered(mut state, from, request.source, request.invoke)
         return .None
     }
+    if request.asked is .RequestAborted {
+        forget_answer(mut state, from, request.source, request.invoke)
+        notification_answered(mut state, from, request.source, request.invoke)
+        return .None
+    }
+    if request.asked is .SegmentAcknowledged { sequence } {
+        segment_acknowledged(mut state, from, request.source, request.invoke, sequence)
+        return .None
+    }
     // the bound comes first: what is not answered is not done either
     if !is_answered(request, layered) || !rate_allows(mut state.replies, now) { return .None }
+    // the invoke ID is in use again: what was on its way for it is over
+    forget_answer(mut state, from, request.source, request.invoke)
     let .Some(reply) = confirmed_answer(mut state, from, request, now, layered) else { return .None }
     .Some(Outgoing { to: from, frame: reply })
 }
@@ -68,12 +79,20 @@ priv fn confirmed_answer(mut state: ServerState, from: std.sys.SocketAddr, reque
     match request.asked {
         .SegmentedRequest => .Some(abort_frame(request.source, request.invoke, ABORT_REASON_SEGMENTATION_NOT_SUPPORTED))
         _ if too_long => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_BUFFER_OVERFLOW))
-        .Read { object, property, index } => .Some(read_answer(state, request, object, property, index))
-        .ReadMany(specs) => .Some(read_many_answer(state, request, specs))
+        .Read { object, property, index } => .Some(send_reply(mut state, from, request, read_answer(state, request, object, property, index), now))
+        .ReadMany(specs) => .Some(send_reply(mut state, from, request, read_many_answer(state, request, specs), now))
         .Unreadable => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_OTHER))
         .Write(write) => .Some(served_write_answer(mut state, from, request, write))
         .WriteMany(writes) => .Some(served_write_many_answer(mut state, from, request, writes))
         .Subscribe(asked) => .Some(subscribe_answer(mut state, from, request, asked, now))
         _ => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
+    }
+}
+
+/// The frame of a reply: a long one is sent in segments, this is the first.
+priv fn send_reply(mut state: ServerState, from: std.sys.SocketAddr, request: ServedRequest, reply: ServedReply, now: u64) -> Vec<u8> {
+    match reply {
+        .Frame(frame) => frame.clone()
+        .Long { service, octets } => open_answer(mut state, from, request, service, octets, answer_limit(state, request), now)
     }
 }

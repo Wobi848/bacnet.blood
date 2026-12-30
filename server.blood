@@ -28,6 +28,13 @@ pub struct ServerOptions {
     pub max_apdu: u64 = MAX_APDU_OCTETS
     /// Whether a subscription without an end is taken; else one has to say how long it runs, at most eight hours.
     pub endless_subscriptions: bool = false
+    /// How many answers that do not fit one APDU are sent in segments at the same time, at most 16 and half of them to
+    /// one IP address; 0: none, the server then aborts such a request and says it has no segmentation.
+    pub segmented_answers: u64 = 4
+    /// How long a SegmentACK is waited for before the segments are sent again, 100 to 60,000 milliseconds.
+    pub segment_timeout_ms: u64 = 2000
+    /// How often unacknowledged segments, and a confirmed notification, are sent again: at most 10.
+    pub apdu_retries: u64 = 3
 }
 
 priv struct ServerState {
@@ -46,6 +53,9 @@ priv struct ServerState {
     priv next_invoke: u8
     /// The time of the last datagram or look for notifications.
     priv now: u64
+    /// The answers that are being sent in segments.
+    priv answers: Vec<SegmentedReply>
+    priv segments: Rate
 }
 
 /// The handle of a device. Build it with `Server.new` and `add`, answer with `serve` (or `Wire.Serving`), and end it with
@@ -62,8 +72,8 @@ pub fn Server.new(options: ServerOptions) -> Server fails { Error } {
     for text in [options.name.clone(), options.vendor_name.clone(), options.model_name.clone(), options.firmware_revision.clone(), options.application_software_version.clone(), options.description.clone()] {
         if text.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
     }
-    if !is_apdu_size(options.max_apdu) { fail Error.OutOfRange }
-    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND), commands: [], writes: [], subscriptions: [], notifications: new_rate(MAX_NOTIFICATIONS_A_SECOND), next_invoke: 0, now: 0 }
+    if !is_apdu_size(options.max_apdu) || !are_segment_options(options) { fail Error.OutOfRange }
+    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND), commands: [], writes: [], subscriptions: [], notifications: new_rate(MAX_NOTIFICATIONS_A_SECOND), next_invoke: 0, now: 0, answers: [], segments: new_rate(MAX_SEGMENTS_A_SECOND) }
     Server { state: std.sync.Shared.new_mutex<ServerState>(state) }
 }
 
@@ -171,14 +181,17 @@ priv fn deadline(start: u64, timeout_ns: u64) -> u64 {
     if timeout_ns > std.u64.MAX - start { std.u64.MAX } else { start + timeout_ns }
 }
 
-/// Sends the notifications that are due, and says when there may be more.
+/// Sends the notifications and segments that are due, and says when there may be more.
 priv fn send_due(server: Server) -> Option<u64> needs { Wire } {
     let now = Wire.now()
     let (due, wake) = std.sync.Shared.with_mutex<ServerState, (Vec<Outgoing>, Option<u64>)>(server.state) { mut state =>
         let due = due_notifications(mut state, now)
-        (due, next_wake(state, now))
+        for segment in due_segments(mut state, now) { due.push(segment.clone()) }
+        let wake = next_wake(state, now)
+        let segments = next_segment_time(state, now)
+        (due, if segments is .Some(at) && !(wake is .Some(known) && known <= at) { segments } else { wake })
     }
-    for notification in due { send_quietly(notification) }
+    for datagram in due { send_quietly(datagram) }
     wake
 }
 

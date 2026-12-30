@@ -1,0 +1,39 @@
+/// Long requests, SegmentACKs and Aborts that are cut, repeated, flipped or random, to a server with answers on their way:
+/// it does not trap, never holds more answers than the options say, and every frame stays within its size. Fixed seeds.
+namespace bacnet
+
+priv const SEGMENT_MUTATION_SEEDS: u64 = 4000
+
+test "changed long requests and SegmentACKs never trap and keep the answers within their bounds" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let requests: Vec<Vec<u8>> = [long_request(1, 50)?, long_request(2, 128)?]
+    for invoke in [1u8, 2] {
+        for sequence in [0u8, 1, 4] {
+            requests.push(ack_from_client(invoke, sequence, 4))
+            requests.push(std.bytes.Bytes.into_vec(segment_ack(.None, invoke, sequence, 4, true)))
+        }
+        requests.push(server_frame(0x0a, 0, [0x70u8, invoke, 0].to_vec().view_of()))
+    }
+    let segments: u64 = 0
+    let most: u64 = 0
+    for seed in 0..SEGMENT_MUTATION_SEEDS {
+        let rng = std.rand.seeded(seed)
+        let chosen = requests[rng.below(requests.len())].clone()
+        let changed = if rng.below(3) == 0 { mutated(chosen.view_of(), mut rng) } else { chosen }
+        let from = address_of(10 + rng.below(4).to_u8())
+        // a tenth of a second apart, so that some waits run out
+        let now = seed * 100_000_000
+        if ask_at(server, from, changed.view_of(), now) is .Some(sent) { assert sent.frame.len() <= 1500 }
+        for sent in segments_due(server, now) {
+            assert sent.frame.len() <= 1500
+            segments += 1
+        }
+        let open = std.sync.Shared.with_mutex<ServerState, u64>(server.state) { mut state => state.answers.len() }
+        if open > most { most = open }
+    }
+    assert segments > 100 && most >= 1 && most <= 4
+    // whoever asked falls silent: after the retries nothing is left
+    for wait in 1..6u64 { let _ = segments_due(server, SEGMENT_MUTATION_SEEDS * 100_000_000 + wait * 2_000_000_000) }
+    assert std.sync.Shared.with_mutex<ServerState, u64>(server.state) { mut state => state.answers.len() } == 0
+}

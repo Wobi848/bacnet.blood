@@ -61,6 +61,8 @@ priv enum Asked {
     NotificationRefused
     /// The client has the segments up to `sequence` of the answer to `invoke`.
     SegmentAcknowledged { sequence: u64 }
+    /// An Abort of the client, which gives up its request `invoke` (or, from some devices, refuses a notification).
+    RequestAborted
     /// A confirmed request for a service that is not read here.
     Unrecognized { service: u8 }
     /// A confirmed request whose parameters cannot be read; only from `read_served_request`.
@@ -161,6 +163,11 @@ priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>, keeps_unreadab
         if take_number(frame, mut at, 1)? != CONFIRMED_COV_NOTIFICATION.to_u64() || at != frame.len() { return other_request(network, frame.len() - start) }
         return plain_request(invoke, .NotificationAcknowledged, network, frame.len() - start)
     }
+    // an Abort that says it is of a client (its server flag is off)
+    if kind == 7 && first & 0x01 == 0 {
+        let invoke = take_number(frame, mut at, 1)?.to_u8()
+        return plain_request(invoke, .RequestAborted, network, frame.len() - start)
+    }
     if kind >= 5 && kind <= 7 {
         let invoke = take_number(frame, mut at, 1)?.to_u8()
         // an Error names the service it answers
@@ -168,8 +175,12 @@ priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>, keeps_unreadab
         return plain_request(invoke, .NotificationRefused, network, frame.len() - start)
     }
     if kind == 4 {
+        // one with the server flag is for a client
+        if first & 0x01 != 0 { return other_request(network, frame.len() - start) }
         let invoke = take_number(frame, mut at, 1)?.to_u8()
         let sequence = take_number(frame, mut at, 1)?
+        // the window the client takes: segments go one at a time
+        let _ = take(frame, mut at, 1)?
         return plain_request(invoke, .SegmentAcknowledged { sequence }, network, frame.len() - start)
     }
     if kind != 0 { return other_request(network, frame.len() - start) }
