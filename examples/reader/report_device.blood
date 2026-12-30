@@ -1,0 +1,116 @@
+/// The first steps of the report: who the device is, its device object and its object list.
+namespace bacnet_reader
+
+/// What is read of the device object when the device cannot give all of it in one request: name, description, location,
+/// vendor, model, firmware, software, protocol, services, object types, sizes and state.
+priv fn device_properties() -> Vec<u32> {
+    [77, 28, 58, 121, 120, 70, 44, 12, 98, 139, 97, 96, 62, 107, 112, 155]
+}
+
+/// One property of the device in words, or why there is none.
+priv fn asked_words(mut client: bacnet.Client, device: bacnet.Device, property: u32, names: bool) -> str needs { bacnet.Wire } fails { std.sys.IoError } {
+    try {
+        let values = client.read(device, device.id, property, .None)?
+        values_words(values, bacnet.DEVICE_TYPE, property, names)
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        error => "not given (${error.show()})"
+    }
+}
+
+/// What `identify` found, with the vendor and what the device says of segments.
+priv fn identity_lines(mut client: bacnet.Client, device: bacnet.Device, names: bool, mut lines: Vec<str>) needs { bacnet.Wire } fails { std.sys.IoError } {
+    if names { lines.push("device instance ${device.id.instance()} at ${device_text(device.address)}") }
+    let apdu = if device.max_apdu is .Some(octets) { "$octets octets" } else { "not given" }
+    lines.push("maximum APDU: $apdu")
+    lines.push("segmentation: ${asked_words(mut client, device, bacnet.PROPERTY_SEGMENTATION_SUPPORTED, names)?}")
+    lines.push("vendor id: ${asked_words(mut client, device, bacnet.PROPERTY_VENDOR_IDENTIFIER, names)?}")
+}
+
+/// All properties of the device object with one ReadPropertyMultiple, else the usual ones one by one.
+priv fn read_device_object(mut client: bacnet.Client, run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let device = run.device.clone()
+    let all: Vec<bacnet.ReadSpec> = [bacnet.ReadSpec { object: device.id, properties: [bacnet.PropertyRef { property: bacnet.PROPERTY_ALL, index: .None }] }]
+    let results: Vec<bacnet.PropertyResult> = []
+    for found in client.read_many(device, all)? {
+        for result in found.results { results.push(result.clone()) }
+    }
+    if results.len() == 1 && results[0].property == bacnet.PROPERTY_ALL {
+        lines.push("all properties at once: not given; the usual ones one by one")
+        results.clear()
+        for property in device_properties() {
+            let outcome: bacnet.Outcome = try { bacnet.Outcome.Values(client.read(device, device.id, property, .None)?) } catch {
+                bacnet.Error.NoAnswer => fail bacnet.Error.NoAnswer
+                std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+                error => bacnet.Outcome.Failed(error)
+            }
+            results.push(bacnet.PropertyResult { property, index: .None, outcome })
+        }
+    }
+    let given: u64 = 0
+    let refused: Option<bacnet.Error> = .None
+    for result in results {
+        match result.outcome {
+            .Values(values) => {
+                lines.push("${property_words(result.property)}: ${values_words(values, bacnet.DEVICE_TYPE, result.property, run.names)}")
+                given += 1
+            }
+            .Failed(error) => {
+                lines.push("${property_words(result.property)}: ${error.show()}")
+                refused = .Some(error.clone())
+            }
+        }
+    }
+    if given == 0 && refused is .Some(error) { return status_of_error(error) }
+    .Done
+}
+
+/// "analog-input: 3", one line per type, in the order in which the types first appear.
+priv fn count_by_type(objects: Vec<bacnet.ObjectId>, mut lines: Vec<str>) {
+    let counts: Map<str, u64> = Map.new()
+    for object in objects {
+        let name = type_words(object)
+        counts.insert(name.clone(), (counts.lookup(name) ?? 0) + 1)
+    }
+    lines.push("${objects.len()} objects")
+    for name in counts.keys_view() { lines.push("${name.clone()}: ${counts.lookup(name.clone()) ?? 0}") }
+}
+
+/// The values of an object list; a value that is no object makes it unreadable.
+priv fn objects_of(values: Vec<bacnet.Value>) -> Vec<bacnet.ObjectId> fails { bacnet.Error } {
+    let objects: Vec<bacnet.ObjectId> = []
+    for value in values {
+        let .Object(id) = value else { fail bacnet.Error.BadMessage { why: "the object list holds a value that is no object" } }
+        objects.push(id)
+    }
+    objects
+}
+
+priv fn list_whole(mut client: bacnet.Client, mut run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let values = client.read(run.device, run.device.id, bacnet.PROPERTY_OBJECT_LIST, .None)?
+    run.objects = objects_of(values)?
+    count_by_type(run.objects, mut lines)
+    .Done
+}
+
+/// The length, then the first entries, which have to be those of the whole list. When the list was not given whole it
+/// is read here, index by index.
+priv fn list_by_index(mut client: bacnet.Client, mut run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let length = client.count_objects(run.device)?
+    lines.push("length: $length")
+    if run.objects.len() == 0 {
+        let list = client.list_objects(run.device)?
+        run.objects = list.objects.clone()
+        count_by_type(run.objects, mut lines)
+        if list.problems.len() > 0 { lines.push("${list.problems.len()} entries not given") }
+        return .Done
+    }
+    if length != run.objects.len() { return .Failed("the length is $length, the whole list has ${run.objects.len()} objects") }
+    let most = std.num.min(length, run.most_objects)
+    for index in 1..=most {
+        let values = client.read(run.device, run.device.id, bacnet.PROPERTY_OBJECT_LIST, .Some(index.to_u32()))?
+        if objects_of(values)? != [run.objects[index - 1]] { return .Failed("entry $index is not the one of the whole list") }
+    }
+    lines.push("$most entries read by index, all as in the whole list")
+    .Done
+}

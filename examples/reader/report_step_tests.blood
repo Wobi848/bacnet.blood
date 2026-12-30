@@ -1,0 +1,10 @@
+namespace bacnet_reader
+
+test "a refusal is told apart from a failure, and the end of the run from both" {
+    assert status_of_error(bacnet.Error.Device { class: 2, code: 27 }) is .Refused(_)
+    assert status_of_error(bacnet.Error.Rejected { reason: 9 }) is .Refused(_)
+    assert status_of_error(bacnet.Error.NoAnswer) is .Failed(_)
+    assert status_of_io(STOP_INTERRUPTED, std.sys.IoKind.BrokenPipe) is .Stopped(_)
+    assert status_of_io(STOP_TIME_LIMIT, std.sys.IoKind.BrokenPipe) is .Stopped(_)
+    assert status_of_io("10.0.0.7:47808", std.sys.IoKind.Denied) is .Failed(why) && !why.contains("10.0.0.7")
+}

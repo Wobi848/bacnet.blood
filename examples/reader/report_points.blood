@@ -1,0 +1,152 @@
+/// The steps of the report about the points of a device: names and values two ways, a priority array, state texts and
+/// units.
+namespace bacnet_reader
+
+/// How many objects of a kind a step tries before it gives up.
+priv const MOST_TRIED: u64 = 3
+
+/// The first `most` objects of the list whose type is one of `kinds`; of every type but the device's when empty.
+priv fn objects_of_kinds(objects: Vec<bacnet.ObjectId>, kinds: Vec<u32>, most: u64) -> Vec<bacnet.ObjectId> {
+    let found: Vec<bacnet.ObjectId> = []
+    for object in objects {
+        if found.len() >= most { break }
+        let wanted = if kinds.is_empty() { object.kind() != bacnet.DEVICE_TYPE } else { kinds.contains(object.kind()) }
+        if wanted { found.push(object) }
+    }
+    found
+}
+
+priv fn outcome_words(outcome: bacnet.Outcome, object: bacnet.ObjectId, property: u32, names: bool) -> str {
+    match outcome {
+        .Values(values) => values_words(values, object.kind(), property, names)
+        .Failed(error) => if error.is_unknown_property() { "none" } else { error.show() }
+    }
+}
+
+priv fn read_together(mut client: bacnet.Client, mut run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let asked = objects_of_kinds(run.objects, [], run.most_objects)
+    if asked.is_empty() { return .Skipped("no object to read") }
+    let specs = [bacnet.ReadSpec { object, properties: [bacnet.PropertyRef { property: bacnet.PROPERTY_OBJECT_NAME, index: .None }, bacnet.PropertyRef { property: bacnet.PROPERTY_PRESENT_VALUE, index: .None }] } for object in asked]
+    run.read = client.read_many(run.device, specs)?
+    let named: u64 = 0
+    let refused: Option<bacnet.Error> = .None
+    for found in run.read {
+        let row = object_words(found.object, run.names)
+        for result in found.results {
+            row.push(", ${property_words(result.property)} ${outcome_words(result.outcome, found.object, result.property, run.names)}")
+            if result.property == bacnet.PROPERTY_OBJECT_NAME {
+                match result.outcome {
+                    .Values(_) => named += 1
+                    .Failed(error) => refused = .Some(error.clone())
+                }
+            }
+        }
+        lines.push(row)
+    }
+    if named == 0 && refused is .Some(error) { return status_of_error(error) }
+    .Done
+}
+
+/// Each property that was read together is read again alone. A name has to be the same; a value may have moved.
+priv fn read_singly(mut client: bacnet.Client, run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let same: u64 = 0
+    let refused: u64 = 0
+    let moved: u64 = 0
+    let wrong: u64 = 0
+    let last: Option<bacnet.Error> = .None
+    for found in run.read {
+        for result in found.results {
+            let single: bacnet.Outcome = try { bacnet.Outcome.Values(client.read(run.device, found.object, result.property, .None)?) } catch {
+                bacnet.Error.NoAnswer => fail bacnet.Error.NoAnswer
+                std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+                error => bacnet.Outcome.Failed(error)
+            }
+            if single is .Failed(error) {
+                refused += 1
+                last = .Some(error.clone())
+            }
+            let before = outcome_words(result.outcome, found.object, result.property, true)
+            let after = outcome_words(single, found.object, result.property, true)
+            if before == after {
+                same += 1
+                continue
+            }
+            let shown = "${object_words(found.object, run.names)} ${property_words(result.property)}: ${outcome_words(result.outcome, found.object, result.property, run.names)} together, ${outcome_words(single, found.object, result.property, run.names)} alone"
+            lines.push(shown)
+            if result.property == bacnet.PROPERTY_PRESENT_VALUE && result.outcome is .Values(_) && single is .Values(_) { moved += 1 } else { wrong += 1 }
+        }
+    }
+    let count = same + moved + wrong
+    if count == 0 { return .Skipped("nothing was read together") }
+    lines.push("$count properties: $same the same, $moved present values that differ (they may have moved), $wrong other differences")
+    if refused == count && last is .Some(error) { return status_of_error(error) }
+    if wrong > 0 { return .Failed("$wrong answers differ between the two ways") }
+    .Done
+}
+
+/// The first of a few objects of `kinds` that has `property`, with its values. `.None` when none has it.
+priv fn first_with(mut client: bacnet.Client, run: Run, kinds: Vec<u32>, property: u32) -> Option<(bacnet.ObjectId, Vec<bacnet.Value>)> needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    for object in objects_of_kinds(run.objects, kinds, MOST_TRIED) {
+        let found: Option<Vec<bacnet.Value>> = .None
+        try {
+            found = .Some(client.read(run.device, object, property, .None)?)
+        } catch {
+            bacnet.Error.Device { class, code } => {
+                let error = bacnet.Error.Device { class, code }
+                if !error.is_unknown_property() { fail error }
+            }
+            _ => ?
+        }
+        if found is .Some(values) { return .Some((object, values.clone())) }
+    }
+    .None
+}
+
+/// Analog, binary and multi-state outputs and values, which may be commanded.
+priv fn show_priority_array(mut client: bacnet.Client, run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let .Some(found) = first_with(mut client, run, [1, 2, 4, 5, 14, 19], bacnet.PROPERTY_PRIORITY_ARRAY)? else { return .Skipped("no object with a priority array was found") }
+    let (object, slots) = found
+    lines.push("${object_words(object, run.names)}: ${slots.len()} priorities")
+    let held: u64 = 0
+    for at in 0..slots.len() {
+        if slots[at] is .Null { continue }
+        lines.push("priority ${at + 1}: ${value_words(slots[at].clone(), object.kind(), bacnet.PROPERTY_PRESENT_VALUE, run.names)}")
+        held += 1
+    }
+    if held == 0 { lines.push("nothing is held") }
+    .Done
+}
+
+priv fn show_state_texts(mut client: bacnet.Client, run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let .Some(found) = first_with(mut client, run, [13, 14, 19], bacnet.PROPERTY_STATE_TEXT)? else { return .Skipped("no multi-state object with state texts was found") }
+    let (object, texts) = found
+    lines.push("${object_words(object, run.names)}: ${texts.len()} states")
+    lines.push(values_words(texts, object.kind(), bacnet.PROPERTY_STATE_TEXT, run.names))
+    .Done
+}
+
+/// The units of the first analog objects.
+priv fn show_units(mut client: bacnet.Client, run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let asked = objects_of_kinds(run.objects, [0, 1, 2], 5)
+    if asked.is_empty() { return .Skipped("no analog object") }
+    let specs = [bacnet.ReadSpec { object, properties: [bacnet.PropertyRef { property: bacnet.PROPERTY_UNITS, index: .None }] } for object in asked]
+    let given: u64 = 0
+    let refused: Option<bacnet.Error> = .None
+    for found in client.read_many(run.device, specs)? {
+        for result in found.results {
+            match result.outcome {
+                .Values(values) => {
+                    let words = if values.len() == 1 && values[0] is .Enumerated(number) { bacnet.unit_name(number) } else { values_words(values, found.object.kind(), bacnet.PROPERTY_UNITS, run.names) }
+                    lines.push("${object_words(found.object, run.names)}: $words")
+                    given += 1
+                }
+                .Failed(error) => {
+                    lines.push("${object_words(found.object, run.names)}: ${error.show()}")
+                    refused = .Some(error.clone())
+                }
+            }
+        }
+    }
+    if given == 0 && refused is .Some(error) { return status_of_error(error) }
+    .Done
+}

@@ -46,6 +46,7 @@ priv fn aim_of(command: Command) -> Aim {
         .Object(.Delete { address, yes, .. }) => changes(address, yes)
         .List(.Add { address, yes, .. }) => changes(address, yes)
         .List(.Remove { address, yes, .. }) => changes(address, yes)
+        .Report(args) => talks_to(args.address)
         .Read { address, .. } => talks_to(address)
     }
 }

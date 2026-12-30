@@ -1,0 +1,100 @@
+/// The steps of the report: which there are, what came of one, and running them one after the other.
+namespace bacnet_reader
+
+@derive(Copy)
+priv enum Step {
+    DeviceObject
+    ListWhole
+    ListByIndex
+    ReadTogether
+    ReadSingly
+    PriorityArray
+    StateTexts
+    Units
+    TrendRecords
+    ScheduleRead
+    ActiveAlarms
+    UnknownProperty
+    Segments
+}
+
+priv fn all_steps() -> Vec<Step> {
+    [.DeviceObject, .ListWhole, .ListByIndex, .ReadTogether, .ReadSingly, .PriorityArray, .StateTexts, .Units, .TrendRecords, .ScheduleRead, .ActiveAlarms, .UnknownProperty, .Segments]
+}
+
+priv fn title_of(step: Step) -> str {
+    match step {
+        .DeviceObject => "device object"
+        .ListWhole => "object list, whole"
+        .ListByIndex => "object list, by index"
+        .ReadTogether => "names and present values, ReadPropertyMultiple"
+        .ReadSingly => "the same, one ReadProperty each"
+        .PriorityArray => "priority array"
+        .StateTexts => "state texts"
+        .Units => "units"
+        .TrendRecords => "trend log, last records"
+        .ScheduleRead => "schedule"
+        .ActiveAlarms => "active alarms"
+        .UnknownProperty => "a property that does not exist"
+        .Segments => "a long answer in segments"
+    }
+}
+
+/// What came of a step; the text says why in words.
+priv enum Status {
+    Done
+    /// There is nothing in the device to try it with.
+    Skipped(str)
+    /// The device says no, which is no failure.
+    Refused(str)
+    Failed(str)
+    /// The run ends here: Ctrl-C or the time limit.
+    Stopped(str)
+}
+
+/// What the steps share: the device, what was asked for, and what earlier steps found.
+priv struct Run {
+    priv device: bacnet.Device
+    priv names: bool
+    priv most_objects: u64
+    /// The object list, once a step has read it.
+    priv objects: Vec<bacnet.ObjectId>
+    /// The objects of `ReadTogether` with what it read of each.
+    priv read: Vec<bacnet.ObjectResult>
+}
+
+priv fn status_of_error(error: bacnet.Error) -> Status {
+    match error {
+        .Device { .. } => .Refused(error.show())
+        .Rejected { .. } => .Refused(error.show())
+        .Aborted { .. } => .Refused(error.show())
+        .TooLarge => .Refused(error.show())
+        other => .Failed(other.show())
+    }
+}
+
+/// A broken network, or the end of the run as the guard says it. The text of an `IoError` may hold the address.
+priv fn status_of_io(path: str, kind: std.sys.IoKind) -> Status {
+    if path == STOP_INTERRUPTED { return .Stopped("interrupted by Ctrl-C") }
+    if path == STOP_TIME_LIMIT { return .Stopped("the time limit of --limit is reached") }
+    if path == STOP_NOT_A_READ { return .Failed("it needs a request that the report does not send") }
+    .Failed("network error ($kind)")
+}
+
+priv fn run_step(step: Step, mut client: bacnet.Client, mut run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    match step {
+        .DeviceObject => read_device_object(mut client, run, mut lines)?
+        .ListWhole => list_whole(mut client, mut run, mut lines)?
+        .ListByIndex => list_by_index(mut client, mut run, mut lines)?
+        .ReadTogether => read_together(mut client, mut run, mut lines)?
+        .ReadSingly => read_singly(mut client, run, mut lines)?
+        .PriorityArray => show_priority_array(mut client, run, mut lines)?
+        .StateTexts => show_state_texts(mut client, run, mut lines)?
+        .Units => show_units(mut client, run, mut lines)?
+        .TrendRecords => show_records(mut client, run, mut lines)?
+        .ScheduleRead => show_one_schedule(mut client, run, mut lines)?
+        .ActiveAlarms => show_active_alarms(mut client, run, mut lines)?
+        .UnknownProperty => ask_unknown_property(mut client, run, mut lines)?
+        .Segments => read_in_segments(mut client, run, mut lines)?
+    }
+}

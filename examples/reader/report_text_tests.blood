@@ -1,0 +1,20 @@
+namespace bacnet_reader
+
+test "without --with-names a text is its length, and whether it is safe" {
+    assert text_words("AHU-01", false) == "(6 characters, valid text)"
+    assert text_words("Büro\u{1b}[2J", false) == "(8 characters, text with control characters)"
+    assert text_words("AHU-01", true) == "\"AHU-01\""
+    assert !text_words("a\u{1b}[2J\n", true).contains("\u{1b}")
+    assert !text_words("a\u{1b}[2J\n", true).contains("\n")
+}
+
+test "a device instance, octets and a vendor's value are not shown" {
+    let device = bacnet.ObjectId.new(8, 4711)?
+    assert value_words(.Object(device), 8, 75, false) == "device (instance not shown)"
+    assert value_words(.Object(device), 8, 75, true) == "device 4711"
+    assert value_words(.OctetString([10, 0, 0, 7]), 56, 400, false) == "(4 octets)"
+    assert value_words(.Unsigned(4711), 8, 600, false) == "(a vendor's value, not shown)"
+    assert value_words(.Text("Plant 3"), 8, bacnet.PROPERTY_OBJECT_NAME, false) == "(7 characters, valid text)"
+    assert value_words(.Text("VAV-9"), 8, bacnet.PROPERTY_MODEL_NAME, false) == "\"VAV-9\""
+    assert value_words(.Constructed { number: 0, values: [.Text("secret")] }, 8, 30, false) == "(constructed, 1 values)"
+}

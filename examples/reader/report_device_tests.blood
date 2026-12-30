@@ -1,0 +1,11 @@
+namespace bacnet_reader
+
+test "the object list is counted by type" {
+    let lines: Vec<str> = []
+    count_by_type([bacnet.ObjectId.new(0, 1)?, bacnet.ObjectId.new(2, 1)?, bacnet.ObjectId.new(0, 2)?], mut lines)
+    assert lines == ["3 objects", "analog-input: 2", "analog-value: 1"]
+}
+
+test "an object list with a value that is no object is refused" {
+    assert (try objects_of([.Unsigned(1)])) is .Err(_)
+}

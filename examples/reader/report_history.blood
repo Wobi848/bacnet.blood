@@ -1,0 +1,112 @@
+/// The last steps of the report: a trend log, a schedule, the alarms, a property that does not exist and an answer in
+/// segments.
+namespace bacnet_reader
+
+priv const TREND_LOG_TYPE: u32 = 20
+priv const SCHEDULE_TYPE: u32 = 17
+priv const SHOWN_RECORDS: u64 = 5
+/// A property number that no standard and no vendor is likely to use.
+priv const NO_SUCH_PROPERTY: u32 = 4_000_000
+/// The smallest APDU there is, so that a list of `FEWEST_FOR_SEGMENTS` objects (5 octets each) cannot fit in one.
+priv const SMALLEST_APDU: u64 = 50
+priv const FEWEST_FOR_SEGMENTS: u64 = 10
+
+priv fn log_line(record: bacnet.LogRecord, names: bool) -> str {
+    let row = record.time.show()
+    match record.entry {
+        .Data(values) => for value in values {
+            let words = match value {
+                .Value(held) => value_words(held, TREND_LOG_TYPE, bacnet.PROPERTY_PRESENT_VALUE, names)
+                .Failed(error) => error.show()
+            }
+            row.push(", $words")
+        }
+        .Status(status) => row.push(", ${status_text(status)}")
+        .TimeChange(seconds) => row.push(", ${clock_change_text(seconds)}")
+    }
+    row
+}
+
+priv fn show_records(mut client: bacnet.Client, run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let logs = objects_of_kinds(run.objects, [TREND_LOG_TYPE], 1)
+    if logs.is_empty() { return .Skipped("the device has no Trend Log") }
+    let cursor = bacnet.LogCursor.newest(logs[0], SHOWN_RECORDS)
+    lines.push("${object_words(logs[0], run.names)}: the newest $SHOWN_RECORDS records at most")
+    while !cursor.is_finished() {
+        for record in client.read_next_log_records(run.device, mut cursor, SHOWN_RECORDS)? { lines.push(log_line(record, run.names)) }
+    }
+    .Done
+}
+
+priv fn optional_words(value: Option<bacnet.Value>, names: bool) -> str {
+    if value is .Some(held) { value_words(held, SCHEDULE_TYPE, bacnet.PROPERTY_PRESENT_VALUE, names) } else { "not given" }
+}
+
+/// What the schedule holds, without what it controls, which may name other devices.
+priv fn show_one_schedule(mut client: bacnet.Client, run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let schedules = objects_of_kinds(run.objects, [SCHEDULE_TYPE], 1)
+    if schedules.is_empty() { return .Skipped("the device has no Schedule") }
+    let reading = client.read_schedule(run.device, schedules[0])?
+    let schedule = reading.schedule.clone()
+    lines.push("${object_words(schedules[0], run.names)}: present value ${optional_words(schedule.present_value, run.names)}, default ${optional_words(schedule.default_value, run.names)}")
+    lines.push("changes per day, Monday first: ${std.text.join(["${day.len()}" for day in schedule.weekly], " ")}")
+    lines.push("${schedule.exceptions.len()} exceptions, ${schedule.controls.len()} properties written to")
+    if reading.problems.len() > 0 {
+        for problem in reading.problems { lines.push("${property_words(problem.property)}: ${problem.error.show()}") }
+        return status_of_error(reading.problems[0].error.clone())
+    }
+    .Done
+}
+
+priv fn show_active_alarms(mut client: bacnet.Client, run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let entries: Vec<bacnet.EventSummary> = []
+    try {
+        let list = client.read_alarms(run.device)?
+        if !list.complete { lines.push("the list is not complete") }
+        entries = list.entries.clone()
+    } catch {
+        // the library's way for a device without GetEventInformation is GetAlarmSummary, which the report does not send
+        std.sys.IoError { path, kind } => {
+            if path == STOP_NOT_A_READ { return .Refused("the device does not take GetEventInformation") }
+            fail std.sys.IoError { path, kind }
+        }
+        _ => ?
+    }
+    lines.push("${entries.len()} objects in an alarm or with an alarm to acknowledge")
+    for alarm in entries { lines.push("${object_words(alarm.object, run.names)}: ${alarm.state.show()}, ${acknowledgement_of(alarm)}") }
+    .Done
+}
+
+/// The device's error is what is expected.
+priv fn ask_unknown_property(mut client: bacnet.Client, run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    try {
+        let _ = client.read(run.device, run.device.id, NO_SUCH_PROPERTY, .None)?
+        .Failed("the device gave a value for property $NO_SUCH_PROPERTY")
+    } catch {
+        bacnet.Error.Device { class, code } => {
+            lines.push("property $NO_SUCH_PROPERTY: ${bacnet.Error.Device { class, code }.show()}, as expected")
+            .Done
+        }
+        bacnet.Error.Rejected { reason } => {
+            lines.push("property $NO_SUCH_PROPERTY: ${bacnet.Error.Rejected { reason }.show()}")
+            .Done
+        }
+        _ => ?
+    }
+}
+
+/// The object list again, asked for in pieces of `SMALLEST_APDU` octets.
+priv fn read_in_segments(mut client: bacnet.Client, run: Run, mut lines: Vec<str>) -> Status needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
+    let supported = client.read(run.device, run.device.id, bacnet.PROPERTY_SEGMENTATION_SUPPORTED, .None)?
+    // 0 both ways, 1 transmit only
+    if !(supported.len() == 1 && supported[0] is .Enumerated(number) && number <= 1) { return .Skipped("the device sends no segments") }
+    if run.objects.len() < FEWEST_FOR_SEGMENTS { return .Skipped("no answer long enough: fewer than $FEWEST_FOR_SEGMENTS objects") }
+    let usual = client.options.max_apdu
+    client.options.max_apdu = SMALLEST_APDU
+    defer { client.options.max_apdu = usual }
+    let values = client.read(run.device, run.device.id, bacnet.PROPERTY_OBJECT_LIST, .None)?
+    let objects = objects_of(values)?
+    if objects != run.objects { return .Failed("the list in segments is not the one read before") }
+    lines.push("${objects.len()} objects, in segments of at most $SMALLEST_APDU octets")
+    .Done
+}
