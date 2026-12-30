@@ -1,0 +1,175 @@
+/// The thirteen functions of BVLC-SC and what each carries. Connect-Request, Connect-Accept, Disconnect,
+/// Heartbeat, Encapsulated-NPDU and Result were observed against two hubs (docs/sc-plan.md); the payloads of
+/// Advertisement, Address-Resolution-Ack and Proprietary-Message are from memory of annex AB, to be checked
+/// against its text. Pure.
+namespace bacnet_sc
+
+priv const FUNCTION_RESULT: u8 = 0x00
+priv const FUNCTION_ENCAPSULATED_NPDU: u8 = 0x01
+priv const FUNCTION_ADDRESS_RESOLUTION: u8 = 0x02
+priv const FUNCTION_ADDRESS_RESOLUTION_ACK: u8 = 0x03
+priv const FUNCTION_ADVERTISEMENT: u8 = 0x04
+priv const FUNCTION_SOLICITATION: u8 = 0x05
+priv const FUNCTION_CONNECT_REQUEST: u8 = 0x06
+priv const FUNCTION_CONNECT_ACCEPT: u8 = 0x07
+priv const FUNCTION_DISCONNECT_REQUEST: u8 = 0x08
+priv const FUNCTION_DISCONNECT_ACK: u8 = 0x09
+priv const FUNCTION_HEARTBEAT_REQUEST: u8 = 0x0a
+priv const FUNCTION_HEARTBEAT_ACK: u8 = 0x0b
+priv const FUNCTION_PROPRIETARY: u8 = 0x0c
+
+priv const RESULT_ACK: u8 = 0
+priv const RESULT_NAK: u8 = 1
+
+/// What a node says of itself when it connects, and the hub in its answer.
+@derive(Copy)
+priv struct NodeInfo {
+    priv vmac: Vmac
+    priv uuid: DeviceUuid
+    /// The longest message and NPDU the node takes, in octets.
+    priv max_bvlc: u16
+    priv max_npdu: u16
+}
+
+/// Why a function was refused.
+priv struct Nak {
+    /// The marker of the header option that was the reason, else 0.
+    priv marker: u8
+    priv class: u16
+    priv code: u16
+    /// A text, as it came: not checked to be UTF-8.
+    priv details: Vec<u8>
+}
+
+priv enum Payload {
+    /// The answer to `function`: an ACK when `nak` is `.None`.
+    Result { function: u8, nak: Option<Nak> }
+    EncapsulatedNpdu { npdu: Vec<u8> }
+    AddressResolution
+    /// The URIs of the node, as they came.
+    AddressResolutionAck { uris: Vec<u8> }
+    Advertisement { hub_status: u8, accepts_direct: u8, max_bvlc: u16, max_npdu: u16 }
+    AdvertisementSolicitation
+    ConnectRequest { node: NodeInfo }
+    ConnectAccept { node: NodeInfo }
+    DisconnectRequest
+    DisconnectAck
+    HeartbeatRequest
+    HeartbeatAck
+    Proprietary { vendor: u16, function: u8, data: Vec<u8> }
+}
+
+priv fn function_of(payload: Payload) -> u8 {
+    match payload {
+        .Result { .. } => FUNCTION_RESULT
+        .EncapsulatedNpdu { .. } => FUNCTION_ENCAPSULATED_NPDU
+        .AddressResolution => FUNCTION_ADDRESS_RESOLUTION
+        .AddressResolutionAck { .. } => FUNCTION_ADDRESS_RESOLUTION_ACK
+        .Advertisement { .. } => FUNCTION_ADVERTISEMENT
+        .AdvertisementSolicitation => FUNCTION_SOLICITATION
+        .ConnectRequest { .. } => FUNCTION_CONNECT_REQUEST
+        .ConnectAccept { .. } => FUNCTION_CONNECT_ACCEPT
+        .DisconnectRequest => FUNCTION_DISCONNECT_REQUEST
+        .DisconnectAck => FUNCTION_DISCONNECT_ACK
+        .HeartbeatRequest => FUNCTION_HEARTBEAT_REQUEST
+        .HeartbeatAck => FUNCTION_HEARTBEAT_ACK
+        .Proprietary { .. } => FUNCTION_PROPRIETARY
+    }
+}
+
+/// The payload of `function`, which is all of `octets`.
+priv fn take_payload(function: u8, octets: [u8]) -> Payload fails { Fault } {
+    let at: u64 = 0
+    let payload: Payload = match function {
+        FUNCTION_RESULT => take_result(octets, mut at)?
+        FUNCTION_ENCAPSULATED_NPDU => {
+            if octets.len() == 0 { fail Fault.PayloadExpected }
+            .EncapsulatedNpdu { npdu: take_rest(octets, mut at) }
+        }
+        FUNCTION_ADDRESS_RESOLUTION => .AddressResolution
+        FUNCTION_ADDRESS_RESOLUTION_ACK => .AddressResolutionAck { uris: take_rest(octets, mut at) }
+        FUNCTION_ADVERTISEMENT => .Advertisement {
+            hub_status: take_number(octets, mut at, 1)?.to_u8()
+            accepts_direct: take_number(octets, mut at, 1)?.to_u8()
+            max_bvlc: take_number(octets, mut at, 2)?.to_u16()
+            max_npdu: take_number(octets, mut at, 2)?.to_u16()
+        }
+        FUNCTION_SOLICITATION => .AdvertisementSolicitation
+        FUNCTION_CONNECT_REQUEST => .ConnectRequest { node: take_node(octets, mut at)? }
+        FUNCTION_CONNECT_ACCEPT => .ConnectAccept { node: take_node(octets, mut at)? }
+        FUNCTION_DISCONNECT_REQUEST => .DisconnectRequest
+        FUNCTION_DISCONNECT_ACK => .DisconnectAck
+        FUNCTION_HEARTBEAT_REQUEST => .HeartbeatRequest
+        FUNCTION_HEARTBEAT_ACK => .HeartbeatAck
+        FUNCTION_PROPRIETARY => .Proprietary {
+            vendor: take_number(octets, mut at, 2)?.to_u16()
+            function: take_number(octets, mut at, 1)?.to_u8()
+            data: take_rest(octets, mut at)
+        }
+        _ => fail Fault.UnknownFunction
+    }
+    if at != octets.len() { fail Fault.UnexpectedData }
+    payload
+}
+
+priv fn take_result(octets: [u8], mut at: u64) -> Payload fails { Fault } {
+    let function = take_number(octets, mut at, 1)?.to_u8()
+    let code = take_number(octets, mut at, 1)?.to_u8()
+    if code == RESULT_ACK { return .Result { function, nak: .None } }
+    if code != RESULT_NAK { fail Fault.UnknownResultCode }
+    let marker = take_number(octets, mut at, 1)?.to_u8()
+    let class = take_number(octets, mut at, 2)?.to_u16()
+    let error = take_number(octets, mut at, 2)?.to_u16()
+    .Result { function, nak: .Some(Nak { marker, class, code: error, details: take_rest(octets, mut at) }) }
+}
+
+priv fn take_node(octets: [u8], mut at: u64) -> NodeInfo fails { Fault } {
+    let vmac = take_vmac(octets, mut at)?
+    let uuid = take_uuid(octets, mut at)?
+    let max_bvlc = take_number(octets, mut at, 2)?.to_u16()
+    let max_npdu = take_number(octets, mut at, 2)?.to_u16()
+    NodeInfo { vmac, uuid, max_bvlc, max_npdu }
+}
+
+priv fn push_payload(mut out: std.bytes.Bytes, payload: Payload) fails { Unencodable } {
+    match payload {
+        .Result { function, nak } => {
+            out.push_byte(function)
+            if nak is .Some(why) {
+                out.push_byte(RESULT_NAK)
+                out.push_byte(why.marker)
+                out.push_u16_be(why.class)
+                out.push_u16_be(why.code)
+                out.push_bytes(why.details.view_of())
+            } else {
+                out.push_byte(RESULT_ACK)
+            }
+        }
+        .EncapsulatedNpdu { npdu } => {
+            if npdu.is_empty() { fail Unencodable.EmptyNpdu }
+            out.push_bytes(npdu.view_of())
+        }
+        .AddressResolutionAck { uris } => out.push_bytes(uris.view_of())
+        .Advertisement { hub_status, accepts_direct, max_bvlc, max_npdu } => {
+            out.push_byte(hub_status)
+            out.push_byte(accepts_direct)
+            out.push_u16_be(max_bvlc)
+            out.push_u16_be(max_npdu)
+        }
+        .ConnectRequest { node } => push_node(mut out, node)
+        .ConnectAccept { node } => push_node(mut out, node)
+        .Proprietary { vendor, function, data } => {
+            out.push_u16_be(vendor)
+            out.push_byte(function)
+            out.push_bytes(data.view_of())
+        }
+        .AddressResolution | .AdvertisementSolicitation | .DisconnectRequest | .DisconnectAck | .HeartbeatRequest | .HeartbeatAck => {}
+    }
+}
+
+priv fn push_node(mut out: std.bytes.Bytes, node: NodeInfo) {
+    push_vmac(mut out, node.vmac)
+    push_uuid(mut out, node.uuid)
+    out.push_u16_be(node.max_bvlc)
+    out.push_u16_be(node.max_npdu)
+}

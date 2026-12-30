@@ -1,6 +1,7 @@
 # BACnet/SC: the plan
 
-Part of the [roadmap](roadmap.md#without-a-version). A design; nothing of it is built. BACnet/SC (Secure Connect)
+Part of the [roadmap](roadmap.md#without-a-version). A design; of it, the [frames](#frames) and the [connections](#connection-heartbeat-failover) are built
+([tasks 1 to 3](#tasks)), as pure code. BACnet/SC (Secure Connect)
 carries BACnet in TLS WebSockets to a hub. It is annex AB of ASHRAE 135, **and this page was written without its
 text**. Every statement about the protocol is marked:
 
@@ -114,6 +115,11 @@ The error codes are of class communication (7) and have names in the library alr
 (143) and `node-duplicate-vmac` (151) were **[seen]** on the wire. A node never answers a broadcast or a Result with a NAK
 **[memory]**, and a NAK that refuses may not carry the ID of what it refuses **[seen]**.
 
+What the code of the frames takes from memory beyond the above, to be checked like it: which error code answers
+which broken message; the order marker, class, code, text of a NAK and the meaning of its marker; a proprietary message
+is vendor (2), function (1), data; the secure path is an option of the data, and the only one passed over when it must be
+understood. Its own bounds, not of the standard: 16 options in a list, 65535 octets in a message.
+
 ## Connection, heartbeat, failover
 
 One connection: closed → TCP, TLS, WebSocket → Connect-Request sent → connected (on Connect-Accept) → Disconnect-Request
@@ -136,6 +142,15 @@ sent → closed (on its Ack or after a wait). The times are properties of the Ne
   disconnected by the hub a node waits at least the minimum pause.
 - A node may answer messages only when connected. The hubs also differ before that: one acknowledged a Heartbeat-Request
   sent before Connect, the other did not **[seen]**.
+
+What the code of the connections takes from memory beyond the above, to be checked like it: Connect, Heartbeat and
+Disconnect messages carry no addresses, and one with an address does nothing; an Advertisement says hub status 1 on the
+primary and 2 on the failover hub and accepts direct 0; an Address-Resolution is refused with
+`optional-functionality-not-supported` (45), a proprietary unicast with `bvlc-proprietary-unknown` (144). Its own
+choices, not of the standard: the answer to a heartbeat is waited for as long as the connect wait; while on the
+failover hub the primary is tried beside it, every 600 s by default; after an established connection ends the node
+pauses before the primary hub again; the pause returns to the minimum only after a connection that was up for the
+longest pause.
 
 ## Limits and untrusted octets
 
@@ -185,11 +200,11 @@ Address-Resolution and Advertisement-Solicitation, refuse a taken VMAC with `nod
 
 Each is one worker's, with its tests seen failing first. 1 to 4 need neither a socket nor Blood's `tls` or `http`.
 
-1. **Frames.** The package `sc/` with `frame.blood` and `option.blood`: every function above, encode and parse; mutation
-   tests; its layers in `tests/structure.sh` and `docs/layout.md`.
-2. **One connection, pure.** `connection.blood`: messages and time in; messages out, data, the next wake-up and the end
+1. **Frames** (built). The package `sc/` with `frame.blood`, `option.blood` and the files they stand on
+   ([layout](layout.md#the-package-bacnet_sc)): every function above, encode and parse; mutation tests.
+2. **One connection, pure** (built). `connection.blood` with `connection_receive.blood`: messages and time in; messages out, data, the next wake-up and the end
    come out. Connect, heartbeat, disconnect, NAKs, duplicate VMAC.
-3. **Which hub, when.** `connector.blood`: primary, failover, the pause, the way back. Pure.
+3. **Which hub, when** (built). `connector.blood`: primary, failover, the pause, the way back. Pure.
 4. **Translation.** `bvlc.blood`: the table of [the shape](#the-shape-a-third-layer-its-own-package) and the addresses;
    the client and `Server` searching and reading over a hub in memory.
 5. **The link.** `link.blood`: TCP, TLS and WebSocket from the sans-I/O cores of 0.0.28, repeating the trials above;

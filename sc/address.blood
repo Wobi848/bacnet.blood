@@ -1,0 +1,47 @@
+/// The virtual address of a node on a hub (VMAC, six octets) and the UUID of its device. Pure.
+namespace bacnet_sc
+
+priv const VMAC_OCTETS: u64 = 6
+priv const VMAC_MASK: u64 = 0xffff_ffff_ffff
+
+@derive(Copy, Eq)
+priv struct Vmac {
+    priv number: u64
+}
+
+/// The sixteen octets of a device UUID, as two numbers.
+@derive(Copy, Eq)
+priv struct DeviceUuid {
+    priv high: u64
+    priv low: u64
+}
+
+/// `.None` for a number of more than six octets.
+priv fn vmac_from(number: u64) -> Option<Vmac> {
+    if number > VMAC_MASK { .None } else { .Some(Vmac { number }) }
+}
+
+/// The address of every node of the hub.
+priv fn broadcast_vmac() -> Vmac { Vmac { number: VMAC_MASK } }
+
+priv fn is_broadcast(vmac: Vmac) -> bool { vmac.number == VMAC_MASK }
+
+priv fn take_vmac(octets: [u8], mut at: u64) -> Vmac fails { Fault } {
+    Vmac { number: take_number(octets, mut at, VMAC_OCTETS)? }
+}
+
+priv fn push_vmac(mut out: std.bytes.Bytes, vmac: Vmac) {
+    out.push_u16_be((vmac.number >> 32).to_u16())
+    out.push_u32_be((vmac.number & 0xffff_ffff).to_u32())
+}
+
+priv fn take_uuid(octets: [u8], mut at: u64) -> DeviceUuid fails { Fault } {
+    let high = take_number(octets, mut at, 8)?
+    let low = take_number(octets, mut at, 8)?
+    DeviceUuid { high, low }
+}
+
+priv fn push_uuid(mut out: std.bytes.Bytes, uuid: DeviceUuid) {
+    out.push_u64_be(uuid.high)
+    out.push_u64_be(uuid.low)
+}

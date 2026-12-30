@@ -3,11 +3,12 @@
 #   1. no .blood or .sh file has more than 400 lines;
 #   2. every library file (a .blood file that is no test, in any folder but examples/) is in a layer below, and a file
 #      of a layer does not use a name that a file of a higher layer defines (values -> messages -> network -> client
-#      -> services, one way); the package bacnet_mstp in mstp/ has layers of its own; the names come from `blood map`;
+#      -> services, one way); the packages in mstp/ and sc/ have layers of their own; the names come from `blood map`;
 #   3. every page of docs/ is named in readme_tests.blood, which checks the Blood blocks of the pages;
 #   4. every top-level item and every field of a struct in a library file says `pub` or `priv`
 #      (a bare item is public in Blood today);
-#   5. the version of package.blood is the one of the install lines (README.md, docs/install.md), of mstp/package.blood,
+#   5. the version of package.blood is the one of the install lines (README.md, docs/install.md), of mstp/package.blood
+#      and sc/package.blood,
 #      of every example package and of the newest numbered section of CHANGELOG.md, and BLOOD_VERSION of the CI file is the
 #      `toolchain` of workspace.blood.
 # It needs Blood on the PATH and no network. Usage: tests/structure.sh
@@ -38,6 +39,17 @@ mstp_layers=(
     "mstp/wire.blood"
 )
 
+# The layers of the package bacnet_sc (folder sc/), in the same way.
+sc_layers=(
+    "sc/fault.blood sc/times.blood"
+    "sc/octets.blood"
+    "sc/address.blood sc/option.blood"
+    "sc/payload.blood"
+    "sc/frame.blood"
+    "sc/connection.blood sc/connection_receive.blood"
+    "sc/connector.blood"
+)
+
 problems=0
 complain() {
     echo "structure.sh: $*" >&2
@@ -57,7 +69,7 @@ done < <(find . \( -name '*.blood' -o -name '*.sh' \) -not -path './.git/*' | se
 mapfile -t library < <(find . -name '*.blood' -not -name '*_tests.blood' -not -name package.blood -not -name workspace.blood \
     -not -path './examples/*' -not -path './.git/*' | sed 's|^\./||' | sort)
 # The first part of the name of every item that a file defines ("bacnet.Client.read" is "Client").
-defined=$(blood map --sig --all --json | jq -r '.sigs[] | "\(.file) \(.name | sub("^bacnet(_mstp)?\\."; "") | split(".")[0])"' | sort -u)
+defined=$(blood map --sig --all --json | jq -r '.sigs[] | "\(.file) \(.name | sub("^bacnet(_mstp|_sc)?\\."; "") | split(".")[0])"' | sort -u)
 declare -A in_a_layer
 # The layers of one package, lowest first; a package is checked against its own names only.
 check_layers() {
@@ -97,6 +109,7 @@ check_layers() {
 }
 check_layers "${layers[@]}"
 check_layers "${mstp_layers[@]}"
+check_layers "${sc_layers[@]}"
 for file in "${library[@]}"; do
     [ -n "${in_a_layer[$file]:-}" ] || complain "$file is in no layer: add it to the lists of layers in tests/structure.sh (and say what it is for in docs/layout.md)"
 done
@@ -146,7 +159,7 @@ done
 quoted_after() { sed -n "s/^[[:space:]]*$1: \"\\([^\"]*\\)\".*/\\1/p" "$2" | head -1; }
 version=$(quoted_after version package.blood)
 [ -n "$version" ] || complain "package.blood has no version"
-for file in mstp/package.blood examples/*/package.blood; do
+for file in mstp/package.blood sc/package.blood examples/*/package.blood; do
     [ "$(quoted_after version "$file")" = "$version" ] || complain "$file says version $(quoted_after version "$file"), package.blood says $version"
 done
 for file in README.md docs/install.md; do

@@ -1,0 +1,62 @@
+namespace bacnet_sc
+
+priv fn read_options(octets: [u8]) -> Result<Vec<HeaderOption>, Fault> {
+    let at: u64 = 0
+    try take_options(octets, mut at)
+}
+
+priv fn written(options: [HeaderOption]) -> Result<Vec<u8>, Unencodable> {
+    let out = std.bytes.Bytes.new()
+    let done: Result<(), Unencodable> = try push_options(mut out, options)
+    match done {
+        .Ok(_) => .Ok(out.view_of().to_vec())
+        .Err(why) => .Err(why)
+    }
+}
+
+priv fn refused(octets: [u8], fault: Fault) -> bool { read_options(octets) is .Err(got) && got == fault }
+
+test "options are chained by the more bit, with data only where the marker says so" {
+    let octets = b"\xc1\x3f\x00\x02\xab\xcd"
+    let .Ok(options) = read_options(octets) else { assert false; return }
+    assert options.len() == 2
+    assert options[0].kind == OPTION_SECURE_PATH && options[0].must_understand && options[0].data is .None
+    assert options[1].kind == OPTION_PROPRIETARY && !options[1].must_understand
+    assert options[1].data is .Some(data) && data.view_of() == b"\xab\xcd"
+    assert written(options.view_of()) is .Ok(again) && again.view_of() == octets
+}
+
+test "data of length zero stays data" {
+    let .Ok(options) = read_options(b"\x3f\x00\x00") else { assert false; return }
+    assert options[0].data is .Some(data) && data.is_empty()
+    assert written(options.view_of()) is .Ok(again) && again.view_of() == b"\x3f\x00\x00"
+}
+
+test "a list that ends early or a length past the end is refused" {
+    assert refused(b"", .Truncated)
+    assert refused(b"\x81", .Truncated)
+    assert refused(b"\x3f", .Truncated)
+    assert refused(b"\x3f\x00", .Truncated)
+    assert refused(b"\x3f\x00\x02\xab", .Truncated)
+    assert refused(b"\x3f\xff\xff\xab", .Truncated)
+}
+
+test "at most MAX_OPTIONS options are read and written" {
+    let most: Vec<u8> = Vec.filled(MAX_OPTIONS - 1, 0x81u8)
+    most.push(1u8)
+    assert read_options(most.view_of()) is .Ok(options) && options.len() == MAX_OPTIONS
+    let more: Vec<u8> = Vec.filled(MAX_OPTIONS, 0x81u8)
+    more.push(1u8)
+    assert refused(more.view_of(), .TooManyOptions)
+    let many: Vec<HeaderOption> = []
+    for _ in 0..MAX_OPTIONS + 1 { many.push(HeaderOption { kind: 1, must_understand: false, data: .None }) }
+    assert written(many.view_of()) is .Err(why) && why == .TooManyOptions
+}
+
+test "a type above 31 and data of more than 65535 octets are not written" {
+    let wide: Vec<HeaderOption> = [HeaderOption { kind: 32, must_understand: false, data: .None }]
+    assert written(wide.view_of()) is .Err(why) && why == .OptionType
+    let big: Vec<u8> = Vec.filled(0x10000, 0u8)
+    let long: Vec<HeaderOption> = [HeaderOption { kind: 31, must_understand: false, data: .Some(big) }]
+    assert written(long.view_of()) is .Err(why) && why == .TooLong
+}

@@ -1,0 +1,24 @@
+namespace bacnet_sc
+
+test "a virtual address has six octets" {
+    assert vmac_from(0x0201_0203_0405) is .Some(_)
+    assert vmac_from(0x1_0000_0000_0000) is .None
+    assert is_broadcast(broadcast_vmac())
+    let out = std.bytes.Bytes.new()
+    push_vmac(mut out, vmac_of(0x0201_0203_0405))
+    assert out.view_of() == b"\x02\x01\x02\x03\x04\x05"
+    let at: u64 = 0
+    let read: Result<Vmac, Fault> = try take_vmac(out.view_of(), mut at)
+    assert read is .Ok(vmac) && vmac == vmac_of(0x0201_0203_0405) && at == 6
+}
+
+test "a device UUID is sixteen octets in the order they are written" {
+    let out = std.bytes.Bytes.new()
+    push_uuid(mut out, DeviceUuid { high: 0x0011223344556677, low: 0x8899aabbccddeeff })
+    assert out.view_of() == b"\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff"
+    let at: u64 = 0
+    let read: Result<DeviceUuid, Fault> = try take_uuid(out.view_of(), mut at)
+    assert read is .Ok(uuid) && uuid.high == 0x0011223344556677 && uuid.low == 0x8899aabbccddeeff && at == 16
+}
+
+priv fn vmac_of(number: u64) -> Vmac { vmac_from(number) ?? broadcast_vmac() }

@@ -1,0 +1,121 @@
+/// What a message from the hub does to a connection. Everything in it is untrusted: a message that cannot be
+/// read, that nothing asked for or that does not fit is dropped, and refused with a NAK only when it was meant
+/// for this node alone. Messages of the connection itself (Connect, Heartbeat, Disconnect) carry no addresses;
+/// one with an address is from another node and does nothing here (from memory of annex AB, to be checked
+/// against its text, as the codes of the refusals and the hub status of an Advertisement are). Pure.
+namespace bacnet_sc
+
+priv const ERROR_CLASS_COMMUNICATION: u16 = 7
+priv const ERROR_OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED: u16 = 45
+
+/// The hub connection status of an Advertisement: which hub the node is on.
+priv const STATUS_PRIMARY: u8 = 1
+priv const STATUS_FAILOVER: u8 = 2
+
+/// Takes one binary WebSocket message.
+priv fn receive_message(mut c: Connection, octets: [u8], now_ns: u64) -> Outcome {
+    if c.state == .Opening || c.state == .Ended { return nothing() }
+    if octets.len() > c.node.max_bvlc.to_u64() { return end_connection(mut c, .TooLong) }
+    let read: Result<Message, BadFrame> = try parse_message(octets)
+    match read {
+        .Ok(message) => on_message(mut c, message, now_ns)
+        .Err(bad) => {
+            if c.state == .Connected && bad.reply is .Some(reply) { refuse(reply, error_code_of(bad.fault), 0) } else { nothing() }
+        }
+    }
+}
+
+priv fn on_message(mut c: Connection, message: Message, now_ns: u64) -> Outcome {
+    if c.state == .Connected {
+        // whatever it is, the hub is there
+        c.asked = .None
+        c.deadline_ns = now_ns.saturating_add(c.times.heartbeat_ns)
+    }
+    if not_understood(message) is .Some(marker) {
+        if c.state == .Connected && reply_to_message(message) is .Some(reply) { return refuse(reply, ERROR_HEADER_NOT_UNDERSTOOD, marker) }
+        return nothing()
+    }
+    let of_the_hub = message.origin is .None && message.destination is .None
+    match message.payload {
+        .ConnectAccept { node } => {
+            if c.state == .Connecting && of_the_hub && c.asked == .Some(message.id) {
+                c.state = .Connected
+                c.asked = .None
+                c.deadline_ns = now_ns.saturating_add(c.times.heartbeat_ns)
+                c.hub_max_bvlc = node.max_bvlc.to_u64()
+                c.hub_max_npdu = node.max_npdu.to_u64()
+            }
+            nothing()
+        }
+        .Result { function, nak } => {
+            // a refusal may not carry the ID of what it refuses
+            if c.state == .Connecting && of_the_hub && function == FUNCTION_CONNECT_REQUEST && nak is .Some(why) {
+                let end: End = if why.class == ERROR_CLASS_COMMUNICATION && why.code == ERROR_NODE_DUPLICATE_VMAC { .DuplicateVmac } else { .Refused { class: why.class, code: why.code } }
+                return end_connection(mut c, end)
+            }
+            nothing()
+        }
+        .DisconnectRequest => {
+            if !of_the_hub { return nothing() }
+            let ack = octets_of(Message { id: message.id, origin: .None, destination: .None, destination_options: [], data_options: [], payload: .DisconnectAck })
+            let out = end_connection(mut c, .DisconnectedByHub)
+            Outcome { send: ack, data: .None, end: out.end }
+        }
+        .DisconnectAck => {
+            if c.state == .Disconnecting && of_the_hub && c.asked == .Some(message.id) { return end_connection(mut c, .Disconnected) }
+            nothing()
+        }
+        .HeartbeatRequest => {
+            if c.state != .Connected || !of_the_hub { return nothing() }
+            answer(message.id, .None, .HeartbeatAck)
+        }
+        _ => {
+            if c.state != .Connected { return nothing() }
+            on_relayed(c, message)
+        }
+    }
+}
+
+/// What another node sent, relayed by the hub.
+priv fn on_relayed(c: Connection, message: Message) -> Outcome {
+    let .Some(origin) = message.origin else { return nothing() }
+    if is_broadcast(origin) || origin == c.node.vmac { return nothing() }
+    let broadcast: bool = if message.destination is .Some(to) {
+        if !is_broadcast(to) && to != c.node.vmac { return nothing() }
+        is_broadcast(to)
+    } else {
+        false
+    }
+    match message.payload {
+        .EncapsulatedNpdu { npdu } => {
+            if npdu.len() > c.node.max_npdu.to_u64() { return nothing() }
+            Outcome { send: .None, data: .Some(Received { origin, broadcast, npdu: npdu.clone() }), end: .None }
+        }
+        .AdvertisementSolicitation => {
+            let hub_status: u8 = if c.hub == .Primary { STATUS_PRIMARY } else { STATUS_FAILOVER }
+            answer(message.id, .Some(origin), .Advertisement { hub_status, accepts_direct: 0, max_bvlc: c.node.max_bvlc, max_npdu: c.node.max_npdu })
+        }
+        // no direct connections
+        .AddressResolution => {
+            if reply_to_message(message) is .Some(reply) { refuse(reply, ERROR_OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED, 0) } else { nothing() }
+        }
+        .Proprietary { .. } => {
+            if reply_to_message(message) is .Some(reply) { refuse(reply, ERROR_BVLC_PROPRIETARY_UNKNOWN, 0) } else { nothing() }
+        }
+        _ => nothing()
+    }
+}
+
+priv fn reply_to_message(message: Message) -> Option<ReplyTo> {
+    reply_to(Header { function: function_of(message.payload), control: 0, id: message.id, origin: message.origin, destination: message.destination })
+}
+
+priv fn answer(id: u16, destination: Option<Vmac>, move payload: Payload) -> Outcome {
+    let octets = octets_of(Message { id, origin: .None, destination, destination_options: [], data_options: [], payload })
+    Outcome { send: octets, data: .None, end: .None }
+}
+
+priv fn refuse(reply: ReplyTo, code: u16, marker: u8) -> Outcome {
+    let details: Vec<u8> = []
+    answer(reply.id, reply.origin, .Result { function: reply.function, nak: .Some(Nak { marker, class: ERROR_CLASS_COMMUNICATION, code, details }) })
+}

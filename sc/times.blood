@@ -1,0 +1,38 @@
+/// The times of a connection to a hub. In the standard they are properties of the Network Port object; the
+/// names and the default values here are from memory of annex AB, to be checked against its text. Pure.
+namespace bacnet_sc
+
+priv const SECOND_NS: u64 = 1_000_000_000
+
+@derive(Copy)
+priv struct Times {
+    /// From opening the link (TCP, TLS, WebSocket) to the Connect-Accept. This package also waits so long for
+    /// the answer to its Heartbeat-Request.
+    priv connect_wait_ns: u64
+    /// For the Disconnect-Ack.
+    priv disconnect_wait_ns: u64
+    /// Without a message from the hub for so long, the node sends a Heartbeat-Request.
+    priv heartbeat_ns: u64
+    /// The pause between attempts grows from the minimum to the maximum.
+    priv reconnect_min_ns: u64
+    priv reconnect_max_ns: u64
+    /// While on the failover hub, how often the primary hub is tried. A choice of this package.
+    priv primary_retry_ns: u64
+}
+
+priv fn default_times() -> Times {
+    Times {
+        connect_wait_ns: 10 * SECOND_NS,
+        disconnect_wait_ns: 10 * SECOND_NS,
+        heartbeat_ns: 300 * SECOND_NS,
+        reconnect_min_ns: 10 * SECOND_NS,
+        reconnect_max_ns: 600 * SECOND_NS,
+        primary_retry_ns: 600 * SECOND_NS,
+    }
+}
+
+/// No time may be zero, which would have the node spin, and the pauses have to be in order.
+priv fn times_are_usable(times: Times) -> bool {
+    let shortest = std.num.min(std.num.min(times.connect_wait_ns, times.disconnect_wait_ns), std.num.min(times.heartbeat_ns, times.primary_retry_ns))
+    shortest > 0 && times.reconnect_min_ns > 0 && times.reconnect_max_ns >= times.reconnect_min_ns
+}

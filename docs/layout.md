@@ -178,6 +178,30 @@ know, and where it is more careful than the standard:
   line no token of its own outside the slot of its address.
 - Reply Postponed is counted from the request, not from the silence after it, so a pad octet does not delay it.
 
+## The package bacnet_sc
+
+The folder `sc/` is a third package, `bacnet_sc`, a member of the workspace that depends on `bacnet` by path:
+BACnet/SC, being built after its [plan](sc-plan.md). So far it is the BVLC-SC messages and the connections of a
+node as pure code, all private: no socket, no TLS, no clock, and no real hub can be reached. Its dependencies go one
+way: faults and times -> octets -> addresses and options -> payloads -> messages -> a connection -> which hub.
+
+| File | What it holds |
+|---|---|
+| `sc/fault.blood` | what is wrong with a message (`Fault`, its error code) and why one is not written (`Unencodable`) |
+| `sc/octets.blood` | reading numbers and octets without reading past the end |
+| `sc/address.blood` | `Vmac` (six octets) and `DeviceUuid` |
+| `sc/option.blood` | the header options, at most `MAX_OPTIONS` in a list |
+| `sc/payload.blood` | the thirteen functions and what each carries |
+| `sc/frame.blood` | `Message`: header, options and payload, read and written; what a NAK needs of a refused one |
+| `sc/times.blood` | the waits, the heartbeat and the pauses, their defaults |
+| `sc/connection.blood` | `Connection`: one connection to a hub as a state machine: Connect, Heartbeat, Disconnect, an NPDU to send, why it ended |
+| `sc/connection_receive.blood` | what a message from the hub does to a connection: data, answers, refusals |
+| `sc/connector.blood` | `Connector`: primary and failover hub, the growing pause, another virtual address, the way back |
+
+A link is opened and closed by the caller of the `Connector`; messages and the time go in, and what to open, send
+and close, the data and the time of the next wake-up come out. `sc/faulty_hub_tests.blood` drives it against hubs
+in memory that misbehave.
+
 ## Rules of the structure
 
 `tests/structure.sh` checks them (it needs Blood on the `PATH`, because it asks `blood map` which file defines which name):

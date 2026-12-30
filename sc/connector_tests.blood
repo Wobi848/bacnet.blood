@@ -1,0 +1,184 @@
+namespace bacnet_sc
+
+// Which hub, when. The pauses here are 10 s at least and 40 s at most, the primary hub is tried again after
+// 100 s; the other times are the default ones.
+
+priv fn short_settings(has_failover: bool) -> ConnectorSettings {
+    let times = default_times()
+    times.reconnect_max_ns = at(40)
+    times.primary_retry_ns = at(100)
+    ConnectorSettings { uuid: DeviceUuid { high: 1, low: 2 }, max_bvlc: 1600, max_npdu: 1497, has_failover, times }
+}
+
+priv fn refused_settings(move settings: ConnectorSettings) -> bool {
+    let made: Result<Connector, BadSettings> = try new_connector(move settings, 1, at(0))
+    made is .Err(_)
+}
+
+priv fn started(has_failover: bool) -> Connector {
+    let made: Result<Connector, BadSettings> = try new_connector(short_settings(has_failover), 1, at(0))
+    let .Ok(c) = move made else { assert false; return placeholder_connector() }
+    c
+}
+
+priv fn placeholder_connector() -> Connector { placeholder_connector() }
+
+priv fn opened_hubs(step: Step) -> Vec<Hub> {
+    let out: Vec<Hub> = []
+    for action in step.actions { if action is .Open(hub) { out.push(hub) } }
+    out
+}
+
+priv fn closed_hubs(step: Step) -> Vec<Hub> {
+    let out: Vec<Hub> = []
+    for action in step.actions { if action is .Close { hub, .. } { out.push(hub) } }
+    out
+}
+
+/// The first message of the step to `hub`.
+priv fn sent_to(step: Step, hub: Hub) -> Message {
+    for action in step.actions {
+        if action is .Send { hub: to, octets } && to == hub {
+            let .Ok(message) = read_message(octets.view_of()) else { assert false; break }
+            return message
+        }
+    }
+    assert false
+    placeholder()
+}
+
+/// Opens the link to `hub` and accepts; the node asked for.
+priv fn accept_on(mut c: Connector, hub: Hub, now_ns: u64) -> Step {
+    let asked = sent_to(connector_opened(mut c, hub, now_ns), hub)
+    connector_received(mut c, hub, accept(asked.id).view_of(), now_ns)
+}
+
+test "settings that cannot work are refused" {
+    let small = short_settings(false)
+    small.max_npdu = 0
+    let slow = short_settings(false)
+    slow.times.heartbeat_ns = 0
+    assert refused_settings(move small) && refused_settings(move slow)
+}
+
+test "the primary hub is opened first, and the node asks with a random virtual address" {
+    let c = started(true)
+    let first = connector_wake(mut c, at(0))
+    assert opened_hubs(first).view_of() == [Hub.Primary] && connected_hub(c) is .None
+    let asked = sent_to(connector_opened(mut c, .Primary, at(1)), .Primary)
+    let .ConnectRequest { node } = asked.payload else { assert false; return }
+    // locally administered and single: the low four bits of the first octet are 2
+    assert (node.vmac.number >> 40) & 0x0f == 2
+    let done = connector_received(mut c, .Primary, accept(asked.id).view_of(), at(2))
+    assert connected_hub(c) == .Some(.Primary) && done.wake_at_ns == .Some(at(302))
+}
+
+test "when the primary hub fails the failover hub is opened at once, and when both fail the node waits" {
+    let c = started(true)
+    let _ = connector_wake(mut c, at(0))
+    let next = connector_lost(mut c, .Primary, at(1))
+    assert closed_hubs(next).view_of() == [Hub.Primary] && opened_hubs(next).view_of() == [Hub.Failover]
+    let none = connector_lost(mut c, .Failover, at(2))
+    assert opened_hubs(none).is_empty() && none.wake_at_ns == .Some(at(12))
+    assert opened_hubs(connector_wake(mut c, at(11))).is_empty()
+    assert opened_hubs(connector_wake(mut c, at(12))).view_of() == [Hub.Primary]
+}
+
+test "the pause grows from the minimum to the maximum" {
+    let c = started(false)
+    let now: u64 = 0
+    for pause in [10u64, 20, 40, 40] {
+        assert opened_hubs(connector_wake(mut c, now)).view_of() == [Hub.Primary]
+        let step = connector_lost(mut c, .Primary, now)
+        assert step.wake_at_ns == .Some(now + at(pause))
+        now += at(pause)
+    }
+}
+
+test "after a connection that was up the node waits, and a long one brings the pause back to the minimum" {
+    let c = started(false)
+    let _ = connector_wake(mut c, at(0))
+    let _ = connector_lost(mut c, .Primary, at(0))
+    let _ = connector_wake(mut c, at(10))
+    let _ = accept_on(mut c, .Primary, at(10))
+    // up for a second only: the pause goes on growing
+    let step = connector_received(mut c, .Primary, from_hub(1, .DisconnectRequest).view_of(), at(11))
+    assert opened_hubs(step).is_empty() && step.wake_at_ns == .Some(at(31))
+    assert sent_to(step, .Primary).payload is .DisconnectAck && closed_hubs(step).view_of() == [Hub.Primary]
+    assert last_end(c) == .Some(.DisconnectedByHub)
+    let _ = connector_wake(mut c, at(31))
+    let _ = accept_on(mut c, .Primary, at(31))
+    let after = connector_lost(mut c, .Primary, at(100))
+    assert after.wake_at_ns == .Some(at(110))
+}
+
+test "a taken virtual address makes the node take another one and wait" {
+    let c = started(true)
+    let _ = connector_wake(mut c, at(0))
+    let first = sent_to(connector_opened(mut c, .Primary, at(0)), .Primary)
+    let step = connector_received(mut c, .Primary, from_hub(first.id, refusal(6, 151)).view_of(), at(0))
+    assert opened_hubs(step).is_empty() && step.wake_at_ns == .Some(at(10))
+    let _ = connector_wake(mut c, at(10))
+    let second = sent_to(connector_opened(mut c, .Primary, at(10)), .Primary)
+    let .ConnectRequest { node: before } = first.payload else { assert false; return }
+    let .ConnectRequest { node: after } = second.payload else { assert false; return }
+    assert before.vmac != after.vmac && before.uuid == after.uuid
+}
+
+test "on the failover hub the node tries the primary again and moves back" {
+    let c = started(true)
+    let _ = connector_wake(mut c, at(0))
+    let _ = connector_lost(mut c, .Primary, at(0))
+    let _ = accept_on(mut c, .Failover, at(0))
+    assert connected_hub(c) == .Some(.Failover)
+    assert opened_hubs(connector_wake(mut c, at(99))).is_empty()
+    assert opened_hubs(connector_wake(mut c, at(100))).view_of() == [Hub.Primary]
+    // the primary still fails: the failover connection stays, and another try follows
+    let failed = connector_lost(mut c, .Primary, at(101))
+    assert opened_hubs(failed).is_empty() && connected_hub(c) == .Some(.Failover)
+    assert opened_hubs(connector_wake(mut c, at(201))).view_of() == [Hub.Primary]
+    let back = accept_on(mut c, .Primary, at(202))
+    assert connected_hub(c) == .Some(.Primary)
+    let bye = sent_to(back, .Failover)
+    assert bye.payload is .DisconnectRequest
+    let gone = connector_received(mut c, .Failover, from_hub(bye.id, .DisconnectAck).view_of(), at(203))
+    assert closed_hubs(gone).view_of() == [Hub.Failover] && opened_hubs(gone).is_empty()
+    assert connected_hub(c) == .Some(.Primary)
+}
+
+test "a failover hub that drops while the primary is tried leaves that try running" {
+    let c = started(true)
+    let _ = connector_wake(mut c, at(0))
+    let _ = connector_lost(mut c, .Primary, at(0))
+    let _ = accept_on(mut c, .Failover, at(0))
+    let _ = connector_wake(mut c, at(100))
+    let step = connector_lost(mut c, .Failover, at(101))
+    assert opened_hubs(step).is_empty() && connected_hub(c) is .None
+    let _ = accept_on(mut c, .Primary, at(102))
+    assert connected_hub(c) == .Some(.Primary)
+}
+
+test "data is sent on the hub in use only" {
+    let c = started(false)
+    let npdu: Vec<u8> = [1, 0]
+    let early: Result<Step, SendRefused> = try connector_send(mut c, broadcast_vmac(), npdu.view_of())
+    assert early is .Err(.NotConnected)
+    let _ = connector_wake(mut c, at(0))
+    let _ = accept_on(mut c, .Primary, at(0))
+    let sent: Result<Step, SendRefused> = try connector_send(mut c, broadcast_vmac(), npdu.view_of())
+    let .Ok(step) = move sent else { assert false; return }
+    assert sent_to(step, .Primary).payload is .EncapsulatedNpdu { .. }
+}
+
+test "stopping disconnects and opens nothing any more" {
+    let c = started(true)
+    let _ = connector_wake(mut c, at(0))
+    let _ = accept_on(mut c, .Primary, at(0))
+    let bye = sent_to(connector_stop(mut c, at(1)), .Primary)
+    assert !is_stopped(c)
+    let gone = connector_received(mut c, .Primary, from_hub(bye.id, .DisconnectAck).view_of(), at(2))
+    assert closed_hubs(gone).view_of() == [Hub.Primary] && gone.wake_at_ns is .None
+    assert is_stopped(c) && opened_hubs(connector_wake(mut c, at(1000))).is_empty()
+    let idle = started(true)
+    assert opened_hubs(connector_stop(mut idle, at(0))).is_empty() && is_stopped(idle)
+}

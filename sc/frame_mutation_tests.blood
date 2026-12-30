@@ -1,0 +1,133 @@
+namespace bacnet_sc
+
+// Valid BVLC-SC messages changed the way a broken hub could change them (cut, one bit flipped, an octet set
+// to a telling value, a piece left out or repeated), and random octets. Nothing may trap; what is read is
+// written again as the same octets, so nothing was passed over and nothing grew; a refused message asks for
+// no NAK to a broadcast or a Result. The seeds are fixed, so a failure can be run again.
+
+priv const SEEDS: u64 = 3000
+
+priv fn valid_messages() -> Vec<Vec<u8>> {
+    let node = NodeInfo { vmac: vmac_of(0x0200_0000_0001), uuid: DeviceUuid { high: 1, low: 2 }, max_bvlc: 1600, max_npdu: 1497 }
+    let nak = Nak { marker: 0x41, class: 7, code: ERROR_HEADER_NOT_UNDERSTOOD, details: b"no".to_vec() }
+    let npdu: Vec<u8> = [1, 4, 0, 5, 1, 12]
+    let payloads: Vec<Payload> = [
+        .Result { function: 6, nak: .None }
+        .Result { function: 1, nak: .Some(nak) }
+        .EncapsulatedNpdu { npdu }
+        .AddressResolution
+        .AddressResolutionAck { uris: b"wss://a".to_vec() }
+        .Advertisement { hub_status: 1, accepts_direct: 0, max_bvlc: 1600, max_npdu: 1497 }
+        .AdvertisementSolicitation
+        .ConnectRequest { node }
+        .ConnectAccept { node }
+        .DisconnectRequest
+        .DisconnectAck
+        .HeartbeatRequest
+        .HeartbeatAck
+        .Proprietary { vendor: 260, function: 1, data: b"xyz".to_vec() }
+    ]
+    let out: Vec<Vec<u8>> = []
+    for i in 0..payloads.len() {
+        // the addresses and the options by turns, so that every kind of header is among them
+        let destination_options: Vec<HeaderOption> = if i & 4 != 0 { [HeaderOption { kind: OPTION_PROPRIETARY, must_understand: false, data: .Some(b"\x01\x04\x07".to_vec()) }] } else { [] }
+        let data_options: Vec<HeaderOption> = if i & 8 != 0 {
+            [
+                HeaderOption { kind: OPTION_SECURE_PATH, must_understand: true, data: .None }
+                HeaderOption { kind: 3, must_understand: false, data: .Some([]) }
+            ]
+        } else {
+            []
+        }
+        let message = Message {
+            id: i.to_u16()
+            origin: if i & 1 != 0 { .Some(vmac_of(0x0200_0000_0002)) } else { .None }
+            destination: if i & 2 != 0 { .Some(broadcast_vmac()) } else { .None }
+            destination_options
+            data_options
+            payload: payloads[i].clone()
+        }
+        out.push(encoded(message))
+    }
+    out
+}
+
+/// An octet that sits on an edge: none, one, the largest function, the flags of a marker, the largest.
+priv fn telling_octet(mut rng: std.rand.Rng) -> u8 {
+    let octets: Vec<u8> = [0, 1, 2, 0x0c, 0x0d, 0x0f, 0x10, 0x1f, 0x20, 0x3f, 0x40, 0x7f, 0x80, 0xbf, 0xff]
+    octets[rng.below(octets.len())]
+}
+
+priv fn mutated(message: [u8], mut rng: std.rand.Rng) -> Vec<u8> {
+    let out: Vec<u8> = message.to_vec()
+    for _ in 0..1 + rng.below(3) {
+        if out.is_empty() { break }
+        let at = rng.below(out.len())
+        match rng.below(5) {
+            0 => out.truncate_zeroize(at)
+            1 => out.items.set(at, out[at] ^ (1 << rng.below(8)).to_u8())
+            2 => out.items.set(at, telling_octet(mut rng))
+            3 => {
+                let rest = out[at..out.len()].to_vec()
+                out.truncate_zeroize(at)
+                for i in 1..rest.len() { out.push(rest[i]) }
+            }
+            _ => {
+                // one octet many times: options that go on and on
+                let rest = out[at..out.len()].to_vec()
+                out.truncate_zeroize(at)
+                for _ in 0..1 + rng.below(40) { out.push(rest[0]) }
+                out.append_cloned(rest)
+            }
+        }
+    }
+    out
+}
+
+/// Reads `octets` as a connection will. Whether they are a message.
+priv fn taken(octets: [u8]) -> bool {
+    match read_message(octets) {
+        .Ok(message) => {
+            assert message.destination_options.len() <= MAX_OPTIONS && message.data_options.len() <= MAX_OPTIONS
+            let _ = not_understood(message)
+            assert encoded(message).view_of() == octets
+            true
+        }
+        .Err(bad) => {
+            if bad.reply is .Some(reply) {
+                assert reply.function != FUNCTION_RESULT
+                if reply.origin is .Some(origin) { assert !is_broadcast(origin) }
+            }
+            let _ = error_code_of(bad.fault)
+            false
+        }
+    }
+}
+
+test "changed messages never crash, and what is read is written the same" {
+    let messages = valid_messages()
+    for message in messages { assert taken(message.view_of()) }
+    let read: u64 = 0
+    let refused: u64 = 0
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        for message in messages {
+            if taken(mutated(message.view_of(), mut rng).view_of()) { read += 1 } else { refused += 1 }
+        }
+    }
+    assert read > 0 && refused > 0
+}
+
+test "random octets are a message or are refused" {
+    for seed in 0..SEEDS {
+        let rng = std.rand.seeded(seed)
+        let octets = std.rand.stream_bytes(seed, rng.below(80))
+        let _ = taken(octets.view_of())
+        // the same behind a function that exists and a control octet without reserved bits
+        if octets.len() >= 2 {
+            octets.items.set(0, rng.below(13).to_u8())
+            octets.items.set(1, rng.below(16).to_u8())
+            let _ = taken(octets.view_of())
+        }
+    }
+}

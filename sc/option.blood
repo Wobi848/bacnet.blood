@@ -1,0 +1,62 @@
+/// Header options of BVLC-SC: a marker octet (`80` more follow, `40` must understand, `20` data follows, five
+/// bits of type) and, with data, its length in two octets and the data. All of this is from memory of annex AB,
+/// to be checked against its text. What the data of an option means is not read. Pure.
+namespace bacnet_sc
+
+priv const MARKER_MORE: u8 = 0x80
+priv const MARKER_MUST_UNDERSTAND: u8 = 0x40
+priv const MARKER_HAS_DATA: u8 = 0x20
+priv const MARKER_TYPE: u8 = 0x1f
+
+priv const OPTION_SECURE_PATH: u8 = 1
+priv const OPTION_PROPRIETARY: u8 = 31
+
+/// The most options of one list that are read or written: a bound of this package, not of the standard.
+priv const MAX_OPTIONS: u64 = 16
+
+priv struct HeaderOption {
+    /// The type, 0 to 31.
+    priv kind: u8
+    priv must_understand: bool
+    priv data: Option<Vec<u8>>
+}
+
+/// A list of options, at least one: the reader is only called when the control octet announces them.
+priv fn take_options(octets: [u8], mut at: u64) -> Vec<HeaderOption> fails { Fault } {
+    let options: Vec<HeaderOption> = []
+    loop {
+        if options.len() == MAX_OPTIONS { fail Fault.TooManyOptions }
+        let marker = take_number(octets, mut at, 1)?.to_u8()
+        let data: Option<Vec<u8>> = if marker & MARKER_HAS_DATA != 0 {
+            let length = take_number(octets, mut at, 2)?
+            .Some(take_octets(octets, mut at, length)?)
+        } else {
+            .None
+        }
+        options.push(HeaderOption { kind: marker & MARKER_TYPE, must_understand: marker & MARKER_MUST_UNDERSTAND != 0, data })
+        if marker & MARKER_MORE == 0 { break }
+    }
+    options
+}
+
+/// The marker octet of `option`; `more` says whether another one follows it in its list.
+priv fn marker_of(option: HeaderOption, more: bool) -> u8 {
+    let marker: u8 = option.kind & MARKER_TYPE
+    if more { marker = marker | MARKER_MORE }
+    if option.must_understand { marker = marker | MARKER_MUST_UNDERSTAND }
+    if option.data is .Some(_) { marker = marker | MARKER_HAS_DATA }
+    marker
+}
+
+priv fn push_options(mut out: std.bytes.Bytes, options: [HeaderOption]) fails { Unencodable } {
+    if options.len() > MAX_OPTIONS { fail Unencodable.TooManyOptions }
+    for i in 0..options.len() {
+        if options[i].kind > MARKER_TYPE { fail Unencodable.OptionType }
+        out.push_byte(marker_of(options[i], i + 1 < options.len()))
+        if options[i].data is .Some(data) {
+            if data.len() > 0xffff { fail Unencodable.TooLong }
+            out.push_u16_be(data.len().to_u16())
+            out.push_bytes(data.view_of())
+        }
+    }
+}
