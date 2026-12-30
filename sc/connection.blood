@@ -1,0 +1,206 @@
+/// One connection of a node to a hub, without a socket and without a clock: the link (TCP, TLS, WebSocket) is
+/// opened by the caller, messages and the time come in, a message to send, data, the next moment to wake and
+/// the end come out. What a received message does is in `connection_receive.blood`. After ASHRAE 135, annex
+/// AB, written without its text: the order Connect, Heartbeat, Disconnect and the refusal of a taken virtual
+/// address were observed against two hubs (docs/sc-plan.md); when a heartbeat is sent, how long its answer is
+/// waited for and the close codes are from memory or choices of this package. No client certificate can be
+/// given to the TLS of Blood yet, so no real hub has seen any of this code. Pure.
+///
+/// `now_ns` is a time of a monotonic clock. Every call brings at most one message to send, so nothing waits in
+/// here and nothing grows. A connection that has ended stays ended; the next one is a new value.
+namespace bacnet_sc
+
+/// Which of the two hubs a connection is to.
+@derive(Copy, Eq)
+priv enum Hub {
+    Primary
+    Failover
+}
+
+@derive(Copy, Eq)
+priv enum ConnectionState {
+    /// The link is being opened.
+    Opening
+    /// The Connect-Request is sent.
+    Connecting
+    Connected
+    /// The Disconnect-Request is sent.
+    Disconnecting
+    Ended
+}
+
+/// Why a connection ended. The link is to be closed then, with `close_code`.
+@derive(Copy, Eq)
+priv enum End {
+    /// This node left.
+    Disconnected
+    /// The hub sent a Disconnect-Request.
+    DisconnectedByHub
+    ConnectTimeout
+    HeartbeatTimeout
+    /// The hub refused the Connect-Request.
+    Refused { class: u16, code: u16 }
+    /// Refused because another node has this virtual address.
+    DuplicateVmac
+    LinkLost
+    /// A message longer than this node announced.
+    TooLong
+    /// A text message on the WebSocket.
+    TextMessage
+}
+
+/// Why an NPDU is not sent.
+@derive(Copy, Eq)
+priv enum SendRefused {
+    NotConnected
+    Empty
+    /// Longer than the NPDU or the message the hub takes.
+    TooLong
+}
+
+/// An NPDU from another node.
+priv struct Received {
+    priv origin: Vmac
+    priv broadcast: bool
+    priv npdu: Vec<u8>
+}
+
+/// What one call brought.
+priv struct Outcome {
+    /// A message to write to the link now, before the link is closed when the connection ended.
+    priv send: Option<Vec<u8>>
+    priv data: Option<Received>
+    priv end: Option<End>
+}
+
+priv struct Connection {
+    priv node: NodeInfo
+    priv hub: Hub
+    priv times: Times
+    priv state: ConnectionState
+    priv next_id: u16
+    /// The ID of the Connect-, Heartbeat- or Disconnect-Request that waits for its answer.
+    priv asked: Option<u16>
+    /// When something is due: the end of a wait, or the next heartbeat.
+    priv deadline_ns: u64
+    /// What the hub announced it takes.
+    priv hub_max_bvlc: u64
+    priv hub_max_npdu: u64
+    /// This node asked to end it.
+    priv leaving: bool
+}
+
+priv fn nothing() -> Outcome { Outcome { send: .None, data: .None, end: .None } }
+
+/// A connection whose link the caller now opens. `first_id` is the ID of the Connect-Request.
+priv fn new_connection(node: NodeInfo, hub: Hub, times: Times, first_id: u16, now_ns: u64) -> Connection {
+    Connection {
+        node,
+        hub,
+        times,
+        state: .Opening,
+        next_id: first_id,
+        asked: .None,
+        deadline_ns: now_ns.saturating_add(times.connect_wait_ns),
+        hub_max_bvlc: 0,
+        hub_max_npdu: 0,
+        leaving: false,
+    }
+}
+
+/// The link is open: ask to connect.
+priv fn link_opened(mut c: Connection, now_ns: u64) -> Outcome {
+    if c.state != .Opening { return nothing() }
+    c.state = .Connecting
+    let octets = request(mut c, .ConnectRequest { node: c.node })
+    Outcome { send: octets, data: .None, end: .None }
+}
+
+priv fn link_lost(mut c: Connection) -> Outcome { end_connection(mut c, .LinkLost) }
+
+priv fn text_received(mut c: Connection) -> Outcome { end_connection(mut c, .TextMessage) }
+
+/// Does what is due at `now_ns`.
+priv fn wake_connection(mut c: Connection, now_ns: u64) -> Outcome {
+    if c.state == .Ended || now_ns < c.deadline_ns { return nothing() }
+    match c.state {
+        .Opening | .Connecting => end_connection(mut c, .ConnectTimeout)
+        .Disconnecting => end_connection(mut c, .Disconnected)
+        .Connected => {
+            if c.asked is .Some(_) { return end_connection(mut c, .HeartbeatTimeout) }
+            c.deadline_ns = now_ns.saturating_add(c.times.connect_wait_ns)
+            let octets = request(mut c, .HeartbeatRequest)
+            Outcome { send: octets, data: .None, end: .None }
+        }
+        .Ended => nothing()
+    }
+}
+
+/// Leaves the hub: with a Disconnect-Request when connected, at once before that.
+priv fn begin_disconnect(mut c: Connection, now_ns: u64) -> Outcome {
+    c.leaving = true
+    match c.state {
+        .Opening | .Connecting => end_connection(mut c, .Disconnected)
+        .Connected => {
+            c.state = .Disconnecting
+            c.deadline_ns = now_ns.saturating_add(c.times.disconnect_wait_ns)
+            let octets = request(mut c, .DisconnectRequest)
+            Outcome { send: octets, data: .None, end: .None }
+        }
+        .Disconnecting | .Ended => nothing()
+    }
+}
+
+priv fn connection_wake_at(c: Connection) -> Option<u64> {
+    if c.state == .Ended { .None } else { .Some(c.deadline_ns) }
+}
+
+/// The status code of the WebSocket close.
+priv fn close_code(end: End) -> u16 {
+    match end {
+        .TextMessage => 1003
+        .TooLong => 1009
+        _ => 1000
+    }
+}
+
+/// The message that carries `npdu` to `destination`, which may be the broadcast address.
+priv fn send_npdu(mut c: Connection, destination: Vmac, npdu: [u8]) -> Vec<u8> fails { SendRefused } {
+    if c.state != .Connected { fail SendRefused.NotConnected }
+    if npdu.len() == 0 { fail SendRefused.Empty }
+    if npdu.len() > c.hub_max_npdu { fail SendRefused.TooLong }
+    let id = take_id(mut c)
+    let message = Message { id, origin: .None, destination: .Some(destination), destination_options: [], data_options: [], payload: .EncapsulatedNpdu { npdu: npdu.to_vec() } }
+    let .Some(octets) = octets_of(message) else { fail SendRefused.TooLong }
+    if octets.len() > c.hub_max_bvlc { fail SendRefused.TooLong }
+    octets
+}
+
+priv fn take_id(mut c: Connection) -> u16 {
+    let id = c.next_id
+    c.next_id = c.next_id.wrapping_add(1)
+    id
+}
+
+/// A request to the hub itself, whose answer is waited for.
+priv fn request(mut c: Connection, move payload: Payload) -> Option<Vec<u8>> {
+    let id = take_id(mut c)
+    c.asked = .Some(id)
+    octets_of(Message { id, origin: .None, destination: .None, destination_options: [], data_options: [], payload })
+}
+
+/// The octets of `message`; `.None` for one that cannot be written, which is one that is too long.
+priv fn octets_of(move message: Message) -> Option<Vec<u8>> {
+    let made: Result<std.bytes.Bytes, Unencodable> = try encode_message(message)
+    match made {
+        .Ok(octets) => .Some(octets.view_of().to_vec())
+        .Err(_) => .None
+    }
+}
+
+priv fn end_connection(mut c: Connection, end: End) -> Outcome {
+    if c.state == .Ended { return nothing() }
+    c.state = .Ended
+    c.asked = .None
+    Outcome { send: .None, data: .None, end: .Some(end) }
+}

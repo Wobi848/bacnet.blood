@@ -1,0 +1,135 @@
+namespace bacnet_sc
+
+// One connection: opening, connecting, the heartbeat, disconnecting and sending. What a received message does
+// is in connection_receive_tests.blood. Times are in seconds of the clock the tests make.
+
+priv const HUB_VMAC: u64 = 0x0200_0000_0099
+priv const OWN_VMAC: u64 = 0x0200_0000_0001
+priv const PEER_VMAC: u64 = 0x0200_0000_0002
+
+priv fn at(seconds: u64) -> u64 { seconds * SECOND_NS }
+
+priv fn own_node() -> NodeInfo { NodeInfo { vmac: vmac_of(OWN_VMAC), uuid: DeviceUuid { high: 1, low: 2 }, max_bvlc: 1600, max_npdu: 1497 } }
+
+/// A message of the hub itself, without addresses.
+priv fn from_hub(id: u16, move payload: Payload) -> Vec<u8> {
+    encoded(Message { id, origin: .None, destination: .None, destination_options: [], data_options: [], payload })
+}
+
+priv fn accept(id: u16) -> Vec<u8> {
+    from_hub(id, .ConnectAccept { node: NodeInfo { vmac: vmac_of(HUB_VMAC), uuid: DeviceUuid { high: 3, low: 4 }, max_bvlc: 1500, max_npdu: 1400 } })
+}
+
+priv fn sent_message(out: Outcome) -> Message {
+    let .Some(octets) = out.send else { assert false; return placeholder() }
+    let .Ok(message) = read_message(octets.view_of()) else { assert false; return placeholder() }
+    message
+}
+
+priv fn placeholder() -> Message {
+    Message { id: 0, origin: .None, destination: .None, destination_options: [], data_options: [], payload: .AddressResolution }
+}
+
+/// Connected at second 1; the Connect-Request had the ID 7.
+priv fn connected() -> Connection {
+    let c = new_connection(own_node(), .Primary, default_times(), 7, at(0))
+    let _ = link_opened(mut c, at(0))
+    let _ = receive_message(mut c, accept(7).view_of(), at(1))
+    assert c.state == .Connected
+    c
+}
+
+test "the open link is asked to connect, and the Connect-Accept connects" {
+    let c = new_connection(own_node(), .Primary, default_times(), 7, at(0))
+    assert c.state == .Opening && connection_wake_at(c) == .Some(at(10))
+    let asked = sent_message(link_opened(mut c, at(2)))
+    assert asked.id == 7 && asked.origin is .None && asked.destination is .None
+    assert asked.payload is .ConnectRequest { node } && node.vmac == vmac_of(OWN_VMAC) && node.max_npdu == 1497
+    assert c.state == .Connecting && connection_wake_at(c) == .Some(at(10))
+    let out = receive_message(mut c, accept(7).view_of(), at(3))
+    assert out.send is .None && out.end is .None
+    assert c.state == .Connected && connection_wake_at(c) == .Some(at(303))
+}
+
+test "a link that does not open or a hub that does not accept ends after the connect wait" {
+    let c = new_connection(own_node(), .Primary, default_times(), 7, at(0))
+    assert wake_connection(mut c, at(9)).end is .None
+    assert wake_connection(mut c, at(10)).end == .Some(.ConnectTimeout)
+    assert c.state == .Ended && connection_wake_at(c) is .None
+    let d = new_connection(own_node(), .Primary, default_times(), 7, at(0))
+    let _ = link_opened(mut d, at(9))
+    assert wake_connection(mut d, at(10)).end == .Some(.ConnectTimeout)
+}
+
+test "a silent hub is asked for a heartbeat, and ends when it does not answer" {
+    let c = connected()
+    assert wake_connection(mut c, at(300)).send is .None
+    let asked = sent_message(wake_connection(mut c, at(301)))
+    assert asked.payload is .HeartbeatRequest && asked.id == 8 && asked.origin is .None
+    assert connection_wake_at(c) == .Some(at(311))
+    assert wake_connection(mut c, at(310)).end is .None
+    assert wake_connection(mut c, at(311)).end == .Some(.HeartbeatTimeout)
+}
+
+test "any message of the hub is a sign of life" {
+    let c = connected()
+    let _ = receive_message(mut c, from_hub(500, .HeartbeatAck).view_of(), at(200))
+    assert connection_wake_at(c) == .Some(at(500))
+    let _ = wake_connection(mut c, at(500))
+    let _ = receive_message(mut c, from_hub(8, .HeartbeatAck).view_of(), at(501))
+    assert c.state == .Connected && connection_wake_at(c) == .Some(at(801))
+    assert wake_connection(mut c, at(511)).end is .None
+}
+
+test "disconnecting asks the hub and ends with its answer, or after the wait" {
+    let c = connected()
+    let asked = sent_message(begin_disconnect(mut c, at(5)))
+    assert asked.payload is .DisconnectRequest && asked.id == 8
+    assert c.state == .Disconnecting && c.leaving
+    assert receive_message(mut c, from_hub(9, .DisconnectAck).view_of(), at(6)).end is .None
+    assert receive_message(mut c, from_hub(8, .DisconnectAck).view_of(), at(6)).end == .Some(.Disconnected)
+    let d = connected()
+    let _ = begin_disconnect(mut d, at(5))
+    assert wake_connection(mut d, at(14)).end is .None
+    assert wake_connection(mut d, at(15)).end == .Some(.Disconnected)
+}
+
+test "a connection that is not yet connected is left at once, with nothing sent" {
+    let c = new_connection(own_node(), .Primary, default_times(), 7, at(0))
+    let out = begin_disconnect(mut c, at(1))
+    assert out.send is .None && out.end == .Some(.Disconnected)
+    assert begin_disconnect(mut c, at(2)).end is .None
+}
+
+test "a lost link and a text message end the connection" {
+    let c = connected()
+    assert link_lost(mut c).end == .Some(.LinkLost)
+    assert link_lost(mut c).end is .None
+    let d = connected()
+    assert text_received(mut d).end == .Some(.TextMessage)
+    assert close_code(.TextMessage) == 1003 && close_code(.TooLong) == 1009 && close_code(.LinkLost) == 1000
+}
+
+test "an NPDU goes to a virtual address, within what the hub takes" {
+    let c = connected()
+    let npdu: Vec<u8> = [1, 0]
+    let sent: Result<Vec<u8>, SendRefused> = try send_npdu(mut c, vmac_of(PEER_VMAC), npdu.view_of())
+    let .Ok(octets) = sent else { assert false; return }
+    let .Ok(message) = read_message(octets.view_of()) else { assert false; return }
+    assert message.id == 8 && message.origin is .None
+    assert message.destination is .Some(to) && to == vmac_of(PEER_VMAC)
+    assert message.payload is .EncapsulatedNpdu { npdu } && npdu.view_of() == b"\x01\x00"
+    let long: Vec<u8> = Vec.filled(1401, 0u8)
+    let refused: Result<Vec<u8>, SendRefused> = try send_npdu(mut c, vmac_of(PEER_VMAC), long.view_of())
+    assert refused is .Err(.TooLong)
+    let nothing: Vec<u8> = []
+    let empty: Result<Vec<u8>, SendRefused> = try send_npdu(mut c, vmac_of(PEER_VMAC), nothing.view_of())
+    assert empty is .Err(.Empty)
+}
+
+test "nothing is sent before the hub accepted" {
+    let c = new_connection(own_node(), .Primary, default_times(), 7, at(0))
+    let npdu: Vec<u8> = [1, 0]
+    let early: Result<Vec<u8>, SendRefused> = try send_npdu(mut c, broadcast_vmac(), npdu.view_of())
+    assert early is .Err(.NotConnected)
+}

@@ -1,0 +1,145 @@
+namespace bacnet_sc
+
+// The connector against hubs in memory that misbehave: they answer with what comes to their mind, lose the
+// link, say nothing, or send octets that are no message. Whatever they do, the node sends only messages that
+// can be read, never more than a few for one event, never opens a link twice, always knows when to wake,
+// does not spin, and connects again as soon as the hubs behave.
+
+priv const HUB_SEEDS: u64 = 300
+priv const HUB_EVENTS: u64 = 200
+
+priv struct Run {
+    priv node: Connector
+    priv now: u64
+    priv wake_at: Option<u64>
+    /// The links that are open or being opened: primary, failover.
+    priv links: [bool; 2]
+    /// The ID of the last request the node sent to each.
+    priv asked: [u16; 2]
+    priv opens: u64
+}
+
+priv fn link_of(hub: Hub) -> u64 { if hub == .Primary { 0 } else { 1 } }
+
+priv fn take_step(mut run: Run, step: Step) {
+    let sends: u64 = 0
+    for action in step.actions {
+        match action {
+            .Open(hub) => {
+                assert !run.links[link_of(hub)]
+                run.links[link_of(hub)] = true
+                run.opens += 1
+            }
+            .Send { hub, octets } => {
+                assert run.links[link_of(hub)]
+                let .Ok(message) = read_message(octets.view_of()) else { assert false; continue }
+                run.asked[link_of(hub)] = message.id
+                sends += 1
+            }
+            .Close { hub, .. } => {
+                assert run.links[link_of(hub)]
+                run.links[link_of(hub)] = false
+            }
+        }
+    }
+    // the answer to the event, the leaving of the failover hub and a heartbeat that is due
+    assert sends <= 3
+    run.wake_at = step.wake_at_ns
+    if step.wake_at_ns is .Some(at) { assert at > run.now }
+}
+
+/// Something a hub may send: right or wrong.
+priv fn some_message(run: Run, link: u64, mut rng: std.rand.Rng) -> Vec<u8> {
+    let id: u16 = if rng.below(4) == 0 { rng.below(65536).to_u16() } else { run.asked[link] }
+    let peer = vmac_of(PEER_VMAC)
+    match rng.below(10) {
+        0 | 1 | 2 => accept(id)
+        3 => from_hub(id, refusal(6, if rng.below(2) == 0 { 151 } else { 111 }))
+        4 => from_hub(id, .DisconnectRequest)
+        5 => from_hub(id, .DisconnectAck)
+        6 => from_hub(id, .HeartbeatRequest)
+        7 => relayed(.Some(peer), .None, some_npdu())
+        8 => relayed(.Some(peer), .None, .AddressResolution)
+        _ => std.rand.stream_bytes(rng.next(), rng.below(40))
+    }
+}
+
+priv fn one_event(mut run: Run, mut rng: std.rand.Rng) {
+    let link = rng.below(2)
+    let hub: Hub = if link == 0 { .Primary } else { .Failover }
+    let what = rng.below(12)
+    if what == 0 {
+        // nothing happens until the node wants to wake
+        if run.wake_at is .Some(at) { run.now = at }
+        let step = connector_wake(mut run.node, run.now)
+        take_step(mut run, step)
+        return
+    }
+    run.now += rng.below(SECOND_NS)
+    if !run.links[link] { return }
+    let step: Step = match what {
+        1 => connector_lost(mut run.node, hub, run.now)
+        2 => connector_text(mut run.node, hub, run.now)
+        3 | 4 => connector_opened(mut run.node, hub, run.now)
+        _ => {
+            let octets = some_message(run, link, mut rng)
+            connector_received(mut run.node, hub, octets.view_of(), run.now)
+        }
+    }
+    take_step(mut run, step)
+}
+
+/// Hubs that do everything right, until the node is connected.
+priv fn behave(mut run: Run) {
+    for _ in 0..40 {
+        if connected_hub(run.node) is .Some(_) { return }
+        if !run.links[0] && !run.links[1] {
+            if run.wake_at is .Some(at) { run.now = at }
+            let step = connector_wake(mut run.node, run.now)
+            take_step(mut run, step)
+            continue
+        }
+        let link: u64 = if run.links[0] { 0 } else { 1 }
+        let hub: Hub = if link == 0 { .Primary } else { .Failover }
+        let opened = connector_opened(mut run.node, hub, run.now)
+        take_step(mut run, opened)
+        if run.links[link] {
+            let step = connector_received(mut run.node, hub, accept(run.asked[link]).view_of(), run.now)
+            take_step(mut run, step)
+        }
+        // still waiting for an answer that was given wrongly before: let the wait end
+        if connected_hub(run.node) is .None && run.links[link] {
+            if run.wake_at is .Some(at) { run.now = at }
+            let late = connector_wake(mut run.node, run.now)
+            take_step(mut run, late)
+        }
+    }
+}
+
+test "hubs that misbehave neither crash the node nor make it spin, and it connects again" {
+    let connections: u64 = 0
+    for seed in 0..HUB_SEEDS {
+        let rng = std.rand.seeded(seed)
+        let run = Run { node: started(seed % 3 != 0), now: 0, wake_at: .Some(0), links: [false, false], asked: [0, 0], opens: 0 }
+        for _ in 0..HUB_EVENTS {
+            one_event(mut run, mut rng)
+            if connected_hub(run.node) is .Some(_) { connections += 1 }
+        }
+        // a link is opened only after a pause or as the one failover attempt of a round
+        assert run.opens <= 2 * (run.now / at(10) + 2) + HUB_EVENTS / 10
+        behave(mut run)
+        assert connected_hub(run.node) is .Some(_)
+    }
+    assert connections > 0
+}
+
+test "a hub that never answers is tried at growing pauses, for ever" {
+    let run = Run { node: started(false), now: 0, wake_at: .Some(0), links: [false, false], asked: [0, 0], opens: 0 }
+    for _ in 0..100 {
+        if run.wake_at is .Some(at) { run.now = at }
+        let step = connector_wake(mut run.node, run.now)
+        take_step(mut run, step)
+    }
+    // each round is the connect wait of 10 s and a pause of at most 40 s
+    assert run.opens >= 49 && run.now >= at(50 * 40)
+}
