@@ -4,6 +4,14 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.8.0 - a fuller device
+
+A program that is a device itself has long answers, alarms, schedules and trend logs, and there is a read-only check for
+trying a real device. Pre-alpha: checked against simulators and bacnet-stack, **never on real equipment**. No public name of 0.7.0 was
+renamed or removed, and no signature changed.
+
 ### New
 
 - `bacnet_reader report ADDRESS` checks one device and writes a text report, over IPv4, IPv6 and MS/TP. It only reads, and without
@@ -11,7 +19,6 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
   ([trying a device on a test bench](docs/device-test.md)).
 - `bacnet_mstp` can be added from a repository of its own, [bacnet-mstp.blood](https://github.com/Wobi848/bacnet-mstp.blood), without a clone of this one
   ([page](docs/mstp.md#using-it)).
-
 - **A program as a device** ([page](docs/device.md#long-answers)) sends an answer that is longer than the requester takes in segments, when the
   requester accepts them, instead of an Abort: one segment at a time, at most 64 segments and 65,536 octets. New fields of
   `ServerOptions`, with defaults: `segmented_answers` (4 at once; 0 turns it off), `segment_timeout_ms` (2000) and `apdu_retries` (3).
@@ -29,9 +36,9 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
   change of value) records one of its objects in a ring of 2 to 65,536 records, at the times given to `Server.set_time`, and answers ReadRange.
   A `writable` log can be stopped and emptied by others. No start and stop time, no triggered logging, no notification of a full
   buffer. `examples/device` has `--trend`.
-- BACnet/SC is being prepared: the workspace has a package `bacnet_sc` (folder `sc/`) with its messages and the connection of a node
-  to its hubs (heartbeat, pauses, failover hub) as pure code. **It cannot connect to
-  anything yet**, and no real hub can be reached before Blood has TLS client certificates ([plan](docs/sc-plan.md)).
+- BACnet/SC, prepared: the package `bacnet_sc` (folder `sc/`, [page](docs/sc.md)) carries search, read, write and COV through a stand-in hub on
+  loopback. **It cannot be used with a real hub**: the TLS of Blood has no client certificates yet, and any other hub is refused.
+  Written without the text of annex AB.
 
 ### Changed
 

@@ -1,0 +1,41 @@
+namespace bacnet_sc
+
+// The certificate of a test authority, made for these tests; its key was thrown away.
+priv fn options(hub: str, ca: str) -> ScOptions {
+    ScOptions { hub: hub.clone(), ca_pem: std.bytes.of_str(ca), uuid: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] }
+}
+
+priv fn start_refusal(given: ScOptions) -> Option<ScError> {
+    let made: Result<Plan, ScError> = try plan_of(given)
+    match made {
+        .Ok(_) => .None
+        .Err(why) => .Some(why)
+    }
+}
+
+test "a hub that is not on loopback is refused before anything else" {
+    assert start_refusal(options("wss://192.168.1.10:47900", TEST_CA)) == .Some(.NotALoopbackHub)
+    let with_failover = options("wss://127.0.0.1:47900", TEST_CA)
+    with_failover.failover = .Some("wss://10.0.0.1:47900")
+    assert start_refusal(with_failover) == .Some(.NotALoopbackHub)
+}
+
+test "a CA that is no certificate is refused" {
+    assert start_refusal(options("wss://127.0.0.1:47900", "")) == .Some(.BadCa)
+    assert start_refusal(options("wss://127.0.0.1:47900", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")) == .Some(.BadCa)
+}
+
+test "times of zero are refused" {
+    let zero = options("wss://127.0.0.1:47900", TEST_CA)
+    zero.heartbeat_ns = 0
+    assert start_refusal(zero) == .Some(.BadTimes)
+}
+
+test "good options make a plan with the UUID in order" {
+    let made: Result<Plan, ScError> = try plan_of(options("wss://127.0.0.1:47900", TEST_CA))
+    assert made is .Ok(plan) && plan.failover is .None && !plan.settings.has_failover
+    assert made is .Ok(same) && same.settings.uuid == DeviceUuid { high: 0x0102_0304_0506_0708, low: 0x090a_0b0c_0d0e_0f10 }
+}
+
+/// A self-signed certificate made with openssl for these tests only.
+priv const TEST_CA: str = "-----BEGIN CERTIFICATE-----\nMIIBlTCCATugAwIBAgIUF8P6rev6QWXEC7+x6NZO5WuCuEQwCgYIKoZIzj0EAwIw\nHzEdMBsGA1UEAwwUYmFjbmV0LmJsb29kIHRlc3QgQ0EwIBcNMjYxMjMwMTM1MDMz\nWhgPMjEyNjEyMDYxMzUwMzNaMB8xHTAbBgNVBAMMFGJhY25ldC5ibG9vZCB0ZXN0\nIENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERHodrXU3IJT0ori9MxP0+xh4\nsX6x5A+RKANK9qnOkQsVtZ2KLS1Az3qHF+1AGz9cfI33dO4R4Mf8W7CdIsWzzKNT\nMFEwHQYDVR0OBBYEFABD6dk/a8crrTX6IW56FOF36EGHMB8GA1UdIwQYMBaAFABD\n6dk/a8crrTX6IW56FOF36EGHMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwID\nSAAwRQIgD2xelLyP9y5Sp6iSQoi3rjXQNtgcjVvem9S0CjYu12QCIQCuPgnoDmi8\nRPXkkwNIocMKxkfa+NubLc/zpBpSDOcEOQ==\n-----END CERTIFICATE-----\n"

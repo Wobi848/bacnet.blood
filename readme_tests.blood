@@ -355,7 +355,7 @@ priv fn documents() -> Vec<str> {
         "docs/reader.md"
         "docs/reading.md"
         "docs/roadmap.md"
-        "docs/sc-plan.md", "docs/schedules.md"
+        "docs/sc.md", "docs/sc-plan.md", "docs/schedules.md"
         "docs/several-devices.md"
         "docs/testing.md"
         "docs/time.md"

@@ -40,6 +40,8 @@ is a bug: use a [bug report](https://github.com/Wobi848/bacnet.blood/issues/new?
   Try writing only on simulators or a test bench, never on a plant without the OK of the person responsible for it.
 - **Never try it on a plant you are not responsible for**, not even a search. A search is a broadcast that
   every device on the network has to read.
+- **[BACnet/SC](docs/sc.md) is not usable yet** and not secure in the sense of its name: without client
+  certificates it only connects to a stand-in hub of a test on loopback. The TLS of Blood is unaudited.
 - Blood itself is pre-alpha; a problem in the compiler or the standard library is a matter for the
   [Blood project](https://github.com/anomalyco/blood).
 

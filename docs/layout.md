@@ -186,10 +186,11 @@ know, and where it is more careful than the standard:
 
 ## The package bacnet_sc
 
-The folder `sc/` is a third package, `bacnet_sc`, a member of the workspace that depends on `bacnet` by path:
-BACnet/SC, being built after its [plan](sc-plan.md). So far it is the BVLC-SC messages and the connections of a
-node as pure code, all private: no socket, no TLS, no clock, and no real hub can be reached. Its dependencies go one
-way: faults and times -> octets -> addresses and options -> payloads -> messages -> a connection -> which hub.
+The folder `sc/` is a third package, `bacnet_sc`, in a workspace of its own that depends on the published `bacnet`:
+BACnet/SC after its [plan](sc-plan.md), [usable only on loopback](sc.md). Everything but `ScOptions`, `ScError` and
+the layer `Sc` is private. Its dependencies go one way: faults and times -> octets -> addresses and options ->
+payloads -> messages -> a connection -> which hub -> translation and inbox -> options -> the link -> the socket ->
+the thread -> the layer.
 
 | File | What it holds |
 |---|---|
@@ -203,8 +204,18 @@ way: faults and times -> octets -> addresses and options -> payloads -> messages
 | `sc/connection.blood` | `Connection`: one connection to a hub as a state machine: Connect, Heartbeat, Disconnect, an NPDU to send, why it ended |
 | `sc/connection_receive.blood` | what a message from the hub does to a connection: data, answers, refusals |
 | `sc/connector.blood` | `Connector`: primary and failover hub, the growing pause, another virtual address, the way back |
+| `sc/bvlc.blood` | between the frames of BACnet/IPv4 and NPDUs of the hub, the addresses and their stand-ins |
+| `sc/hub_uri.blood` | the one kind of hub that is taken: loopback, with the name of a stand-in |
+| `sc/inbox.blood` | the bounded queue of datagrams from the thread to the program |
+| `sc/options.blood` | `ScOptions`, `ScError`, the checked plan of a start |
+| `sc/link.blood` | TLS and the WebSocket of one connection, octets in and octets out, no socket |
+| `sc/carrier.blood` | the TCP socket under a link |
+| `sc/runner.blood` | the thread: it drives the connector until the layer ends |
+| `sc/sockets.blood` | the sockets of the thread: the connector's actions done, what a hub sends handed in |
+| `sc/wire.blood` | the layer `Sc` |
+| `sc/check/` | test equipment for `tests/sc.sh`: a stand-in hub, a device and a client |
 
-A link is opened and closed by the caller of the `Connector`; messages and the time go in, and what to open, send
+A link is opened and closed by the caller of the `Connector` (`sc/sockets.blood`); messages and the time go in, and what to open, send
 and close, the data and the time of the next wake-up come out. `sc/faulty_hub_tests.blood` drives it against hubs
 in memory that misbehave.
 

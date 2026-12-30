@@ -1,0 +1,25 @@
+/// The address of a hub, and the one kind of hub this package connects to. The TLS of Blood can give no client
+/// certificate yet, so no real hub lets a node in, and a hub that does demands nothing of who connects. Until then
+/// the layer connects only to a stand-in that a test made on this machine: the URI names an IPv4 loopback address
+/// by its numbers, and the certificate of the hub names `STAND_IN_NAME`. There is no way to switch this off. Pure.
+namespace bacnet_sc
+
+/// The name the certificate of a stand-in hub has to have. `.invalid` is a name no real host has (RFC 6761).
+priv const STAND_IN_NAME: str = "bacnet-sc-stand-in.invalid"
+priv const SCHEME: str = "wss://"
+/// The longest URI that is looked at.
+priv const MAX_URI_OCTETS: u64 = 64
+
+/// The address of `uri`, which is `wss://127.a.b.c:port` with or without a `/`. Everything else is `.None`: a
+/// name, another network, a path, a port of 0.
+priv fn loopback_hub(uri: str) -> Option<std.sys.SocketAddr> {
+    if uri.len() > MAX_URI_OCTETS || !uri.starts_with(SCHEME) { return .None }
+    let rest = uri[SCHEME.len()..uri.len()]
+    let authority = if rest.ends_with("/") { rest[0..rest.len() - 1] } else { rest }
+    let .Ok(colon) = try authority.find(":") else { return .None }
+    let .Ok(ip) = try std.sys.Ipv4Addr.parse(authority[0..colon]) else { return .None }
+    let number: Option<u64> = try std.num.parse_u64(authority[colon + 1..authority.len()])
+    let .Some(port) = number else { return .None }
+    if ip.addr >> 24 != 127 || port == 0 || port > 0xffff { return .None }
+    .Some(std.sys.SocketAddr.v4(ip, port.to_u16()))
+}

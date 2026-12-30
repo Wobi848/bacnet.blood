@@ -48,6 +48,12 @@ sc_layers=(
     "sc/frame.blood"
     "sc/connection.blood sc/connection_receive.blood"
     "sc/connector.blood"
+    "sc/bvlc.blood sc/hub_uri.blood sc/inbox.blood"
+    "sc/options.blood"
+    "sc/link.blood"
+    "sc/carrier.blood"
+    "sc/runner.blood sc/sockets.blood"
+    "sc/wire.blood"
 )
 
 problems=0
@@ -67,9 +73,12 @@ done < <(find . \( -name '*.blood' -o -name '*.sh' \) -not -path './.git/*' | se
 
 # 2
 mapfile -t library < <(find . -name '*.blood' -not -name '*_tests.blood' -not -name package.blood -not -name workspace.blood \
-    -not -path './examples/*' -not -path './.git/*' | sed 's|^\./||' | sort)
-# The first part of the name of every item that a file defines ("bacnet.Client.read" is "Client").
-defined=$(blood map --sig --all --json | jq -r '.sigs[] | "\(.file) \(.name | sub("^bacnet(_mstp|_sc)?\\."; "") | split(".")[0])"' | sort -u)
+    -not -path './examples/*' -not -path './sc/check/*' -not -path './.git/*' | sed 's|^\./||' | sort)
+# The first part of the name of every item that a file defines ("bacnet.Client.read" is "Client"). sc/ is a
+# workspace of its own, so it is mapped there.
+map_names() { blood map --sig --all --json | jq -r --arg folder "$1" '.sigs[] | "\($folder)\(.file) \(.name | sub("^bacnet(_mstp|_sc)?\\."; "") | split(".")[0])"'; }
+defined=$(set -o pipefail; { map_names "" && (cd sc && map_names "sc/"); } | sort -u) \
+    || { echo "structure.sh: FAILED: blood map failed, so the layers cannot be checked" >&2; exit 1; }
 declare -A in_a_layer
 # The layers of one package, lowest first; a package is checked against its own names only.
 check_layers() {

@@ -49,7 +49,7 @@ programming language that asks them: it searches for devices, reads from them an
 - **Reads and writes the files of a device** (AtomicReadFile, AtomicWriteFile), whole or in pieces, with a report of how far a write came: [files](docs/files.md).
 - **Manages a device on request**: restarts and silences it, creates and deletes objects, changes single list elements ([managing](docs/managing.md)), makes and restores a backup ([backup](docs/backup.md)).
 - **Sets the clock of one device on request** (TimeSynchronization, UTCTimeSynchronization): local time and UTC apart by name, the time always yours, no answer pretended: [time](docs/time.md).
-- **Can be a device itself**: a program offers values that others find, read, follow and, where it allows that, write: [being a device](docs/device.md).
+- **Can be a device itself**: a program offers values that others find, read, follow and, where it allows that, write, with alarms, schedules and trend logs of its own: [being a device](docs/device.md).
 - **Shows names, not numbers**: `description` and not `28`, `°C` and not `62`, `in-alarm` and not a bit string, as pure functions: [names](docs/names.md).
 - **Writes only when told**: one property with a priority (`Client.write`), its release (`Client.release`), or several writes in one request with a report for each (`Client.write_many`). [What changes a device](docs/features.md#what-changes-a-device) lists every function that does; none runs by itself.
 - **Finds devices** on this network, behind routers (also asking which router leads to a network), and through a BBMD from another subnet.
@@ -79,7 +79,7 @@ Package {
     name: "app"
     entry: "app.main"
     caps: [.Net, .Clock, .Stdio]
-    deps: [Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.7.0" }, caps: [.Net, .Clock] }]
+    deps: [Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.8.0" }, caps: [.Net, .Clock] }]
 }
 ```
 

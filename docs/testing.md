@@ -26,6 +26,9 @@ that misbehave (`sc/connection_tests.blood`, `sc/connection_receive_tests.blood`
 `sc/faulty_hub_tests.blood`), and the code blocks of the README and of the other pages in this folder, which a test
 (`readme_tests.blood`) compares with the code there word for word.
 
+`sc/` is a workspace of its own: `blood check`, `blood lint` and `blood test` there, as CI and `tests/sc.sh` do. Its
+tests use no key: the TLS handshake and the check of the hub's certificate run in `tests/sc.sh`, with keys made for the run.
+
 The tests of `Wire.Udp6` use fixed ports on loopback, so two runs of `blood test` at the same time on one machine can
 disturb each other (`IoError` in `wire6_tests.blood`). Give each run a network of its own then:
 
@@ -77,8 +80,9 @@ does not use it.
 tests/simulators.sh
 ```
 
-builds the examples `bacnet_reader`, `mstp_check` and `bacnet_device`, then runs eighteen parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/serving_segments.sh`, `tests/serving_alarms.sh`, `tests/serving_schedules.sh`, `tests/serving_logs.sh`, `tests/report.sh` (`bacnet_reader report`, with every datagram it sends checked), `tests/mstp.sh` and `tests/ipv6.sh`. `tests/serving.sh` turns it round: the
+builds the examples `bacnet_reader`, `mstp_check`, `bacnet_device` and `sc_check`, then runs twenty-one parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/serving_segments.sh`, `tests/serving_alarms.sh`, `tests/serving_schedules.sh`, `tests/serving_logs.sh`, `tests/report.sh` (`bacnet_reader report`, with every datagram it sends checked), `tests/mstp.sh`, `tests/ipv6.sh` and `tests/sc.sh` ([BACnet/SC](sc.md) through a stand-in hub on loopback; needs
+`openssl` for the certificates of the run). `tests/serving.sh` turns it round: the
 device of `examples/device` is found, read, written and followed by bacnetio (which has no COV on its command line), by
 `bacnet_reader` (also WritePropertyMultiple and SubscribeCOVProperty) and by the client programs of bacnet-stack. It takes
 about two minutes (one silencing is left to run out). It first lists everything this machine lacks, then stops.

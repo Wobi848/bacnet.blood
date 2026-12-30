@@ -1,0 +1,91 @@
+/// What a caller of the layer `Sc` chooses, and why the layer does not start. Nothing is guessed. There is no
+/// client certificate and no key to give: the TLS of Blood can present none yet. Pure.
+namespace bacnet_sc
+
+/// The hub and this node. The times are those of a connection to a hub (from memory of annex AB, to be checked
+/// against its text).
+pub struct ScOptions {
+    /// `wss://127.a.b.c:port`; only a stand-in hub of a test on loopback is taken (docs/sc.md).
+    pub hub: str
+    /// Where the node goes when the hub fails; the same kind of address.
+    pub failover: Option<str> = .None
+    /// The certificate of the authority that signed the hub's certificate, PEM.
+    pub ca_pem: Vec<u8>
+    /// The UUID of the device, 16 octets; the caller keeps it for the life of the device.
+    pub uuid: [u8; 16]
+    /// From opening the link to the Connect-Accept, and for the answer to a heartbeat.
+    pub connect_wait_ns: u64 = 10_000_000_000
+    pub heartbeat_ns: u64 = 300_000_000_000
+    pub reconnect_min_ns: u64 = 10_000_000_000
+    pub reconnect_max_ns: u64 = 600_000_000_000
+}
+
+/// Why the layer does not start.
+@derive(Copy, Eq, std.Show)
+pub enum ScError {
+    /// A hub that is not on loopback: without client certificates no other one is connected to.
+    NotALoopbackHub
+    /// No certificate could be read from `ca_pem`.
+    BadCa
+    /// A time of zero, or the reconnect times in the wrong order.
+    BadTimes
+    /// No TCP connection.
+    Unreachable
+    /// The certificate of the hub was refused: its authority, its time or its name.
+    CertificateRefused
+    /// The TLS or the WebSocket handshake failed.
+    Handshake
+    /// The hub refused the Connect-Request, with its error class and code.
+    HubRefused { class: u16, code: u16 }
+    /// No Connect-Accept in time, or the hub left.
+    NoAnswer
+    /// The thread of the connection did not start.
+    Thread
+    /// The system gave no random octets.
+    NoRandom
+}
+
+/// What the layer announces as its longest message and NPDU (from memory of annex AB).
+priv const OWN_MAX_BVLC: u16 = 1600
+priv const OWN_MAX_NPDU: u16 = 1497
+
+/// The options, checked. What the thread of the connection is started with.
+priv struct Plan {
+    priv hub: std.sys.SocketAddr
+    priv failover: Option<std.sys.SocketAddr>
+    priv ca_pem: Vec<u8>
+    priv settings: ConnectorSettings
+}
+
+priv fn plan_of(options: ScOptions) -> Plan fails { ScError } {
+    let .Some(hub) = loopback_hub(options.hub) else { fail ScError.NotALoopbackHub }
+    let failover: Option<std.sys.SocketAddr> = .None
+    if options.failover is .Some(uri) {
+        let .Some(address) = loopback_hub(uri) else { fail ScError.NotALoopbackHub }
+        failover = .Some(address)
+    }
+    let roots: Result<tls.TrustStore, tls.Error> = try tls.TrustStore.from_pem(options.ca_pem.view_of())
+    let .Ok(trusted) = roots else { fail ScError.BadCa }
+    if trusted.len() == 0 { fail ScError.BadCa }
+    let times = Times {
+        connect_wait_ns: options.connect_wait_ns,
+        disconnect_wait_ns: options.connect_wait_ns,
+        heartbeat_ns: options.heartbeat_ns,
+        reconnect_min_ns: options.reconnect_min_ns,
+        reconnect_max_ns: options.reconnect_max_ns,
+        primary_retry_ns: options.reconnect_max_ns,
+    }
+    if !times_are_usable(times) { fail ScError.BadTimes }
+    let settings = ConnectorSettings { uuid: uuid_of(options.uuid), max_bvlc: OWN_MAX_BVLC, max_npdu: OWN_MAX_NPDU, has_failover: failover.is_some(), times }
+    Plan { hub, failover, ca_pem: options.ca_pem.clone(), settings }
+}
+
+priv fn uuid_of(octets: [u8; 16]) -> DeviceUuid {
+    let high: u64 = 0
+    let low: u64 = 0
+    for i in 0..8 {
+        high = high << 8 | octets[i].to_u64()
+        low = low << 8 | octets[i + 8].to_u64()
+    }
+    DeviceUuid { high, low }
+}

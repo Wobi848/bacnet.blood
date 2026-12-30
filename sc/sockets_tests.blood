@@ -1,0 +1,12 @@
+/// The slots without a socket. With sockets and a hub: tests/sc.sh.
+namespace bacnet_sc
+
+test "without a socket nothing waits, nothing is sent and nothing is lost" {
+    provide { std.sys.Net.Live, std.sys.Random.Live } {
+        let sockets = Sockets { primary: .Empty, failover: .Empty, aliases: new_aliases() }
+        assert pending_octets(mut sockets, .Primary) == 0
+        assert send_on(mut sockets, .Failover, [1])
+        close_hub(mut sockets, .Primary, 1000)
+        release_sockets(move sockets)
+    }
+}

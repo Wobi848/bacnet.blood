@@ -1,7 +1,8 @@
 # BACnet/SC: the plan
 
-Part of the [roadmap](roadmap.md#without-a-version). A design; of it, the [frames](#frames) and the [connections](#connection-heartbeat-failover) are built
-([tasks 1 to 3](#tasks)), as pure code. BACnet/SC (Secure Connect)
+Part of the [roadmap](roadmap.md#without-a-version). A design; of it, the [frames](#frames), the
+[connections](#connection-heartbeat-failover), the translation, the link and the layer are built
+([tasks 1 to 6](#tasks), [what that is](sc.md)), tried only against a stand-in hub on loopback. BACnet/SC (Secure Connect)
 carries BACnet in TLS WebSockets to a hub. It is annex AB of ASHRAE 135, **and this page was written without its
 text**. Every statement about the protocol is marked:
 
@@ -15,7 +16,9 @@ Blood 0.0.28 has none to give, and both hubs answered Blood's client with the al
 
 ## The shape: a third layer, its own package
 
-A package `bacnet_sc` in the folder `sc/`, a workspace member that depends on `bacnet` by path, as `bacnet_mstp` does.
+A package `bacnet_sc` in the folder `sc/`, depending on `bacnet`. As built it is a workspace of its own and names the
+published `bacnet` 0.7.0 by its Git tag: in one workspace with the library it could not have the caps that `http` and
+`tls` ask for, and Blood 0.0.28 takes a path only within a workspace.
 Its layer `Sc` implements `bacnet.Wire` beside `Wire.Udp` and `Wire.Udp6`. The client, the services, `Server` and
 `parse` stay as they are; no public name or signature of `bacnet` changes, and its caps stay `[.Net, .Clock]`.
 
@@ -34,8 +37,8 @@ The layer takes and gives the BACnet/IPv4 frames (`0x81`) the client already spe
 | `0B` received | the same with the broadcast address as destination; both hubs keep it **[seen]** |
 
 **Addresses.** A VMAC has six octets, as `std.sys.SocketAddr.v4` has four of address and two of port: the mapping
-loses nothing and needs no table. A VMAC can look like port 0 or a multicast address; the task that does the mapping
-tests that the client and `Server` still answer it, and takes a bounded table if they do not.
+loses nothing. A VMAC can look like port 0 or a multicast address; the client does not write to the one and `Server`
+does not answer the other, so such nodes are shown under a stand-in from a bounded table ([sc.md](sc.md#the-layer)).
 
 **A thread of its own**, as the station of MS/TP has: a hub drops a silent node, and a program that waits an hour
 between two reads calls neither `send` nor `receive`. The thread owns the socket, the TLS session and the WebSocket;
@@ -205,14 +208,15 @@ Each is one worker's, with its tests seen failing first. 1 to 4 need neither a s
 2. **One connection, pure** (built). `connection.blood` with `connection_receive.blood`: messages and time in; messages out, data, the next wake-up and the end
    come out. Connect, heartbeat, disconnect, NAKs, duplicate VMAC.
 3. **Which hub, when** (built). `connector.blood`: primary, failover, the pause, the way back. Pure.
-4. **Translation.** `bvlc.blood`: the table of [the shape](#the-shape-a-third-layer-its-own-package) and the addresses;
-   the client and `Server` searching and reading over a hub in memory.
-5. **The link.** `link.blood`: TCP, TLS and WebSocket from the sans-I/O cores of 0.0.28, repeating the trials above;
-   the stand-in hub on loopback.
-6. **The layer.** `wire.blood` and its thread: `Sc` with options, errors, queue and inbox; search, read, write and COV
-   on loopback.
-7. **The page** `docs/sc.md`, `SECURITY.md`, and the export to a repository of its own as for `bacnet_mstp`.
-8. **After client certificates in Blood:** the identity in the options, `tests/sc.sh` (optional) against both hubs, then
+4. **Translation** (built). `bvlc.blood`: the table of [the shape](#the-shape-a-third-layer-its-own-package) and the addresses;
+   the client and `Server` searching and reading over a hub (tried over the stand-in of task 5).
+5. **The link** (built). `link.blood` (TLS and WebSocket from the sans-I/O cores of 0.0.28) and `carrier.blood` (TCP);
+   the stand-in hub on loopback (`sc/check`).
+6. **The layer** (built). `wire.blood` and its thread: `Sc` with options, errors, queue and inbox; search, read, write
+   and COV on loopback (`tests/sc.sh`).
+7. **The page** [`docs/sc.md`](sc.md) and `SECURITY.md` (written); the export to a repository of its own as for
+   `bacnet_mstp` is open.
+8. **After client certificates in Blood:** the identity in the options, `tests/sc.sh` also (optional) against both hubs, then
    a real hub. Nothing before this task may be called BACnet/SC support.
 
 Direct connections, being a hub, and BACnet/SC in `bacnet_reader` are not part of this.

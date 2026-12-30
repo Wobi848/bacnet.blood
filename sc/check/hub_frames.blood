@@ -1,0 +1,79 @@
+/// What the stand-in hub does with one BVLC-SC message, written from the table of frames in docs/sc-plan.md and
+/// not from the parser of the package, so each checks the other. It is only as much of a hub as the check needs.
+namespace sc_check
+
+priv const RESULT: u8 = 0x00
+priv const NPDU: u8 = 0x01
+priv const CONNECT: u8 = 0x06
+priv const ACCEPT: u8 = 0x07
+priv const DISCONNECT: u8 = 0x08
+priv const DISCONNECT_ACK: u8 = 0x09
+priv const HEARTBEAT: u8 = 0x0a
+priv const HEARTBEAT_ACK: u8 = 0x0b
+priv const HAS_ORIGIN: u8 = 0x08
+priv const HAS_DESTINATION: u8 = 0x04
+priv const EVERY_NODE: u64 = 0xffff_ffff_ffff
+/// The virtual address and the UUID the hub says it has.
+priv const HUB_VMAC: u64 = 0x0200_0000_0001
+
+/// A message for the node `to`, or for every node but `from` when `to` is the broadcast address.
+priv struct Mail {
+    priv from: u64
+    priv to: u64
+    priv message: Vec<u8>
+}
+
+priv fn number(octets: [u8], at: u64, count: u64) -> u64 {
+    let value: u64 = 0
+    for i in 0..count { value = value << 8 | octets[at + i].to_u64() }
+    value
+}
+
+priv fn push_number(mut out: Vec<u8>, value: u64, count: u64) {
+    for i in 0..count { out.push((value >> (8 * (count - 1 - i)) & 0xff).to_u8()) }
+}
+
+priv fn plain(function: u8, id: u64) -> Vec<u8> {
+    let out: Vec<u8> = [function, 0]
+    push_number(mut out, id, 2)
+    out
+}
+
+/// What the hub answers the node `vmac` (0 before it has connected) with, and what it passes on.
+priv fn answer(message: [u8], mut vmac: u64, taken: Vec<u64>, mut answers: Vec<Vec<u8>>, mut mail: Vec<Mail>) {
+    if message.len() < 4 { return }
+    let function = message[0]
+    let control = message[1]
+    let id = number(message, 2, 2)
+    if function == CONNECT && control == 0 && message.len() == 30 {
+        let asked = number(message, 4, 6)
+        if taken.contains(asked) || asked == 0 {
+            // Result: the function refused, NAK, no marker, class communication, code node-duplicate-vmac
+            let nak = plain(RESULT, id)
+            for octet in [CONNECT, 1, 0, 0, 7, 0, 151] { nak.push(octet) }
+            answers.push(move nak)
+            return
+        }
+        vmac = asked
+        let accept = plain(ACCEPT, id)
+        push_number(mut accept, HUB_VMAC, 6)
+        for _ in 0..16 { accept.push(0x55) }
+        push_number(mut accept, 1600, 2)
+        push_number(mut accept, 1497, 2)
+        answers.push(move accept)
+    } else if vmac == 0 {
+        return
+    } else if function == HEARTBEAT && control == 0 {
+        answers.push(plain(HEARTBEAT_ACK, id))
+    } else if function == DISCONNECT && control == 0 {
+        answers.push(plain(DISCONNECT_ACK, id))
+    } else if function == NPDU && control == HAS_DESTINATION && message.len() > 10 {
+        let to = number(message, 4, 6)
+        let relayed: Vec<u8> = [NPDU, if to == EVERY_NODE { HAS_ORIGIN | HAS_DESTINATION } else { HAS_ORIGIN }]
+        push_number(mut relayed, id, 2)
+        push_number(mut relayed, vmac, 6)
+        if to == EVERY_NODE { push_number(mut relayed, to, 6) }
+        for i in 10..message.len() { relayed.push(message[i]) }
+        mail.push(Mail { from: vmac, to, message: move relayed })
+    }
+}

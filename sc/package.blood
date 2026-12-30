@@ -1,10 +1,12 @@
-// BACnet/SC, being built after docs/sc-plan.md: so far the frames and the connections of a node, pure code. No client can connect to a
-// real hub with this yet. The layer will need more caps (docs/sc-plan.md); they come with the code that uses them.
+// BACnet/SC, being built after docs/sc-plan.md: the layer `Sc` (docs/sc.md). It can NOT connect to a real hub: the
+// TLS of Blood has no client certificate to give, and only a stand-in hub on loopback is taken.
 Package {
     name: "bacnet_sc"
-    version: "0.7.0"
-    caps: [.Net, .Clock]
+    version: "0.8.0"
+    caps: [.Fs, .Net, .Clock, .Process, .Random, .Scheduler]
     deps: [
-        Dep { name: "bacnet", source: .Path { path: ".." }, caps: [.Net, .Clock] },
+        Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.7.0" }, caps: [.Net, .Clock] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
     ]
 }

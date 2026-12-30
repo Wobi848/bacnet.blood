@@ -1,0 +1,80 @@
+namespace bacnet_sc
+
+priv fn ip(a: u8, b: u8, c: u8, d: u8, port: u16) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([a, b, c, d]), port)
+}
+
+test "a virtual address and a socket address lose nothing, also port 0 and a multicast address" {
+    for number in [0u64, 0x0200_0000_0001, 0xe000_0001_0000, 0x1234_5678_9abc, 0xffff_ffff_ffff] {
+        let vmac = vmac_of(number)
+        assert vmac_of_address(address_of(vmac)) == .Some(vmac)
+    }
+    assert address_of(vmac_of(0x0a01_0203_bac0)) == ip(10, 1, 2, 3, 47808)
+}
+
+test "a unicast goes to the node of the address, a broadcast to all" {
+    let unicast = to_hub(ip(2, 0, 0, 0, 7), [0x81, 0x0a, 0, 6, 1, 4])
+    assert unicast is .Some(out) && out.destination == vmac_of(0x0200_0000_0007) && out.npdu.len() == 2 && out.npdu[1] == 4
+    let broadcast = to_hub(ip(255, 255, 255, 255, 47808), [0x81, 0x0b, 0, 5, 1])
+    assert broadcast is .Some(all) && is_broadcast(all.destination)
+}
+
+test "a frame of a BBMD, a broken one or an empty one does not go to a hub" {
+    let to = ip(2, 0, 0, 0, 7)
+    assert to_hub(to, [0x81, 0x05, 0, 6, 0, 60]) is .None
+    assert to_hub(to, [0x81, 0x09, 0, 5, 1]) is .None
+    assert to_hub(to, [0x81, 0x0a, 0, 7, 1, 4]) is .None
+    assert to_hub(to, [0x81, 0x0a, 0, 4]) is .None
+    assert to_hub(to, [0x82, 0x0a, 0, 5, 1]) is .None
+    assert to_hub(to, [0x81, 0x0a]) is .None
+    assert to_hub(to, []) is .None
+}
+
+test "an NPDU of another node is a datagram from its address" {
+    let datagram = datagram_of(Received { origin: vmac_of(0x0200_0000_0007), broadcast: false, npdu: [1, 0] })
+    assert datagram is .Some(one) && one.from == ip(2, 0, 0, 0, 7) && one.frame.len() == 6 && one.frame[1] == 0x0a && one.frame[3] == 6
+    let loud = datagram_of(Received { origin: vmac_of(5), broadcast: true, npdu: [1] })
+    assert loud is .Some(two) && two.frame[1] == 0x0b && two.from == ip(0, 0, 0, 0, 5)
+    let long: Vec<u8> = []
+    for _ in 0..65532 { long.push(0) }
+    assert datagram_of(Received { origin: vmac_of(5), broadcast: false, npdu: long }) is .None
+}
+
+/// The virtual addresses whose plain mapping the client or a server would not answer or write to.
+priv fn awkward() -> Vec<Vmac> {
+    [vmac_of(0x0a01_0203_0000), vmac_of(0xe2aa_bbcc_0001), vmac_of(0xef00_0001_bac0), vmac_of(0x0000_0000_0007), vmac_of(0xffff_ffff_0007), vmac_of(0xf000_0000_0003)]
+}
+
+test "a node whose address would not be answered gets a stand-in that is, and that leads back to it" {
+    let aliases = new_aliases()
+    let seen: Vec<std.sys.SocketAddr> = []
+    for vmac in awkward() {
+        let shown = alias_in(mut aliases, vmac)
+        assert shown is .Some(_)
+        let address = address_of(shown ?? vmac)
+        let first = address.ip().text()
+        assert address.port() != 0 && first == "240.0.0.0" && !seen.contains(address)
+        seen.push(address)
+        assert alias_out(aliases, shown ?? vmac) == .Some(vmac)
+        // the same node keeps its address
+        assert alias_in(mut aliases, vmac) == shown
+    }
+    let ordinary = vmac_of(0x0200_0000_0007)
+    assert alias_in(mut aliases, ordinary) == .Some(ordinary) && alias_out(aliases, ordinary) == .Some(ordinary)
+    assert alias_out(aliases, broadcast_vmac()) == .Some(broadcast_vmac())
+    assert alias_out(aliases, vmac_of(0xf000_0000_0063)) is .None
+}
+
+test "the stand-ins are bounded, and none is ever given to another node" {
+    let aliases = new_aliases()
+    let first = alias_in(mut aliases, vmac_of(0xe200_0000_0001))
+    for i in 2..=MAX_ALIASES { assert alias_in(mut aliases, vmac_of(0xe200_0000_0000 + i)) is .Some(_) }
+    assert alias_in(mut aliases, vmac_of(0xe300_0000_0001)) is .None
+    assert alias_out(aliases, first ?? broadcast_vmac()) == .Some(vmac_of(0xe200_0000_0001))
+}
+
+test "a datagram of a node with a multicast-like address comes from its stand-in" {
+    let aliases = new_aliases()
+    let got = heard_datagram(mut aliases, Received { origin: vmac_of(0xe200_0000_0001), broadcast: false, npdu: [1, 0] })
+    assert got is .Some(datagram) && datagram.from == address_of(vmac_of(0xf000_0000_0001))
+}

@@ -1,0 +1,256 @@
+/// TLS 1.3 and the WebSocket of one connection to a hub, as octets in and octets out: no socket, no clock, no
+/// random source of its own. It stands on the cores of Blood that know none, `tls.TlsHandshake` and
+/// `http.WsClient`, because `http.WsConn` can be given no client certificate. What arrives is untrusted and
+/// bounded: a TLS record, then a WebSocket message of at most `OWN_MAX_BVLC` octets. The TLS of Blood is
+/// unaudited and not for production.
+namespace bacnet_sc
+
+/// The WebSocket subprotocol of a connection to a hub (seen against two hubs).
+priv const HUB_SUBPROTOCOL: str = "hub.bsc.bacnet.org"
+/// The longest HTTP answer to the upgrade.
+priv const MAX_HEADER_OCTETS: u64 = 4096
+
+priv enum TlsStage {
+    Shaking { hs: tls.TlsHandshake }
+    Secured { session: tls.Session }
+    /// Failed or closed.
+    Gone
+}
+
+priv struct Link {
+    priv stage: TlsStage
+    priv ws: http.WsClient
+    /// Received and not yet a whole TLS record.
+    priv received: std.bytes.Bytes
+    /// To be written to the socket, from `written` on.
+    priv pending: std.bytes.Bytes
+    priv written: u64
+    priv host: str
+    /// Of the WebSocket upgrade, which goes out when TLS is established.
+    priv nonce: [u8; 16]
+    priv upgraded: bool
+}
+
+@derive(Copy, Eq)
+priv enum LinkError {
+    /// The hub's certificate: its authority, its time or its name.
+    CertificateRefused
+    /// Anything else of TLS.
+    Tls
+    /// The upgrade or a WebSocket frame.
+    WebSocket
+    /// The hub did not take the subprotocol.
+    Subprotocol
+    /// Sending before the WebSocket is open, or after its end.
+    NotOpen
+}
+
+priv enum LinkEvent {
+    /// The WebSocket is open.
+    Opened
+    Message(Vec<u8>)
+    /// A text message, which BACnet/SC does not have.
+    Text
+    Closed
+}
+
+/// A connection that has not sent anything yet; `link_pending` has its first octets. `server_name` is the name
+/// the hub's certificate has to have, `host` what the upgrade says it asks.
+priv fn open_link(move roots: tls.TrustStore, server_name: str, host: str, seed: [u8; 32], nonce: [u8; 16], now: std.time.Timestamp) -> Link fails { LinkError } {
+    let name: Result<tls.ServerName, tls.BadServerName> = try tls.ServerName.parse(server_name)
+    let .Ok(named) = move name else { fail LinkError.CertificateRefused }
+    let hs = tls.TlsHandshake.client(tls.ClientConfig { server_name: move named, roots: move roots }, seed, now)
+    let link = Link {
+        stage: .Shaking { hs: move hs },
+        ws: http.WsClient.closed(),
+        received: std.bytes.Bytes.new(),
+        pending: std.bytes.Bytes.new(),
+        written: 0,
+        host: host.clone(),
+        nonce,
+        upgraded: false,
+    }
+    let events: Vec<LinkEvent> = []
+    let started: Result<(), LinkError> = try advance(mut link, mut events, [0; 8])
+    match started {
+        .Ok(_) => link
+        .Err(why) => {
+            release_link(move link)
+            fail why
+        }
+    }
+}
+
+priv fn link_pending(link: Link) -> [u8] from { link } { link.pending.view_of()[link.written..link.pending.len()] }
+
+/// The first `count` octets of `link_pending` are written.
+priv fn link_sent(mut link: Link, count: u64) {
+    link.written = std.num.min(link.written.saturating_add(count), link.pending.len())
+    let left = link.pending.len() - link.written
+    // moved to the front only when that is at most what is dropped
+    if link.written < left { return }
+    link.pending.copy_within(0, link.written, left)
+    link.pending.truncate(left)
+    link.written = 0
+}
+
+/// Takes what the socket gave. `masks` are eight random octets, for the replies of the WebSocket.
+priv fn link_received(mut link: Link, octets: [u8], masks: [u8; 8]) -> Vec<LinkEvent> fails { LinkError } {
+    link.received.push_bytes(octets)
+    let events: Vec<LinkEvent> = []
+    advance(mut link, mut events, masks)?
+    events
+}
+
+/// Sends one binary message.
+priv fn link_send(mut link: Link, message: [u8], mask: [u8; 4]) fails { LinkError } {
+    if !link.upgraded || link.ws.phase() != .Open { fail LinkError.NotOpen }
+    let queued: Result<(), http.WsError> = try link.ws.send_binary(message, mask)
+    if queued is .Err(_) { fail LinkError.WebSocket }
+    flush(mut link)?
+}
+
+/// Starts the closing handshake of the WebSocket with the status `code`; nothing when it is not open.
+priv fn link_close(mut link: Link, code: u16, mask: [u8; 4]) {
+    if link.ws.phase() != .Open { return }
+    let made: Result<http.WsClose, http.WsError> = try http.WsClose.try_new(code, "")
+    let .Ok(close) = move made else { return }
+    let queued: Result<(), http.WsError> = try link.ws.close(close, mask)
+    if queued is .Ok(_) {
+        let _ = (try flush(mut link)).is_ok()
+    }
+}
+
+/// Puts the stage back that was taken out to work on it.
+priv fn put_stage(mut link: Link, move stage: TlsStage) {
+    end_stage(move std.mem.replace(mut link.stage, move stage))
+}
+
+priv fn end_stage(move stage: TlsStage) {
+    match move stage {
+        .Shaking { hs } => { let _ = (move hs).abort() }
+        .Secured { session } => (move session).abort()
+        .Gone => {}
+    }
+}
+
+/// Ends TLS; what `link_pending` still had is lost.
+priv fn release_link(move link: Link) {
+    let Link { stage, ws, received, pending, written, host, nonce, upgraded } = move link
+    end_stage(move stage)
+}
+
+/// Seals what the WebSocket wants to send.
+priv fn flush(mut link: Link) fails { LinkError } {
+    if !link.ws.has_tx() { return }
+    let plain: Vec<u8> = link.ws.tx_view().to_vec()
+    link.ws.consume_tx(plain.len())
+    match move std.mem.replace(mut link.stage, .Gone) {
+        .Secured { session } => {
+            link.pending.reserve(tls.sealed_len(plain.len()))
+            let sealed: Result<(), tls.Error> = session.seal(plain.view_of(), mut link.pending)
+            put_stage(mut link, .Secured { session: move session })
+            if sealed is .Err(_) { fail LinkError.Tls }
+        }
+        .Shaking { hs } => {
+            put_stage(mut link, .Shaking { hs: move hs })
+            fail LinkError.NotOpen
+        }
+        .Gone => fail LinkError.NotOpen
+    }
+}
+
+/// Does all that the received octets allow.
+priv fn advance(mut link: Link, mut events: Vec<LinkEvent>, masks: [u8; 8]) fails { LinkError } {
+    if link.stage is .Shaking { .. } { shake(mut link)? }
+    if !(link.stage is .Secured { .. }) { return }
+    loop {
+        let plain = std.bytes.Bytes.new()
+        let more = open_record(mut link, mut plain, mut events)?
+        if !plain.is_empty() { websocket(mut link, plain.view_of(), mut events, masks)? }
+        if !more { return }
+    }
+}
+
+/// One step of the TLS handshake; the upgrade is asked for when it is done.
+priv fn shake(mut link: Link) fails { LinkError } {
+    match move std.mem.replace(mut link.stage, .Gone) {
+        .Shaking { hs } => {
+            let got: Result<tls.Progress, tls.Error> = try (move hs).step(mut link.received, mut link.pending)
+            match move got {
+                .Ok(.NeedMore { hs }) => put_stage(mut link, .Shaking { hs: move hs })
+                .Ok(.Established { session, .. }) => {
+                    put_stage(mut link, .Secured { session: move session })
+                    ask_upgrade(mut link)?
+                }
+                .Err(.Cert { .. }) => fail LinkError.CertificateRefused
+                .Err(_) => fail LinkError.Tls
+            }
+        }
+        other => put_stage(mut link, move other)
+    }
+}
+
+priv fn ask_upgrade(mut link: Link) fails { LinkError } {
+    let config = http.WsClientConfig { max_frame_bytes: OWN_MAX_BVLC.to_u64(), max_message_bytes: OWN_MAX_BVLC.to_u64(), max_header_bytes: MAX_HEADER_OCTETS }
+    let asked: Result<http.WsClient, http.WsError> = try http.WsClient.connect(link.host, "/", link.nonce, [], .Some(HUB_SUBPROTOCOL), config)
+    let .Ok(ws) = move asked else { fail LinkError.WebSocket }
+    link.ws = move ws
+    flush(mut link)?
+}
+
+/// Takes one TLS record; `true` while there may be another one.
+priv fn open_record(mut link: Link, mut plain: std.bytes.Bytes, mut events: Vec<LinkEvent>) -> bool fails { LinkError } {
+    match move std.mem.replace(mut link.stage, .Gone) {
+        .Secured { session } => {
+            let got: Result<tls.Opened, tls.Error> = try session.open(mut link.received, mut plain, mut link.pending)
+            put_stage(mut link, .Secured { session: move session })
+            match got {
+                .Ok(.Data) | .Ok(.Handled) => true
+                .Ok(.NeedMore) => false
+                .Ok(.PeerClosed) => {
+                    events.push(.Closed)
+                    false
+                }
+                .Err(_) => fail LinkError.Tls
+            }
+        }
+        other => {
+            put_stage(mut link, move other)
+            false
+        }
+    }
+}
+
+/// Hands the octets that came through TLS to the WebSocket and sends what it answers by itself.
+priv fn websocket(mut link: Link, plain: [u8], mut events: Vec<LinkEvent>, masks: [u8; 8]) fails { LinkError } {
+    let before = events.len()
+    let taken: Result<(), LinkError> = try websocket_events(mut link.ws, plain, mut events, masks)
+    for i in before..events.len() { if events[i] is .Opened { link.upgraded = true } }
+    flush(mut link)?
+    if taken is .Err(why) { fail why }
+}
+
+/// What the WebSocket makes of `plain`; its answers wait in `ws`.
+priv fn websocket_events(mut ws: http.WsClient, plain: [u8], mut events: Vec<LinkEvent>, masks: [u8; 8]) fails { LinkError } {
+    let seen: Vec<http.WsEvent> = []
+    let taken: Result<(), http.WsError> = try ws.receive(plain, mut seen)
+    for event in seen {
+        match event {
+            .Opened { protocol } => {
+                if !(protocol is .Some(name) && name == HUB_SUBPROTOCOL) { fail LinkError.Subprotocol }
+                events.push(.Opened)
+            }
+            .Message(.Binary(octets)) => events.push(.Message(octets.clone()))
+            .Message(.Text(_)) => events.push(.Text)
+            .Closed(_) => events.push(.Closed)
+            .Ping(_) | .Pong(_) => {}
+        }
+    }
+    // the echo of a close and the answer to a ping
+    for half in 0..2 {
+        let at = half * 4
+        if !ws.encode_next_reply([masks[at], masks[at + 1], masks[at + 2], masks[at + 3]]) { break }
+    }
+    if taken is .Err(_) { fail LinkError.WebSocket }
+}

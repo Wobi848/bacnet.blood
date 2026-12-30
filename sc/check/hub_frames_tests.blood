@@ -1,0 +1,20 @@
+namespace sc_check
+
+test "a node is accepted, its NPDU passed on with its address, and a taken address refused" {
+    let answers: Vec<Vec<u8>> = []
+    let mail: Vec<Mail> = []
+    let taken: Vec<u64> = []
+    let vmac: u64 = 0
+    let connect: Vec<u8> = [6, 0, 0, 1, 2, 0, 0, 0, 0, 9]
+    for _ in 0..16 { connect.push(1) }
+    let sizes: Vec<u8> = [6, 64, 5, 217]
+    for octet in sizes { connect.push(octet) }
+    answer(connect.view_of(), mut vmac, taken, mut answers, mut mail)
+    assert vmac == 0x0200_0000_0009 && answers.len() == 1 && answers[0][0] == 7
+    answer([1, 4, 0, 2, 255, 255, 255, 255, 255, 255, 1, 0], mut vmac, taken, mut answers, mut mail)
+    assert mail.len() == 1 && mail[0].from == vmac && mail[0].message.len() == 18 && mail[0].message[1] == 12
+    taken.push(vmac)
+    let other: u64 = 0
+    answer(connect.view_of(), mut other, taken, mut answers, mut mail)
+    assert other == 0 && answers.len() == 2 && answers[1][0] == 0 && answers[1][10] == 151
+}

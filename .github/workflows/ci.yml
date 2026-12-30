@@ -57,6 +57,14 @@ jobs:
       - name: Test
         run: blood test
 
+      # A workspace of its own, with the packages http and tls of Blood (docs/sc.md).
+      - name: Check, lint and test BACnet/SC
+        working-directory: sc
+        run: |
+          blood check
+          blood lint
+          blood test
+
       # File length, layers and `pub` or `priv` on every item (see docs/layout.md).
       - name: Structure
         run: tests/structure.sh
