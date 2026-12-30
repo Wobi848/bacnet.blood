@@ -137,7 +137,7 @@ priv fn is_input_type(kind: u32) -> bool {
 
 /// The objects that count against the bound of a server.
 priv fn object_count(state: ServerState) -> u64 {
-    state.objects.len() + state.classes.len() + state.schedules.len() + state.calendars.len()
+    state.objects.len() + state.classes.len() + state.schedules.len() + state.calendars.len() + state.logs.len()
 }
 
 priv fn schedule_id(instance: u32) -> ObjectId {

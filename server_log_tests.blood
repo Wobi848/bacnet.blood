@@ -1,0 +1,79 @@
+/// Trend logs a program adds to its server: what is taken, what is refused, and that they are objects like the others.
+namespace bacnet
+
+/// 2027-01-04, a Monday, at a time of the day.
+fn log_time(hour: u8, minute: u8, second: u8) -> DateTime {
+    DateTime { year: 127, month: 1, day: 4, weekday: 255, hour, minute, second, hundredth: 0 }
+}
+
+fn log_of(instance: u32) -> ObjectId {
+    ObjectId.from_bits(20 << 22 | instance)
+}
+
+fn interval_log(instance: u32, object: ObjectId, buffer_size: u32) -> ServerTrendLog {
+    ServerTrendLog { instance, name: "Log $instance", object, logging: .Interval { seconds: 60 }, buffer_size }
+}
+
+/// A server with an analog value 1, a binary value 1 and a multi-state value 1, no log yet.
+fn logged_server() -> Server fails { Error, ObjectIdError } {
+    let server = Server.new(server_options())?
+    errdefer Server.close(move server)
+    server.add(ServerObject { id: ObjectId.new(2, 1)?, name: "Setpoint", present_value: .Real(20.0), writable: true })?
+    server.add(point(5, 1, "Pump", .Enumerated(0))?)?
+    server.add(ServerObject { id: ObjectId.new(19, 1)?, name: "Mode", present_value: .Unsigned(1), number_of_states: 3 })?
+    server
+}
+
+fn refused_log(server: Server, log: ServerTrendLog) -> bool {
+    (try server.add_trend_log(log)) is .Err(_)
+}
+
+test "what a trend log may not be is refused and nothing is added" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    server.add_trend_log(interval_log(1, ObjectId.new(2, 1)?, 2))?
+    let good = interval_log(2, ObjectId.new(2, 1)?, 10)
+    let bad: Vec<ServerTrendLog> = [good.clone() for _ in 0..12]
+    bad[0].instance = 1
+    bad[1].instance = 4_194_303
+    bad[2].name = "Setpoint"
+    bad[3].name = "Log 1"
+    bad[4].description = std.text.repeat("x", 256)
+    bad[5].object = ObjectId.new(2, 9)?
+    bad[6].object = log_of(1)
+    bad[7].logging = .Interval { seconds: 0 }
+    bad[8].logging = .Change { increment: -1.0 }
+    bad[9].object = ObjectId.new(5, 1)?
+    bad[9].logging = .Change { increment: 1.0 }
+    bad[10].buffer_size = 1
+    bad[11].buffer_size = 65_537
+    for place in 0..bad.len() { assert refused_log(server, bad[place]) }
+    let infinite = good.clone()
+    infinite.logging = .Change { increment: std.f32.from_bits(0x7f80_0000) }
+    assert refused_log(server, infinite)
+    assert (try server.add(ServerObject { id: ObjectId.new(2, 2)?, name: "Log 1", present_value: .Real(1.0) })) is .Err(_)
+    server.add_trend_log(good)?
+}
+
+test "a server holds 32 trend logs" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    for instance in 1..33u32 { server.add_trend_log(interval_log(instance, ObjectId.new(2, 1)?, 65_536))? }
+    assert refused_log(server, interval_log(33, ObjectId.new(2, 1)?, 2))
+}
+
+test "a trend log is in the object list, is found by name and has no present value" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    server.add_trend_log(interval_log(7, ObjectId.new(2, 1)?, 10))?
+    assert (try server.present_value(log_of(7))) is .Err(_)
+    assert (try server.set_value(log_of(7), .Real(1.0))) is .Err(_)
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        let listed = client.read(device, device.id, PROPERTY_OBJECT_LIST, .None)?
+        assert listed.len() == 5 && listed[4] is .Object(id) && id == log_of(7)
+        let found = std.sync.Shared.with_mutex<ServerState, Option<(ObjectId, str)>>(server.state) { mut state => sought_object(state, .Name("Log 7")) }
+        assert found is .Some((id, _)) && id == log_of(7)
+    }
+}

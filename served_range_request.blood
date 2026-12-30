@@ -1,0 +1,70 @@
+/// The parameters of a ReadRange (clause 15.8) as a device reads them. Everything in the frame is untrusted. It knows no
+/// network.
+namespace bacnet
+
+/// What a ReadRange asks: a property and, without `range`, the whole of it.
+@derive(Copy)
+priv struct ServedRange {
+    priv object: ObjectId
+    priv property: u32
+    priv index: Option<u32>
+    priv range: Option<RangeBy>
+}
+
+priv const RANGE_BY_POSITION: u8 = 3
+priv const RANGE_BY_SEQUENCE: u8 = 6
+priv const RANGE_BY_TIME: u8 = 7
+priv const LEAST_COUNT: i64 = -32_768
+priv const MOST_COUNT: i64 = 32_767
+
+priv fn take_served_range(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
+    let object = take_object_context(frame, mut at, 0)?
+    let property = take_property_number(frame, mut at, 1)?
+    let index = take_optional_index(frame, mut at, 2)?
+    let range: Option<RangeBy> = if at < frame.len() { .Some(take_range_by(frame, mut at)?) } else { .None }
+    if at < frame.len() { fail BadMessage { why: "octets after a range" } }
+    .ReadRange(ServedRange { object, property, index, range })
+}
+
+/// The range between the opening and the closing tag 3, 6 or 7. A count of 0 and a reference time that is not one
+/// moment are refused; a position or a sequence number that no item has is not.
+priv fn take_range_by(frame: [u8], mut at: u64) -> RangeBy fails { BadMessage } {
+    let tag = take_tag(frame, mut at)?
+    if !tag.context || !(tag.body is .Opening) { fail BadMessage { why: "a range without its choice" } }
+    let range: RangeBy = if tag.number == RANGE_BY_POSITION {
+        let index = take_reference_number(frame, mut at)?
+        .Position { index, count: take_range_count(frame, mut at)? }
+    } else if tag.number == RANGE_BY_SEQUENCE {
+        let number = take_reference_number(frame, mut at)?
+        .Sequence { number, count: take_range_count(frame, mut at)? }
+    } else if tag.number == RANGE_BY_TIME {
+        let time = take_reference_time(frame, mut at)?
+        .Time { time, count: take_range_count(frame, mut at)? }
+    } else {
+        fail BadMessage { why: "a range of an unknown kind" }
+    }
+    take_closing(frame, mut at, tag.number)?
+    range
+}
+
+priv fn take_reference_number(frame: [u8], mut at: u64) -> u32 fails { BadMessage } {
+    let .Unsigned(number) = take_value(frame, mut at)? else { fail BadMessage { why: "a range without its reference" } }
+    if number > std.u32.MAX.to_u64() { fail BadMessage { why: "a reference beyond 32 bits" } }
+    number.to_u32()
+}
+
+priv fn take_reference_time(frame: [u8], mut at: u64) -> DateTime fails { BadMessage } {
+    let date = take_value(frame, mut at)?
+    let clock = take_value(frame, mut at)?
+    if date is .Date { year, month, day, weekday } && clock is .Time { hour, minute, second, hundredth } {
+        let time = DateTime { year, month, day, weekday, hour, minute, second, hundredth }
+        if is_one_moment(time) { return time }
+    }
+    fail BadMessage { why: "a range by time without a date and a time" }
+}
+
+priv fn take_range_count(frame: [u8], mut at: u64) -> i16 fails { BadMessage } {
+    let .Signed(count) = take_value(frame, mut at)? else { fail BadMessage { why: "a range without its count" } }
+    if count == 0 || count < LEAST_COUNT || count > MOST_COUNT { fail BadMessage { why: "a count that cannot be" } }
+    count.to_i16()
+}

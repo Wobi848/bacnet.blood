@@ -1,0 +1,40 @@
+/// ReadRange as a device reads it, written by the client of this library and changed by hand.
+namespace bacnet
+
+fn range_request_of(range: Option<RangeBy>) -> Vec<u8> fails { Error, ObjectIdError } {
+    read_range_parameters(ObjectId.new(20, 1)?, PROPERTY_LOG_BUFFER, .None, range)?
+}
+
+fn asked_range(octets: [u8]) -> Option<ServedRange> {
+    let at: u64 = 0
+    match try take_served_range(octets, mut at) {
+        .Ok(.ReadRange(asked)) => .Some(asked)
+        _ => .None
+    }
+}
+
+test "what the client writes is read back" {
+    let moment = DateTime { year: 127, month: 1, day: 4, weekday: 1, hour: 8, minute: 0, second: 0, hundredth: 0 }
+    for range in [RangeBy.Position { index: 4, count: -3 }, .Sequence { number: 4_000_000_000, count: 32_767 }, .Time { time: moment, count: -32_768 }] {
+        let asked = asked_range(range_request_of(.Some(range))?.view_of())
+        assert asked is .Some(found) && found.property == 131 && found.range == .Some(range)
+    }
+    assert asked_range(range_request_of(.None)?.view_of()) is .Some(found) && found.range is .None
+}
+
+test "a range that cannot be read is refused" {
+    let good = range_request_of(.Some(.Position { index: 1, count: 1 }))?
+    for length in 8..good.len() { assert asked_range(good.slice(0, length).view_of()) is .None }
+    let trailing = good.clone()
+    trailing.push(0x00)
+    // a count of 0, a range of an unknown kind (tag 4), a count that is unsigned, a count beyond 16 bits
+    let head = good.slice(0, 7)
+    for tail in [[0x3eu8, 0x21, 1, 0x31, 0, 0x3f], [0x4e, 0x21, 1, 0x31, 1, 0x4f], [0x3e, 0x21, 1, 0x21, 1, 0x3f]] {
+        let octets = head.clone()
+        for octet in tail { octets.push(octet) }
+        assert asked_range(octets.view_of()) is .None
+    }
+    let wide: Vec<u8> = head.clone()
+    for octet in [0x3eu8, 0x21, 1, 0x33, 0x00, 0x80, 0x00, 0x3f] { wide.push(octet) }
+    assert asked_range(wide.view_of()) is .None && asked_range(trailing.view_of()) is .None
+}

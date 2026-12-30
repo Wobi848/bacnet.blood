@@ -38,6 +38,7 @@ priv fn sought_object(state: ServerState, wanted: SoughtObject) -> Option<(Objec
             if id == device { return .Some((device, state.options.name.clone())) }
             if class_of(state, id) is .Some(at) { return .Some((id, state.classes[at].name.clone())) }
             if timed_name(state, id) is .Some(name) { return .Some((id, name.clone())) }
+            if log_name(state, id) is .Some(name) { return .Some((id, name.clone())) }
             let .Some(place) = server_place(state, id) else { return .None }
             .Some((id, state.objects[place].name.clone()))
         }
@@ -51,6 +52,9 @@ priv fn sought_object(state: ServerState, wanted: SoughtObject) -> Option<(Objec
             }
             for id in timed_ids(state) {
                 if timed_name(state, id) is .Some(taken) && taken == name { return .Some((id, name.clone())) }
+            }
+            for id in log_ids(state) {
+                if log_name(state, id) is .Some(taken) && taken == name { return .Some((id, name.clone())) }
             }
             .None
         }

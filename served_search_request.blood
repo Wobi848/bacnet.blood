@@ -1,0 +1,53 @@
+/// The unconfirmed requests a device reads: Who-Is, Who-Has and the two time synchronizations. Everything in the frame
+/// is untrusted. It knows no network.
+namespace bacnet
+
+/// The date and the time of a TimeSynchronization, one after the other as application values.
+priv fn take_set_clock(frame: [u8], mut at: u64, utc: bool) -> Asked fails { BadMessage } {
+    let date = take_value(frame, mut at)?
+    let time = take_value(frame, mut at)?
+    if at < frame.len() { fail BadMessage { why: "octets after a time" } }
+    if date is .Date { year, month, day, weekday } && time is .Time { hour, minute, second, hundredth } {
+        return .SetClock { utc, moment: DateTime { year, month, day, weekday, hour, minute, second, hundredth } }
+    }
+    fail BadMessage { why: "a time synchronization without a date and a time" }
+}
+
+/// The optional low and high limit of a Who-Is.
+priv fn take_who_is(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
+    if at == frame.len() { return .WhoIs { low: .None, high: .None } }
+    let low = take_context(frame, mut at, 0)?
+    let first = take_instance_limit(frame, mut at, low)?
+    let high = take_context(frame, mut at, 1)?
+    .WhoIs { low: .Some(first), high: .Some(take_instance_limit(frame, mut at, high)?) }
+}
+
+/// A limit of a Who-Is: a number of an instance, which has 22 bits however many octets carry it.
+priv fn take_instance_limit(frame: [u8], mut at: u64, length: u64) -> u32 fails { BadMessage } {
+    let limit = take_number(frame, mut at, length)?
+    if limit > MAX_OBJECT_INSTANCE.to_u64() { fail BadMessage { why: "an instance above the largest" } }
+    limit.to_u32()
+}
+
+/// A Who-Has (clause 16.9): the limits of a Who-Is, then the object as context tag 2 or its name as context tag 3.
+priv fn take_who_has(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
+    let low: Option<u32> = .None
+    let high: Option<u32> = .None
+    if next_is_context(frame, at, 0)? {
+        let length = take_context(frame, mut at, 0)?
+        low = .Some(take_instance_limit(frame, mut at, length)?)
+        let second = take_context(frame, mut at, 1)?
+        high = .Some(take_instance_limit(frame, mut at, second)?)
+    }
+    let wanted: SoughtObject = if next_is_context(frame, at, 2)? {
+        .Object(take_object_context(frame, mut at, 2)?)
+    } else {
+        let length = take_context(frame, mut at, 3)?
+        match take_text(frame, mut at, length)? {
+            .Text(name) => .Name(name)
+            _ => return .Other
+        }
+    }
+    if at != frame.len() { fail BadMessage { why: "octets after a Who-Has" } }
+    .WhoHas { low, high, wanted }
+}

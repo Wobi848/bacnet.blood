@@ -130,6 +130,9 @@ priv fn is_name_taken(state: ServerState, name: str) -> bool {
     for id in timed_ids(state) {
         if timed_name(state, id) is .Some(taken) && taken == name { return true }
     }
+    for id in log_ids(state) {
+        if log_name(state, id) is .Some(taken) && taken == name { return true }
+    }
     false
 }
 
