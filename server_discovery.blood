@@ -36,6 +36,7 @@ priv fn sought_object(state: ServerState, wanted: SoughtObject) -> Option<(Objec
     match wanted {
         .Object(id) => {
             if id == device { return .Some((device, state.options.name.clone())) }
+            if class_of(state, id) is .Some(at) { return .Some((id, state.classes[at].name.clone())) }
             let .Some(place) = server_place(state, id) else { return .None }
             .Some((id, state.objects[place].name.clone()))
         }
@@ -43,6 +44,9 @@ priv fn sought_object(state: ServerState, wanted: SoughtObject) -> Option<(Objec
             if state.options.name == name { return .Some((device, name.clone())) }
             for object in state.objects {
                 if object.name == name { return .Some((object.id, name.clone())) }
+            }
+            for class in state.classes {
+                if class.name == name { return .Some((class_id(class.instance), name.clone())) }
             }
             .None
         }

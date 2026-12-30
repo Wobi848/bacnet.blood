@@ -1,5 +1,6 @@
 /// A device that others find and read: its options, its objects, and `serve`, which answers while the program calls it.
-/// The library sends nothing unasked but the I-Am the program asks for with `announce`. See docs/device.md.
+/// The library sends nothing unasked but the I-Am the program asks for with `announce` and the event notifications to
+/// the recipients the program named. See docs/device.md.
 namespace bacnet
 
 /// The most objects a server holds beside its device object.
@@ -56,6 +57,12 @@ priv struct ServerState {
     /// The answers that are being sent in segments.
     priv answers: Vec<SegmentedReply>
     priv segments: Rate
+    /// The Notification Class objects, what each object's events are at, the notifications that wait, and the last
+    /// time stamp.
+    priv classes: Vec<ServerNotificationClass>
+    priv events: Vec<EventTrack>
+    priv notices: Vec<EventNotice>
+    priv sequence: u64
 }
 
 /// The handle of a device. Build it with `Server.new` and `add`, answer with `serve` (or `Wire.Serving`), and end it with
@@ -73,7 +80,7 @@ pub fn Server.new(options: ServerOptions) -> Server fails { Error } {
         if text.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
     }
     if !is_apdu_size(options.max_apdu) || !are_segment_options(options) { fail Error.OutOfRange }
-    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND), commands: [], writes: [], subscriptions: [], notifications: new_rate(MAX_NOTIFICATIONS_A_SECOND), next_invoke: 0, now: 0, answers: [], segments: new_rate(MAX_SEGMENTS_A_SECOND) }
+    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND), commands: [], writes: [], subscriptions: [], notifications: new_rate(MAX_NOTIFICATIONS_A_SECOND), next_invoke: 0, now: 0, answers: [], segments: new_rate(MAX_SEGMENTS_A_SECOND), classes: [], events: [], notices: [], sequence: 0 }
     Server { state: std.sync.Shared.new_mutex<ServerState>(state) }
 }
 
@@ -99,7 +106,8 @@ pub fn Server.close(move server: Server) {
 /// the wrong type and for a 257th object; also for a writable input, limits without a writable analog object, limits
 /// that leave the present value outside, and a `cov_increment` below 0 or on an object that is not analog; for a
 /// multi-state object without 1 to 255 states, with a State_Text of another length or with a text above 255 octets, or
-/// a present value outside its states, and for states on another object. With `Error.Unwritable` for a number that is
+/// a present value outside its states, and for states on another object; and for an `alarm` whose class is not there
+/// or whose limits or alarm values do not fit the type (docs/device.md). With `Error.Unwritable` for a number that is
 /// not finite.
 pub fn Server.add(server: Server, object: ServerObject) fails { Error } {
     let kind = object.id.kind()
@@ -108,13 +116,15 @@ pub fn Server.add(server: Server, object: ServerObject) fails { Error } {
     check_present_value(kind, object.present_value)?
     check_written(object)?
     std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
-        if state.objects.len() >= MAX_SERVER_OBJECTS || state.options.name == object.name { return .Err(Error.OutOfRange) }
+        if state.objects.len() + state.classes.len() >= MAX_SERVER_OBJECTS || is_name_taken(state, object.name) || !check_alarm(state, object) { return .Err(Error.OutOfRange) }
         for known in state.objects {
-            if known.id == object.id || known.name == object.name { return .Err(Error.OutOfRange) }
+            if known.id == object.id { return .Err(Error.OutOfRange) }
         }
         state.objects.push(object.clone())
         state.commands.push(new_commands(kind))
+        state.events.push(new_track())
         state.revision += 1
+        evaluate_object(mut state, state.objects.len() - 1, .None)
         .Ok(())
     }?
 }
@@ -129,6 +139,7 @@ pub fn Server.set_value(server: Server, object: ObjectId, value: Value) fails { 
         let .Some(place) = server_place(state, object) else { return .Err(Error.OutOfRange) }
         if !is_state_of(state.objects[place].number_of_states, value) { return .Err(Error.OutOfRange) }
         state.objects[place].present_value = value.clone()
+        evaluate_object(mut state, place, .None)
         .Ok(())
     }?
 }
@@ -185,14 +196,27 @@ priv fn deadline(start: u64, timeout_ns: u64) -> u64 {
 priv fn send_due(server: Server) -> Option<u64> needs { Wire } {
     let now = Wire.now()
     let (due, wake) = std.sync.Shared.with_mutex<ServerState, (Vec<Outgoing>, Option<u64>)>(server.state) { mut state =>
-        let due = due_notifications(mut state, now)
-        for segment in due_segments(mut state, now) { due.push(segment.clone()) }
-        let wake = next_wake(state, now)
-        let segments = next_segment_time(state, now)
-        (due, if segments is .Some(at) && !(wake is .Some(known) && known <= at) { segments } else { wake })
+        let due = due_datagrams(mut state, now)
+        let wake = earlier(next_wake(state, now), next_segment_time(state, now))
+        (due, earlier(wake, earlier(next_event_time(state), next_notice_time(state, now))))
     }
     for datagram in due { send_quietly(datagram) }
     wake
+}
+
+/// What is due at `now`. The alarms and events come first: they share the bound on notifications with COV.
+priv fn due_datagrams(mut state: ServerState, now: u64) -> Vec<Outgoing> {
+    evaluate_all(mut state, now)
+    let due = due_events(mut state, now)
+    for change in due_notifications(mut state, now) { due.push(change.clone()) }
+    for segment in due_segments(mut state, now) { due.push(segment.clone()) }
+    due
+}
+
+priv fn earlier(first: Option<u64>, second: Option<u64>) -> Option<u64> {
+    let .Some(one) = first else { return second }
+    let .Some(other) = second else { return first }
+    .Some(if other < one { other } else { one })
 }
 
 /// Sends a datagram that may be lost: the sender of a request may be made up, and its address one that cannot be

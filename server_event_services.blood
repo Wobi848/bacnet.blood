@@ -1,0 +1,101 @@
+/// GetEventInformation and AcknowledgeAlarm as a server answers them. Pure: no `Wire`.
+namespace bacnet
+
+priv const ERROR_CODE_INVALID_TIME_STAMP: u64 = 14
+priv const ERROR_CODE_INVALID_EVENT_STATE: u64 = 73
+priv const ERROR_CODE_NO_ALARM_CONFIGURED: u64 = 74
+/// The octets of the answer around its entries: the tags 0 and the flag "more events".
+priv const EVENT_ANSWER_FRAME_OCTETS: u64 = 4
+
+/// Whether the object belongs in the list: it is not normal, or a transition waits for its acknowledgement.
+priv fn is_listed_event(track: EventTrack) -> bool {
+    !(track.state is .Normal) || !(track.acked.to_off_normal && track.acked.to_fault && track.acked.to_normal)
+}
+
+/// One entry of the list (clause 13.12.1.1.2).
+priv fn served_event_entry(state: ServerState, place: u64, alarm: ServerAlarm) -> Vec<u8> {
+    let track = state.events[place].clone()
+    let class_at = class_place(state, alarm.notification_class) ?? 0
+    let priorities = state.classes[class_at].priority
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x0c)
+    out.push_u32_be(state.objects[place].id.bits())
+    push_context_number(mut out, 1, track.state.number().to_u32())
+    push_context_bits(mut out, 2, track.acked)
+    out.push_byte(0x3e)
+    for element in time_stamp_elements(track.times) { out.push_bytes(element.view_of()) }
+    out.push_byte(0x3f)
+    push_context_number(mut out, 4, if alarm.notify_type is .Event { 1 } else { 0 })
+    push_context_bits(mut out, 5, alarm.enabled)
+    out.push_byte(0x6e)
+    out.push_bytes(value_octets([Value.Unsigned(priorities.to_off_normal.to_u64()), Value.Unsigned(priorities.to_fault.to_u64()), Value.Unsigned(priorities.to_normal.to_u64())]).view_of())
+    out.push_byte(0x6f)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The flags of the transitions with a context tag.
+priv fn push_context_bits(mut out: std.bytes.Bytes, number: u8, flags: TransitionFlags) {
+    let .BitString { unused, octets } = transition_bits(flags) else { return }
+    push_context_tag(mut out, number, 1 + octets.len())
+    out.push_byte(unused)
+    out.push_bytes(octets.view_of())
+}
+
+/// The answer to a GetEventInformation: as many objects after `after` as fit in one APDU, and whether there are more.
+priv fn event_query_answer(state: ServerState, request: ServedRequest, after: Option<ObjectId>) -> Vec<u8> {
+    let first: u64 = 0
+    if after is .Some(object) {
+        let .Some(known) = server_place(state, object) else { return error_frame(request.source, request.invoke, GET_EVENT_INFORMATION, ERROR_CLASS_OBJECT, ERROR_CODE_UNKNOWN_OBJECT) }
+        first = known + 1
+    }
+    let capacity = answer_limit(state, request) - SERVED_ACK_HEADER_OCTETS - EVENT_ANSWER_FRAME_OCTETS
+    let entries = std.bytes.Bytes.new()
+    let more = for place in first..state.objects.len() {
+        let .Some(alarm) = state.objects[place].alarm else { continue }
+        if !is_listed_event(state.events[place].clone()) { continue }
+        let entry = served_event_entry(state, place, alarm)
+        if entries.len() + entry.len() > capacity {
+            if entries.len() == 0 { return abort_frame(request.source, request.invoke, ABORT_REASON_SEGMENTATION_NOT_SUPPORTED) }
+            break true
+        }
+        entries.push_bytes(entry.view_of())
+    } else {
+        false
+    }
+    let octets: Vec<u8> = [0x0e]
+    octets.push_bytes(std.bytes.Bytes.into_vec(move entries).view_of())
+    octets.push_bytes([0x0f, 0x19, if more { 1 } else { 0 }])
+    ack_frame(request.source, request.invoke, GET_EVENT_INFORMATION, octets.view_of())
+}
+
+/// Takes the acknowledgement of the last event of a transition, or says why not.
+priv fn acknowledge_event(mut state: ServerState, asked: ServedAcknowledge) -> Result<(), (u64, u64)> {
+    let .Some(place) = server_place(state, asked.object) else {
+        let code = if numbers_of(state, asked.object) is .Some(_) { ERROR_CODE_NO_ALARM_CONFIGURED } else { ERROR_CODE_UNKNOWN_OBJECT }
+        return .Err((ERROR_CLASS_OBJECT, code))
+    }
+    let .Some(alarm) = state.objects[place].alarm else { return .Err((ERROR_CLASS_OBJECT, ERROR_CODE_NO_ALARM_CONFIGURED)) }
+    let .Some(class_at) = class_place(state, alarm.notification_class) else { return .Err((ERROR_CLASS_OBJECT, ERROR_CODE_NO_ALARM_CONFIGURED)) }
+    let track = state.events[place].clone()
+    let named = EventState.from_number(asked.state)
+    // an off-normal state may also be named as off-normal
+    if named.is_off_normal() && !(named is .OffNormal || named == track.off_normal) || !(named.is_off_normal() || named is .Normal) {
+        return .Err((ERROR_CLASS_SERVICES, ERROR_CODE_INVALID_EVENT_STATE))
+    }
+    let transition = transition_to(named)
+    let stamp = time_of(track.times, transition)
+    if stamp == TimeStamp.Sequence(0) || asked.stamp != stamp { return .Err((ERROR_CLASS_SERVICES, ERROR_CODE_INVALID_TIME_STAMP)) }
+    // said again, after a lost SimpleACK
+    if track.acked.of(transition) { return .Ok(()) }
+    state.events[place].acked = with_flag(track.acked, transition, true)
+    let told = next_stamp(mut state)
+    queue_report(mut state, place, EventReport { class_at, transition, notify_type: NotifyType.AckNotification, stamp: told, from: .None, to: named })
+    .Ok(())
+}
+
+priv fn acknowledge_answer(mut state: ServerState, request: ServedRequest, asked: ServedAcknowledge) -> Vec<u8> {
+    match acknowledge_event(mut state, asked) {
+        .Ok(_) => simple_ack_frame(request.source, request.invoke, ACKNOWLEDGE_ALARM)
+        .Err(why) => error_frame(request.source, request.invoke, ACKNOWLEDGE_ALARM, why.0, why.1)
+    }
+}

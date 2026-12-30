@@ -1,0 +1,135 @@
+/// The event notifications of a server: who is told what, confirmed ones sent again, bounded.
+namespace bacnet
+
+fn events_at(server: Server, now: u64) -> Vec<Outgoing> {
+    std.sync.Shared.with_mutex<ServerState, Vec<Outgoing>>(server.state) { mut state =>
+        evaluate_all(mut state, now)
+        due_events(mut state, now)
+    }
+}
+
+fn event_in(datagram: Outgoing) -> EventNotification fails { BadMessage } {
+    match parse(datagram.frame.view_of())?.answer {
+        .EventNotification { notification, .. } => notification
+        _ => fail BadMessage { why: "no event notification" }
+    }
+}
+
+fn heard_by(server: Server, to: Vec<ServerRecipient>) fails { Error } {
+    server.set_recipients(1, to)?
+}
+
+test "a transition is told to each recipient with the values that made it" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    assert events_at(server, 0).is_empty()
+    server.set_value(ObjectId.new(2, 1)?, .Real(31.0))?
+    let sent = events_at(server, 0)
+    assert sent.len() == 1 && sent[0].to == address_of(10) && sent[0].frame[1] == 0x0a
+    let told = event_in(sent[0].clone())?
+    assert told.process == 7 && told.device == ObjectId.new(8, 1001)? && told.object == ObjectId.new(2, 1)? && !told.confirmed
+    assert told.notification_class == 1 && told.priority == 40 && told.event_type == 5 && told.ack_required == .Some(true)
+    assert told.from_state == .Some(.Normal) && told.to_state == .HighLimit && told.time_stamp == .Sequence(1)
+    assert told.values is .OutOfRange { exceeding_value, deadband, exceeded_limit, .. } && exceeding_value == 31.0 && deadband == 2.0 && exceeded_limit == 30.0
+    server.set_value(ObjectId.new(5, 1)?, .Enumerated(1))?
+    let binary = event_in(events_at(server, 0)[0].clone())?
+    assert binary.event_type == 1 && binary.to_state == .OffNormal && binary.values is .ChangeOfState { .. }
+    server.set_value(ObjectId.new(19, 1)?, .Unsigned(3))?
+    assert event_in(events_at(server, 0)[0].clone())?.values is .ChangeOfState { .. }
+    server.set_value(ObjectId.new(2, 1)?, .Real(20.0))?
+    let back = event_in(events_at(server, 0)[0].clone())?
+    assert back.to_state == .Normal && back.from_state == .Some(.HighLimit) && back.priority == 200 && back.ack_required == .Some(false)
+}
+
+test "a recipient is told only the transitions it asked for, and a broadcast only when it is named" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let only_normal = TransitionFlags { to_off_normal: false, to_fault: false, to_normal: true }
+    heard_by(server, [ServerRecipient { address: address_of(10), process: 1, confirmed: false, transitions: only_normal }, ServerRecipient { address: address_of(255), process: 2, confirmed: false }])?
+    server.set_value(ObjectId.new(2, 1)?, .Real(31.0))?
+    let sent = events_at(server, 0)
+    assert sent.len() == 1 && sent[0].to == address_of(255) && sent[0].frame[1] == 0x0b
+    server.set_value(ObjectId.new(2, 1)?, .Real(20.0))?
+    assert events_at(server, 0).len() == 2
+    server.set_recipients(1, [])?
+    server.set_value(ObjectId.new(2, 1)?, .Real(31.0))?
+    assert events_at(server, 0).is_empty()
+}
+
+test "a confirmed notification is sent again until its SimpleACK, three times, and a removed recipient gets no more" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    heard_by(server, [ServerRecipient { address: address_of(10), process: 1, confirmed: true }])?
+    server.set_value(ObjectId.new(2, 1)?, .Real(31.0))?
+    let first = events_at(server, 0)
+    assert first.len() == 1 && event_in(first[0].clone())?.confirmed
+    assert events_at(server, NANOS_PER_SECOND).is_empty()
+    for attempt in 1..4u64 {
+        let again = events_at(server, attempt * 3 * NANOS_PER_SECOND)
+        assert again.len() == 1 && again[0].frame == first[0].frame
+    }
+    assert events_at(server, 12 * NANOS_PER_SECOND).is_empty()
+    assert events_at(server, 15 * NANOS_PER_SECOND).is_empty()
+    server.set_value(ObjectId.new(2, 1)?, .Real(20.0))?
+    let second = events_at(server, 20 * NANOS_PER_SECOND)
+    let invoke = second[0].frame[8]
+    let ack = server_frame(0x0a, 0, [0x20u8, invoke, 0x02])
+    let _ = ask_at(server, address_of(10), ack.view_of(), 20 * NANOS_PER_SECOND)
+    assert events_at(server, 23 * NANOS_PER_SECOND).is_empty()
+    server.set_value(ObjectId.new(2, 1)?, .Real(31.0))?
+    assert events_at(server, 30 * NANOS_PER_SECOND).len() == 1
+    server.set_recipients(1, [])?
+    assert events_at(server, 33 * NANOS_PER_SECOND).is_empty()
+}
+
+test "the queue of notifications is bounded, the oldest is dropped, and at most so many are sent in a second" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    for turn in 0..100u64 {
+        server.set_value(ObjectId.new(2, 1)?, .Real(if turn % 2 == 0 { 31.0 } else { 20.0 }))?
+    }
+    let first = events_at(server, 0)
+    assert first.len() == 32 && event_in(first[0].clone())?.time_stamp == .Sequence(37)
+    assert events_at(server, NANOS_PER_SECOND).len() == 32
+    assert events_at(server, 2 * NANOS_PER_SECOND).is_empty()
+}
+
+test "a write that makes an alarm is told, and so is the alarm flag to a subscriber" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let id = ObjectId.new(2, 1)?
+    assert subscribe_as(server, address_of(11), 3, id, minutes(false), 0)? is .None
+    assert due_at(server, 0).len() == 1
+    assert write_of(server, id, .Real(35.0), .None)? is .None
+    assert events_at(server, NANOS_PER_SECOND).len() == 1
+    let followed = due_at(server, 2 * NANOS_PER_SECOND)
+    assert followed.len() == 1 && value_octets(notification_in(followed[0].clone())?.values[1].values) == value_octets([Value.BitString { unused: 4, octets: [0x80] }])
+}
+
+test "serve wakes for a time delay and sends the notification then" {
+    let server = alarmed_server(5)?
+    defer Server.close(move server)
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    server.set_value(ObjectId.new(2, 1)?, .Real(40.0))?
+    provide { Wire.Fake(fake) } {
+        assert server.serve(4_000_000_000)? is .None
+        assert server.event_state(ObjectId.new(2, 1)?)? == .Normal
+        assert server.serve(2_000_000_000)? is .None
+        assert server.event_state(ObjectId.new(2, 1)?)? == .HighLimit
+    }
+}
+
+test "an alarm goes before a change of value when there is room for one notification" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let id = ObjectId.new(2, 1)?
+    assert subscribe_as(server, address_of(11), 3, id, minutes(false), 0)? is .None
+    assert due_at(server, 0).len() == 1
+    server.set_value(id, .Real(35.0))?
+    let sent = std.sync.Shared.with_mutex<ServerState, Vec<Outgoing>>(server.state) { mut state =>
+        for _ in 0..MAX_NOTIFICATIONS_A_SECOND - 1 { let _ = rate_allows(mut state.notifications, 2 * NANOS_PER_SECOND) }
+        due_datagrams(mut state, 2 * NANOS_PER_SECOND)
+    }
+    assert sent.len() == 1 && event_in(sent[0].clone())?.to_state == .HighLimit
+}

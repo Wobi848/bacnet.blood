@@ -29,3 +29,22 @@ test "the thermostat of docs/device.md announces itself and answers for as long 
         assert Wire.now() == 3_000_000_000
     }
 }
+
+fn report_alarms(server: bacnet.Server, operator: std.sys.SocketAddr) needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error, bacnet.ObjectIdError } {
+    let ack_required = bacnet.TransitionFlags { to_off_normal: true, to_fault: false, to_normal: false }
+    server.add_notification_class(bacnet.ServerNotificationClass { instance: 1, name: "Alarms", ack_required, recipients: [bacnet.ServerRecipient { address: operator, process: 7 }] })?
+    let alarm = bacnet.ServerAlarm { notification_class: 1, high_limit: .Some(90.0), deadband: 2.0, time_delay_s: 30 }
+    server.add(bacnet.ServerObject { id: bacnet.ObjectId.new(0, 2)?, name: "Flow temperature", present_value: .Real(60.0), units: 62, alarm: .Some(alarm) })?
+    let _ = server.serve(1_000_000_000)?
+}
+
+test "the alarms of docs/device.md are added and served" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let server = Server.new(server_options())?
+    defer Server.close(move server)
+    provide { Wire.Fake(fake) } {
+        report_alarms(server, address_of(10))?
+    }
+    assert server.event_state(ObjectId.new(0, 2)?)? == .Normal
+}

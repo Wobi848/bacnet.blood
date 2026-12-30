@@ -1,0 +1,160 @@
+/// The event state of each object: what its value asks for, the time delay, the acknowledged transitions and the
+/// time stamps (the algorithms OUT_OF_RANGE, clause 13.3.6, and CHANGE_OF_STATE, 13.3.2). Pure: no `Wire`.
+namespace bacnet
+
+/// The largest sequence number of a time stamp (Unsigned16).
+priv const MAX_EVENT_SEQUENCE: u64 = 65_535
+
+/// A state the object is on its way to; `since` is the time of the first look that saw the condition.
+@derive(Copy)
+priv struct EventPending {
+    priv to: EventState
+    priv since: Option<u64>
+}
+
+/// What a server remembers about the events of one object.
+priv struct EventTrack {
+    priv state: EventState
+    /// The off-normal state the object was in last: an acknowledgement may name it after it went.
+    priv off_normal: EventState
+    priv acked: TransitionFlags
+    /// The sequence numbers of the last of each transition, 0 for one that never happened.
+    priv times: TransitionTimes
+    priv pending: Option<EventPending>
+}
+
+priv fn new_track() -> EventTrack {
+    let never = TimeStamp.Sequence(0)
+    EventTrack { state: EventState.Normal, off_normal: EventState.Normal, acked: TransitionFlags { to_off_normal: true, to_fault: true, to_normal: true }, times: TransitionTimes { to_off_normal: never, to_fault: never, to_normal: never }, pending: .None }
+}
+
+/// The transition that leads to `state`.
+priv fn transition_to(state: EventState) -> Transition {
+    if state is .Normal { Transition.ToNormal } else if state is .Fault { Transition.ToFault } else { Transition.ToOffNormal }
+}
+
+priv fn with_flag(flags: TransitionFlags, transition: Transition, value: bool) -> TransitionFlags {
+    let changed = flags
+    match transition {
+        .ToOffNormal => changed.to_off_normal = value
+        .ToFault => changed.to_fault = value
+        .ToNormal => changed.to_normal = value
+    }
+    changed
+}
+
+priv fn with_time(times: TransitionTimes, transition: Transition, stamp: TimeStamp) -> TransitionTimes {
+    let changed = times
+    match transition {
+        .ToOffNormal => changed.to_off_normal = stamp
+        .ToFault => changed.to_fault = stamp
+        .ToNormal => changed.to_normal = stamp
+    }
+    changed
+}
+
+priv fn time_of(times: TransitionTimes, transition: Transition) -> TimeStamp {
+    match transition {
+        .ToOffNormal => times.to_off_normal
+        .ToFault => times.to_fault
+        .ToNormal => times.to_normal
+    }
+}
+
+priv fn next_stamp(mut state: ServerState) -> TimeStamp {
+    state.sequence = if state.sequence >= MAX_EVENT_SEQUENCE { 1 } else { state.sequence + 1 }
+    TimeStamp.Sequence(state.sequence)
+}
+
+/// The state the value asks for when it is not the one the object is in.
+priv fn wanted_state(alarm: ServerAlarm, value: Value, current: EventState) -> Option<EventState> {
+    if value is .Real(number) {
+        let above = if alarm.high_limit is .Some(high) { number > high } else { false }
+        let below = if alarm.low_limit is .Some(low) { number < low } else { false }
+        if current is .HighLimit {
+            if below { return .Some(.LowLimit) }
+            let back = if alarm.high_limit is .Some(high) { number < high - alarm.deadband } else { true }
+            return if back { .Some(.Normal) } else { .None }
+        }
+        if current is .LowLimit {
+            if above { return .Some(.HighLimit) }
+            let back = if alarm.low_limit is .Some(low) { number > low + alarm.deadband } else { true }
+            return if back { .Some(.Normal) } else { .None }
+        }
+        return if above { .Some(.HighLimit) } else if below { .Some(.LowLimit) } else { .None }
+    }
+    let number: u64 = match value {
+        .Enumerated(state) => state
+        .Unsigned(state) => state
+        _ => return .None
+    }
+    let listed = false
+    for alarming in alarm.alarm_values {
+        if alarming.to_u64() == number { listed = true }
+    }
+    if current is .Normal && listed { .Some(.OffNormal) } else if !(current is .Normal) && !listed { .Some(.Normal) } else { .None }
+}
+
+/// Looks at the object at `place`. A transition without a time delay happens at once; one with it needs a time, and
+/// its delay runs from the first look that has one.
+priv fn evaluate_object(mut state: ServerState, place: u64, now: Option<u64>) {
+    let object = state.objects[place].clone()
+    let .Some(alarm) = object.alarm else { return }
+    let value = commanded_value(object.present_value, state.commands[place].clone())
+    let track = state.events[place].clone()
+    let .Some(to) = wanted_state(alarm, value, track.state) else {
+        state.events[place].pending = .None
+        return
+    }
+    if alarm.time_delay_s == 0 {
+        enter_state(mut state, place, to)
+        return
+    }
+    let since: Option<u64> = if track.pending is .Some(pending) && pending.to == to { pending.since } else { .None }
+    if since is .Some(first) && now is .Some(at) && at >= first && at - first >= alarm.time_delay_s.to_u64() * NANOS_PER_SECOND {
+        enter_state(mut state, place, to)
+        return
+    }
+    state.events[place].pending = .Some(EventPending { to, since: if since is .Some(_) { since } else { now } })
+}
+
+/// Makes the transition of the object at `place` to `to`, and tells it when it is enabled.
+priv fn enter_state(mut state: ServerState, place: u64, to: EventState) {
+    let object = state.objects[place].clone()
+    let .Some(alarm) = object.alarm else { return }
+    let .Some(class_at) = class_place(state, alarm.notification_class) else { return }
+    let from = state.events[place].state
+    let transition = transition_to(to)
+    let enabled = alarm.enabled.of(transition)
+    let ack_required = state.classes[class_at].ack_required.of(transition)
+    let stamp = next_stamp(mut state)
+    let track = state.events[place].clone()
+    track.state = to
+    if to.is_off_normal() { track.off_normal = to }
+    // what nobody is told, nobody can acknowledge
+    track.acked = with_flag(track.acked, transition, !(ack_required && enabled))
+    track.times = with_time(track.times, transition, stamp)
+    track.pending = .None
+    state.events[place] = track.clone()
+    if enabled { queue_transition(mut state, place, class_at, from, to, stamp) }
+}
+
+priv fn evaluate_all(mut state: ServerState, now: u64) {
+    for place in 0..state.objects.len() {
+        if state.objects[place].alarm is .Some(_) { evaluate_object(mut state, place, .Some(now)) }
+    }
+}
+
+/// The time at which a delayed transition is due, when nothing else happens.
+priv fn next_event_time(state: ServerState) -> Option<u64> {
+    let wake: Option<u64> = .None
+    for place in 0..state.objects.len() {
+        let .Some(pending) = state.events[place].pending else { continue }
+        let .Some(since) = pending.since else { continue }
+        let .Some(alarm) = state.objects[place].alarm else { continue }
+        let at = since + alarm.time_delay_s.to_u64() * NANOS_PER_SECOND
+        if wake is .Some(known) && known <= at { continue }
+        wake = .Some(at)
+    }
+    wake
+}

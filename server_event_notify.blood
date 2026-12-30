@@ -1,0 +1,243 @@
+/// The event notifications of a server (clauses 13.8 and 13.9): what each recipient of a class is told, in a bounded
+/// queue, confirmed ones sent again until their SimpleACK. Pure: no `Wire`.
+namespace bacnet
+
+/// The most notifications that wait; a further one drops the oldest.
+priv const MAX_EVENT_NOTICES: u64 = 64
+priv const EVENT_TYPE_CHANGE_OF_STATE: u64 = 1
+priv const EVENT_TYPE_OUT_OF_RANGE: u64 = 5
+priv const PROPERTY_STATE_BINARY_VALUE: u8 = 1
+priv const PROPERTY_STATE_UNSIGNED_VALUE: u8 = 11
+
+/// One notification for one recipient.
+priv struct EventNotice {
+    priv class: u32
+    priv recipient: ServerRecipient
+    /// The service parameters after the process identifier.
+    priv parameters: Vec<u8>
+    /// A confirmed one that has been sent and waits for its SimpleACK.
+    priv waiting: Option<CovWaiting>
+}
+
+/// What all recipients of one event are told.
+priv struct EventReport {
+    priv class_at: u64
+    priv transition: Transition
+    priv notify_type: NotifyType
+    priv stamp: TimeStamp
+    priv from: Option<EventState>
+    priv to: EventState
+}
+
+/// Queues the notification of a transition of the object at `place`.
+priv fn queue_transition(mut state: ServerState, place: u64, class_at: u64, from: EventState, to: EventState, stamp: TimeStamp) {
+    let .Some(alarm) = state.objects[place].alarm else { return }
+    queue_report(mut state, place, EventReport { class_at, transition: transition_to(to), notify_type: alarm.notify_type, stamp, from: .Some(from), to })
+}
+
+/// Queues the report for every recipient of the class that takes its transition.
+priv fn queue_report(mut state: ServerState, place: u64, report: EventReport) {
+    let class = state.classes[report.class_at].clone()
+    if class.recipients.is_empty() { return }
+    let parameters = report_parameters(state, place, class, report)
+    for recipient in class.recipients {
+        if !recipient.transitions.of(report.transition) { continue }
+        state.notices.push(EventNotice { class: class.instance, recipient: recipient.clone(), parameters: parameters.clone(), waiting: .None })
+    }
+    keep_newest_notices(mut state)
+}
+
+priv fn keep_newest_notices(mut state: ServerState) {
+    if state.notices.len() <= MAX_EVENT_NOTICES { return }
+    let kept: Vec<EventNotice> = []
+    for place in state.notices.len() - MAX_EVENT_NOTICES..state.notices.len() { kept.push(state.notices[place].clone()) }
+    state.notices = kept
+}
+
+priv fn transition_priority(priorities: TransitionPriorities, transition: Transition) -> u8 {
+    match transition {
+        .ToOffNormal => priorities.to_off_normal
+        .ToFault => priorities.to_fault
+        .ToNormal => priorities.to_normal
+    }
+}
+
+/// The parameters from the device (context tag 1) to the event values (12). An acknowledgement has neither the flag
+/// for it, nor the state before, nor values.
+priv fn report_parameters(state: ServerState, place: u64, class: ServerNotificationClass, report: EventReport) -> Vec<u8> {
+    let object = state.objects[place].clone()
+    let is_ack = report.notify_type is .AckNotification
+    let kind = object.id.kind()
+    let body = std.bytes.Bytes.new()
+    body.push_byte(0x1c)
+    body.push_u32_be(device_id(state.options).bits())
+    body.push_byte(0x2c)
+    body.push_u32_be(object.id.bits())
+    let stamped = try push_wrapped_time_stamp(mut body, 3, report.stamp)
+    assert stamped is .Ok(_)
+    push_context_number(mut body, 4, class.instance)
+    push_context_number(mut body, 5, transition_priority(class.priority, report.transition).to_u32())
+    push_context_number(mut body, 6, if is_analog_type(kind) { EVENT_TYPE_OUT_OF_RANGE.to_u32() } else { EVENT_TYPE_CHANGE_OF_STATE.to_u32() })
+    push_context_number(mut body, 8, match report.notify_type {
+        .Alarm => 0
+        .Event => 1
+        _ => 2
+    })
+    if !is_ack {
+        // a boolean with a context tag has one octet of content
+        push_context_tag(mut body, 9, 1)
+        body.push_byte(if class.ack_required.of(report.transition) { 1 } else { 0 })
+    }
+    if report.from is .Some(before) { push_context_number(mut body, 10, before.number().to_u32()) }
+    push_context_number(mut body, 11, report.to.number().to_u32())
+    if !is_ack { push_event_values(mut body, state, place, report) }
+    std.bytes.Bytes.into_vec(move body)
+}
+
+/// The status flags with a context tag.
+priv fn push_context_flags(mut out: std.bytes.Bytes, number: u8, in_alarm: bool) {
+    push_context_tag(mut out, number, 2)
+    out.push_byte(4)
+    out.push_byte(if in_alarm { 0x80 } else { 0 })
+}
+
+priv fn push_context_real(mut out: std.bytes.Bytes, number: u8, value: f32) {
+    push_context_tag(mut out, number, 4)
+    out.push_u32_be(std.f32.to_bits(value))
+}
+
+/// The event values between the tags 12: out-of-range (tag 5) or change-of-state (tag 1).
+priv fn push_event_values(mut out: std.bytes.Bytes, state: ServerState, place: u64, report: EventReport) {
+    let object = state.objects[place].clone()
+    let .Some(alarm) = object.alarm else { return }
+    let value = commanded_value(object.present_value, state.commands[place].clone())
+    let in_alarm = !(report.to is .Normal)
+    out.push_byte(0xce)
+    if value is .Real(number) {
+        // the limit that was crossed, or that the value came back inside
+        let crossed = if report.to is .Normal { report.from ?? EventState.Normal } else { report.to }
+        let limit = if crossed is .LowLimit { alarm.low_limit ?? 0.0 } else { alarm.high_limit ?? 0.0 }
+        out.push_byte(0x5e)
+        push_context_real(mut out, 0, number)
+        push_context_flags(mut out, 1, in_alarm)
+        push_context_real(mut out, 2, alarm.deadband)
+        push_context_real(mut out, 3, limit)
+        out.push_byte(0x5f)
+    } else {
+        // the new state as a BACnetPropertyStates between the tags 0
+        out.push_bytes(b"\x1e\x0e")
+        match value {
+            .Unsigned(number) => push_context_number(mut out, PROPERTY_STATE_UNSIGNED_VALUE, number.to_u32())
+            .Enumerated(number) => push_context_number(mut out, PROPERTY_STATE_BINARY_VALUE, number.to_u32())
+            _ => {}
+        }
+        out.push_byte(0x0f)
+        push_context_flags(mut out, 1, in_alarm)
+        out.push_byte(0x1f)
+    }
+    out.push_byte(0xcf)
+}
+
+/// The frame of a notification, confirmed with `invoke`.
+priv fn notice_frame(options: ServerOptions, notice: EventNotice, invoke: Option<u8>) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    if invoke is .Some(id) {
+        body.push_bytes(b"\x00\x05")
+        body.push_byte(id)
+        body.push_byte(CONFIRMED_EVENT_NOTIFICATION)
+    } else {
+        body.push_byte(0x10)
+        body.push_byte(UNCONFIRMED_EVENT_NOTIFICATION)
+    }
+    push_context_number(mut body, 0, notice.recipient.process)
+    body.push_bytes(notice.parameters.view_of())
+    let delivery = if is_broadcast_recipient(options, notice.recipient.address) { Delivery.Broadcast } else { Delivery.Direct }
+    served_frame(delivery, notice.recipient.station, invoke is .Some(_), std.bytes.Bytes.into_vec(move body).view_of())
+}
+
+/// The notifications to send at `now`, the oldest first, within the bound on notifications a second.
+priv fn due_events(mut state: ServerState, now: u64) -> Vec<Outgoing> {
+    let due: Vec<Outgoing> = []
+    let place: u64 = 0
+    while place < state.notices.len() {
+        let notice = state.notices[place].clone()
+        if notice.waiting is .Some(waiting) {
+            if now >= waiting.retry_at {
+                if waiting.retries_left == 0 {
+                    drop_notice(mut state, place)
+                    continue
+                }
+                if rate_allows(mut state.notifications, now) {
+                    due.push(Outgoing { to: notice.recipient.address, frame: waiting.frame.clone() })
+                    state.notices[place].waiting = .Some(CovWaiting { invoke: waiting.invoke, frame: waiting.frame.clone(), retry_at: now + NOTIFY_TIMEOUT_NS, retries_left: waiting.retries_left - 1 })
+                }
+            }
+            place += 1
+            continue
+        }
+        if !rate_allows(mut state.notifications, now) {
+            place += 1
+            continue
+        }
+        if !notice.recipient.confirmed {
+            due.push(Outgoing { to: notice.recipient.address, frame: notice_frame(state.options, notice, .None) })
+            drop_notice(mut state, place)
+            continue
+        }
+        let invoke = free_invoke(mut state)
+        let frame = notice_frame(state.options, notice, .Some(invoke))
+        due.push(Outgoing { to: notice.recipient.address, frame: frame.clone() })
+        state.notices[place].waiting = .Some(CovWaiting { invoke, frame, retry_at: now + NOTIFY_TIMEOUT_NS, retries_left: state.options.apdu_retries })
+        place += 1
+    }
+    due
+}
+
+priv fn drop_notice(mut state: ServerState, place: u64) {
+    let dropped = try state.notices.remove(place)
+    assert dropped is .Ok(_)
+}
+
+/// Drops what waits for somebody the class `instance` does not name any more.
+priv fn drop_removed_notices(mut state: ServerState, instance: u32) {
+    let .Some(at) = class_place(state, instance) else { return }
+    let recipients = state.classes[at].recipients.clone()
+    let place: u64 = 0
+    while place < state.notices.len() {
+        let known = state.notices[place].clone()
+        let named = known.class != instance
+        for recipient in recipients {
+            if recipient.address == known.recipient.address && recipient.station == known.recipient.station && recipient.process == known.recipient.process && recipient.confirmed == known.recipient.confirmed { named = true }
+        }
+        if named {
+            place += 1
+        } else {
+            drop_notice(mut state, place)
+        }
+    }
+}
+
+/// The recipient answered the confirmed notification `invoke`: it is not sent again.
+priv fn event_answered(mut state: ServerState, from: std.sys.SocketAddr, station: Option<Station>, invoke: u8) {
+    let place: u64 = 0
+    while place < state.notices.len() {
+        let known = state.notices[place].clone()
+        if known.recipient.address == from && known.recipient.station == station && known.waiting is .Some(waiting) && waiting.invoke == invoke {
+            drop_notice(mut state, place)
+        } else {
+            place += 1
+        }
+    }
+}
+
+/// The time at which `due_events` may have something again, when nothing else happens.
+priv fn next_notice_time(state: ServerState, now: u64) -> Option<u64> {
+    let wake: Option<u64> = .None
+    for notice in state.notices {
+        let at = if notice.waiting is .Some(waiting) { waiting.retry_at } else { now }
+        let soonest = if at > now + NOTIFY_PAUSE_NS { at } else { now + NOTIFY_PAUSE_NS }
+        if wake is .Some(known) && known <= soonest { continue }
+        wake = .Some(soonest)
+    }
+    wake
+}

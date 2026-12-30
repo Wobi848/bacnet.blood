@@ -1,0 +1,110 @@
+/// The properties of intrinsic reporting and of the Notification Class objects, as a server answers them. Pure.
+namespace bacnet
+
+priv const PROPERTY_ALARM_VALUE: u32 = 6
+priv const PROPERTY_ALARM_VALUES: u32 = 7
+priv const PROPERTY_NOTIFICATION_CLASS: u32 = 17
+priv const PROPERTY_DEADBAND: u32 = 25
+priv const PROPERTY_NOTIFY_TYPE: u32 = 72
+priv const PROPERTY_PRIORITY: u32 = 86
+priv const PROPERTY_RECIPIENT_LIST: u32 = 102
+priv const PROPERTY_TIME_DELAY: u32 = 113
+priv const PROPERTY_EVENT_TIME_STAMPS: u32 = 130
+priv const PROPERTY_EVENT_DETECTION_ENABLE: u32 = 353
+
+/// The properties an object has because it reports.
+priv fn push_alarm_numbers(mut numbers: Vec<u32>, object: ServerObject) {
+    let .Some(alarm) = object.alarm else { return }
+    for property in [PROPERTY_ACKED_TRANSITIONS, PROPERTY_EVENT_TIME_STAMPS, PROPERTY_EVENT_ENABLE, PROPERTY_EVENT_DETECTION_ENABLE, PROPERTY_NOTIFICATION_CLASS, PROPERTY_NOTIFY_TYPE, PROPERTY_TIME_DELAY] { numbers.push(property) }
+    let kind = object.id.kind()
+    if is_analog_type(kind) {
+        if alarm.high_limit is .Some(_) { numbers.push(PROPERTY_HIGH_LIMIT) }
+        if alarm.low_limit is .Some(_) { numbers.push(PROPERTY_LOW_LIMIT) }
+        numbers.push(PROPERTY_DEADBAND)
+        numbers.push(PROPERTY_LIMIT_ENABLE)
+    } else if is_binary_type(kind) {
+        numbers.push(PROPERTY_ALARM_VALUE)
+    } else {
+        numbers.push(PROPERTY_ALARM_VALUES)
+    }
+}
+
+/// The flags of the three transitions as a bit string.
+priv fn transition_bits(flags: TransitionFlags) -> Value {
+    let bits: u8 = (if flags.to_off_normal { 0x80 } else { 0 }) | (if flags.to_fault { 0x40 } else { 0 }) | (if flags.to_normal { 0x20 } else { 0 })
+    Value.BitString { unused: 5, octets: [bits] }
+}
+
+/// The values of a property that says how or what an object reports, `.None` for any other. The time stamps are not
+/// here: they are no `Value`.
+priv fn alarm_value_of(object: ServerObject, track: EventTrack, property: u32) -> Option<Vec<Value>> {
+    let .Some(alarm) = object.alarm else { return .None }
+    let value: Vec<Value> = match property {
+        PROPERTY_EVENT_STATE => [Value.Enumerated(track.state.number())]
+        PROPERTY_STATUS_FLAGS => [server_status_flags(!(track.state is .Normal))]
+        PROPERTY_ACKED_TRANSITIONS => [transition_bits(track.acked)]
+        PROPERTY_EVENT_ENABLE => [transition_bits(alarm.enabled)]
+        PROPERTY_EVENT_DETECTION_ENABLE => [Value.Boolean(true)]
+        PROPERTY_NOTIFICATION_CLASS => [Value.Unsigned(alarm.notification_class.to_u64())]
+        PROPERTY_NOTIFY_TYPE => [Value.Enumerated(if alarm.notify_type is .Event { 1 } else { 0 })]
+        PROPERTY_TIME_DELAY => [Value.Unsigned(alarm.time_delay_s.to_u64())]
+        PROPERTY_HIGH_LIMIT => [Value.Real(alarm.high_limit ?? 0.0)]
+        PROPERTY_LOW_LIMIT => [Value.Real(alarm.low_limit ?? 0.0)]
+        PROPERTY_DEADBAND => [Value.Real(alarm.deadband)]
+        // bit 0 the low limit, bit 1 the high limit
+        PROPERTY_LIMIT_ENABLE => [Value.BitString { unused: 6, octets: [(if alarm.low_limit is .Some(_) { 0x80 } else { 0 }) | (if alarm.high_limit is .Some(_) { 0x40 } else { 0 })] }]
+        PROPERTY_ALARM_VALUE => [Value.Enumerated(alarm.alarm_values[0].to_u64())]
+        PROPERTY_ALARM_VALUES => [Value.Unsigned(state.to_u64()) for state in alarm.alarm_values]
+        _ => return .None
+    }
+    .Some(value)
+}
+
+/// The octets of each of the three time stamps.
+priv fn time_stamp_elements(times: TransitionTimes) -> Vec<Vec<u8>> {
+    let elements: Vec<Vec<u8>> = []
+    for stamp in [times.to_off_normal, times.to_fault, times.to_normal] {
+        let octets = std.bytes.Bytes.new()
+        let written = try push_time_stamp(mut octets, stamp)
+        assert written is .Ok(_)
+        elements.push(std.bytes.Bytes.into_vec(move octets))
+    }
+    elements
+}
+
+priv fn class_property_numbers() -> PropertyNumbers {
+    PropertyNumbers { required: [PROPERTY_OBJECT_IDENTIFIER, PROPERTY_OBJECT_NAME, PROPERTY_OBJECT_TYPE, PROPERTY_NOTIFICATION_CLASS, PROPERTY_PRIORITY, PROPERTY_ACK_REQUIRED, PROPERTY_RECIPIENT_LIST], optional: [] }
+}
+
+/// The values of a property of a class; the Recipient_List is not here.
+priv fn class_value(class: ServerNotificationClass, property: u32) -> Option<Vec<Value>> {
+    let value: Vec<Value> = match property {
+        PROPERTY_OBJECT_IDENTIFIER => [Value.Object(class_id(class.instance))]
+        PROPERTY_OBJECT_NAME => [Value.Text(class.name.clone())]
+        PROPERTY_OBJECT_TYPE => [Value.Enumerated(NOTIFICATION_CLASS_TYPE.to_u64())]
+        PROPERTY_NOTIFICATION_CLASS => [Value.Unsigned(class.instance.to_u64())]
+        PROPERTY_PRIORITY => [Value.Unsigned(class.priority.to_off_normal.to_u64()), Value.Unsigned(class.priority.to_fault.to_u64()), Value.Unsigned(class.priority.to_normal.to_u64())]
+        PROPERTY_ACK_REQUIRED => [transition_bits(class.ack_required)]
+        _ => return .None
+    }
+    .Some(value)
+}
+
+/// The octets of a Recipient_List (BACnetDestination): every day, the whole day, an address.
+priv fn recipient_list(recipients: Vec<ServerRecipient>) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    for recipient in recipients {
+        // all seven days, 00:00:00.00 to 23:59:59.99
+        octets.push_bytes(b"\x82\x01\xfe\xb4\x00\x00\x00\x00\xb4\x17\x3b\x3b\x63")
+        push_address_choice(mut octets, recipient.address, recipient.station)
+        let written = try push_recipient_rest(mut octets, recipient)
+        assert written is .Ok(_)
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+priv fn push_recipient_rest(mut out: std.bytes.Bytes, recipient: ServerRecipient) fails { Error } {
+    push_value(mut out, Value.Unsigned(recipient.process.to_u64()))?
+    push_value(mut out, Value.Boolean(recipient.confirmed))?
+    push_value(mut out, transition_bits(recipient.transitions))?
+}

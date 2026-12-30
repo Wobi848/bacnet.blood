@@ -33,6 +33,8 @@ priv struct Subscription {
     priv expires: u64
     /// The present value of the last notification; `.None` until one is sent.
     priv reported: Option<Value>
+    /// The in-alarm flag of the last notification.
+    priv reported_alarm: bool
     priv last_sent: Option<u64>
     priv waiting: Option<CovWaiting>
 }
@@ -105,7 +107,7 @@ priv fn subscribe_answer(mut state: ServerState, from: std.sys.SocketAddr, reque
     }
     if refused is .Some(why) { return error_frame(request.source, request.invoke, service, why.0, why.1) }
     let expires = if terms.lifetime_s == 0 { ENDLESS } else { now + terms.lifetime_s.to_u64() * NANOS_PER_SECOND }
-    let subscription = Subscription { from, station: request.source.clone(), process: asked.process, object: asked.object, monitored: asked.property, increment: asked.increment, confirmed: terms.confirmed, expires, reported: .None, last_sent: .None, waiting: .None }
+    let subscription = Subscription { from, station: request.source.clone(), process: asked.process, object: asked.object, monitored: asked.property, increment: asked.increment, confirmed: terms.confirmed, expires, reported: .None, reported_alarm: false, last_sent: .None, waiting: .None }
     if known is .Some(found) {
         // a renewal does not let a second notification through sooner
         subscription.last_sent = state.subscriptions[found].last_sent
@@ -159,6 +161,14 @@ priv fn active_subscriptions(state: ServerState) -> Vec<u8> {
 
 /// The opening of a recipient process and its recipient, an address (clause 21, BACnetRecipientProcess).
 priv fn push_recipient(mut out: std.bytes.Bytes, from: std.sys.SocketAddr, station: Option<Station>) {
+    // opening 0 (recipient process), opening 0 (recipient)
+    out.push_bytes(b"\x0e\x0e")
+    push_address_choice(mut out, from, station)
+    out.push_byte(0x0f)
+}
+
+/// A BACnetRecipient that is an address: the network and the MAC address between the tags 1.
+priv fn push_address_choice(mut out: std.bytes.Bytes, from: std.sys.SocketAddr, station: Option<Station>) {
     let mac: Vec<u8> = []
     let network: u16 = 0
     if station is .Some(behind) {
@@ -178,13 +188,12 @@ priv fn push_recipient(mut out: std.bytes.Bytes, from: std.sys.SocketAddr, stati
         mac.push((from.port() >> 8).to_u8())
         mac.push((from.port() & 0xff).to_u8())
     }
-    // opening 0 (recipient process), opening 0 (recipient), opening 1 (address)
-    out.push_bytes(b"\x0e\x0e\x1e")
+    out.push_byte(0x1e)
     let address = std.bytes.Bytes.new()
     let written = try push_value(mut address, Value.Unsigned(network.to_u64()))
     assert written is .Ok(_)
     let named = try push_value(mut address, Value.OctetString(mac))
     assert named is .Ok(_)
     out.push_bytes(std.bytes.Bytes.into_vec(move address).view_of())
-    out.push_bytes(b"\x1f\x0f")
+    out.push_byte(0x1f)
 }

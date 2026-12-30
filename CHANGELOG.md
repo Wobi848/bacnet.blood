@@ -15,6 +15,13 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 - **A program as a device** ([page](docs/device.md#long-answers)) sends an answer that is longer than the requester takes in segments, when the
   requester accepts them, instead of an Abort: one segment at a time, at most 64 segments and 65,536 octets. New fields of
   `ServerOptions`, with defaults: `segmented_answers` (4 at once; 0 turns it off), `segment_timeout_ms` (2000) and `apdu_retries` (3).
+- **A program as a device reports alarms** ([page](docs/device.md#alarms)): `ServerObject.alarm` (`ServerAlarm`) with limits for analog objects
+  and alarm values for binary and multi-state ones, time delay and deadband; Notification Class objects whose recipients only
+  the program sets (`Server.add_notification_class`, `Server.set_recipients`); confirmed and unconfirmed event notifications;
+  GetEventInformation and AcknowledgeAlarm; `Server.event_state` and `Server.acknowledged`. Time stamps are sequence numbers;
+  there is no fault detection and no GetAlarmSummary. `examples/device` has `--notify` and `--notify-unconfirmed`.
+- BACnet/SC is being prepared: the workspace has a package `bacnet_sc` (folder `sc/`) with its messages as pure code. **It cannot connect to
+  anything yet**, and no real hub can be reached before Blood has TLS client certificates ([plan](docs/sc-plan.md)).
 
 ### Changed
 
