@@ -1,0 +1,10 @@
+// BACnet/SC, being built after docs/sc-plan.md: so far the frames only, pure code. No client can connect to a
+// real hub with this yet. The layer will need more caps (docs/sc-plan.md); they come with the code that uses them.
+Package {
+    name: "bacnet_sc"
+    version: "0.7.0"
+    caps: [.Net, .Clock]
+    deps: [
+        Dep { name: "bacnet", source: .Path { path: ".." }, caps: [.Net, .Clock] },
+    ]
+}

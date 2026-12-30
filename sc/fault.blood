@@ -1,0 +1,53 @@
+/// What can be wrong with a BVLC-SC message, and the error codes (class communication) that say it.
+/// Which code answers which fault is from memory of annex AB, to be checked against its text. Pure.
+namespace bacnet_sc
+
+priv const ERROR_BVLC_FUNCTION_UNKNOWN: u16 = 143
+priv const ERROR_BVLC_PROPRIETARY_UNKNOWN: u16 = 144
+priv const ERROR_HEADER_ENCODING: u16 = 145
+priv const ERROR_HEADER_NOT_UNDERSTOOD: u16 = 146
+priv const ERROR_MESSAGE_INCOMPLETE: u16 = 147
+priv const ERROR_PAYLOAD_EXPECTED: u16 = 149
+priv const ERROR_UNEXPECTED_DATA: u16 = 150
+priv const ERROR_NODE_DUPLICATE_VMAC: u16 = 151
+
+/// Why octets are no message that is read.
+@derive(Copy, Eq)
+priv enum Fault {
+    /// More octets than `MAX_MESSAGE_OCTETS`.
+    TooLong
+    /// The message ends before what it says it holds.
+    Truncated
+    ReservedControl
+    UnknownFunction
+    /// A header option that cannot be written as one.
+    HeaderEncoding
+    TooManyOptions
+    PayloadExpected
+    /// Octets after the end of the message, or a payload where there is none.
+    UnexpectedData
+    /// A Result that is neither ACK nor NAK.
+    UnknownResultCode
+}
+
+/// The error code of a NAK that refuses a message with this fault.
+priv fn error_code_of(fault: Fault) -> u16 {
+    match fault {
+        .Truncated => ERROR_MESSAGE_INCOMPLETE
+        .UnknownFunction => ERROR_BVLC_FUNCTION_UNKNOWN
+        .PayloadExpected => ERROR_PAYLOAD_EXPECTED
+        .UnexpectedData => ERROR_UNEXPECTED_DATA
+        .TooLong | .ReservedControl | .HeaderEncoding | .TooManyOptions | .UnknownResultCode => ERROR_HEADER_ENCODING
+    }
+}
+
+/// Why a message is not written.
+@derive(Copy, Eq)
+priv enum Unencodable {
+    /// An option type above 31.
+    OptionType
+    TooManyOptions
+    /// Option data or the whole message longer than 65535 octets.
+    TooLong
+    EmptyNpdu
+}

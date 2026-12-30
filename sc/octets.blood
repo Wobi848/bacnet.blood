@@ -1,0 +1,26 @@
+/// Reading octets of a message without ever reading past its end. Pure.
+namespace bacnet_sc
+
+/// The big-endian number in the next `count` octets (at most 8), moving `at` behind them.
+priv fn take_number(octets: [u8], mut at: u64, count: u64) -> u64 fails { Fault } {
+    if count > 8 || count > octets.len() - at { fail Fault.Truncated }
+    let number: u64 = 0
+    for i in 0..count { number = number << 8 | octets[at + i].to_u64() }
+    at += count
+    number
+}
+
+/// The next `count` octets as a copy, moving `at` behind them.
+priv fn take_octets(octets: [u8], mut at: u64, count: u64) -> Vec<u8> fails { Fault } {
+    if count > octets.len() - at { fail Fault.Truncated }
+    let taken = octets[at..at + count].to_vec()
+    at += count
+    taken
+}
+
+/// What is left, moving `at` to the end.
+priv fn take_rest(octets: [u8], mut at: u64) -> Vec<u8> {
+    let rest = octets[at..octets.len()].to_vec()
+    at = octets.len()
+    rest
+}

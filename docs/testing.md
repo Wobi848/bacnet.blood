@@ -20,7 +20,8 @@ hostile lengths and random frames, valid frames that are cut, repeated, flipped 
 (with a fixed seed, fed to every parser and to a running client), the client's search and read over an
 in-memory network, the frames of BACnet/IPv6 written out from annex U, changed and random (`bvlc6_tests.blood`,
 `bvlc6_mutation_tests.blood`), the layer `Wire.Udp6` over loopback and its virtual addresses (`wire6_tests.blood`,
-`wire6_node_tests.blood`, `vmac_table_tests.blood`), and the code blocks of the README and of the other pages in this folder, which a test
+`wire6_node_tests.blood`, `vmac_table_tests.blood`), the BVLC-SC messages of `bacnet_sc` written out from
+[its plan](sc-plan.md#frames), changed and random (`sc/frame_tests.blood`, `sc/frame_mutation_tests.blood`), and the code blocks of the README and of the other pages in this folder, which a test
 (`readme_tests.blood`) compares with the code there word for word.
 
 ## A network in memory, for your own tests

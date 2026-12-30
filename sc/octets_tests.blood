@@ -1,0 +1,22 @@
+namespace bacnet_sc
+
+test "numbers are read big-endian and the place moves behind them" {
+    let at: u64 = 1
+    let read: Result<u64, Fault> = try take_number(b"\x09\x01\x02\x03", mut at, 3)
+    assert read is .Ok(n) && n == 0x010203
+    assert at == 4
+}
+
+test "reading past the end is refused and moves nothing" {
+    let at: u64 = 1
+    let read: Result<u64, Fault> = try take_number(b"\x09\x01", mut at, 2)
+    assert read is .Err(_)
+    assert at == 1
+}
+
+test "the rest is what is left" {
+    let at: u64 = 1
+    assert take_rest(b"\x09\x01\x02", mut at).view_of() == b"\x01\x02"
+    assert at == 3
+    assert take_rest(b"\x09\x01\x02", mut at).is_empty()
+}

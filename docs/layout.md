@@ -168,6 +168,22 @@ know, and where it is more careful than the standard:
   line no token of its own outside the slot of its address.
 - Reply Postponed is counted from the request, not from the silence after it, so a pad octet does not delay it.
 
+## The package bacnet_sc
+
+The folder `sc/` is a third package, `bacnet_sc`, a member of the workspace that depends on `bacnet` by path:
+BACnet/SC, being built after its [plan](sc-plan.md). So far it is the BVLC-SC messages as pure code, all private:
+no socket, no TLS, and no real hub can be reached. Its dependencies go one way: faults -> octets -> addresses and
+options -> payloads -> messages.
+
+| File | What it holds |
+|---|---|
+| `sc/fault.blood` | what is wrong with a message (`Fault`, its error code) and why one is not written (`Unencodable`) |
+| `sc/octets.blood` | reading numbers and octets without reading past the end |
+| `sc/address.blood` | `Vmac` (six octets) and `DeviceUuid` |
+| `sc/option.blood` | the header options, at most `MAX_OPTIONS` in a list |
+| `sc/payload.blood` | the thirteen functions and what each carries |
+| `sc/frame.blood` | `Message`: header, options and payload, read and written; what a NAK needs of a refused one |
+
 ## Rules of the structure
 
 `tests/structure.sh` checks them (it needs Blood on the `PATH`, because it asks `blood map` which file defines which name):

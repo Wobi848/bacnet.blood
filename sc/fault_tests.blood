@@ -1,0 +1,11 @@
+namespace bacnet_sc
+
+test "each fault is answered with the error code the library names so" {
+    let faults: Vec<Fault> = [.TooLong, .Truncated, .ReservedControl, .UnknownFunction, .HeaderEncoding, .TooManyOptions, .PayloadExpected, .UnexpectedData, .UnknownResultCode]
+    let names: Vec<str> = []
+    for fault in faults { names.push(bacnet.error_code_name(error_code_of(fault).to_u64())) }
+    assert names.view_of() == ["header-encoding-error", "message-incomplete", "header-encoding-error", "bvlc-function-unknown", "header-encoding-error", "header-encoding-error", "payload-expected", "unexpected-data", "header-encoding-error"]
+    assert bacnet.error_code_name(ERROR_HEADER_NOT_UNDERSTOOD.to_u64()) == "header-not-understood"
+    assert bacnet.error_code_name(ERROR_BVLC_PROPRIETARY_UNKNOWN.to_u64()) == "bvlc-proprietary-function-unknown"
+    assert bacnet.error_code_name(ERROR_NODE_DUPLICATE_VMAC.to_u64()) == "node-duplicate-vmac"
+}

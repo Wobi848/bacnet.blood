@@ -1,0 +1,127 @@
+/// A BVLC-SC message, one binary WebSocket message (ASHRAE 135, annex AB, written without its text: see
+/// docs/sc-plan.md for what was observed and what is from memory): function, control (`08` originating virtual
+/// address present, `04` destination present, `02` destination options, `01` data options), message ID, the
+/// addresses, the options, the payload. Numbers are big-endian. No client certificate can be given to the TLS
+/// of Blood yet, so no real hub has seen any of this code. Pure.
+namespace bacnet_sc
+
+priv const CONTROL_ORIGIN: u8 = 0x08
+priv const CONTROL_DESTINATION: u8 = 0x04
+priv const CONTROL_DESTINATION_OPTIONS: u8 = 0x02
+priv const CONTROL_DATA_OPTIONS: u8 = 0x01
+priv const CONTROL_RESERVED: u8 = 0xf0
+
+/// The longest message that is read or written: what the two octets of a maximum BVLC length can name. What
+/// a connection takes is less, and is for who holds it to check.
+priv const MAX_MESSAGE_OCTETS: u64 = 0xffff
+
+priv struct Message {
+    priv id: u16
+    priv origin: Option<Vmac>
+    priv destination: Option<Vmac>
+    priv destination_options: Vec<HeaderOption>
+    priv data_options: Vec<HeaderOption>
+    priv payload: Payload
+}
+
+/// What a NAK needs of the message it refuses.
+@derive(Copy, Eq)
+priv struct ReplyTo {
+    priv function: u8
+    priv id: u16
+    priv origin: Option<Vmac>
+}
+
+/// Octets that are no message.
+@derive(Copy)
+priv struct BadFrame {
+    priv fault: Fault
+    /// `.None` when no NAK may be sent: a broadcast, a Result, or a header that was not read to its end.
+    priv reply: Option<ReplyTo>
+}
+
+/// Reads a message. Whether its addresses and its options fit the connection is for the caller to check, and
+/// whether an option that must be understood is (`not_understood`).
+priv fn parse_message(octets: [u8]) -> Message fails { BadFrame } {
+    if octets.len() > MAX_MESSAGE_OCTETS { fail BadFrame { fault: .TooLong, reply: .None } }
+    let at: u64 = 0
+    let read: Result<Header, Fault> = try take_header(octets, mut at)
+    let header: Header = match read {
+        .Ok(header) => header
+        .Err(fault) => fail BadFrame { fault, reply: .None }
+    }
+    let body: Result<Message, Fault> = try take_body(header, octets, mut at)
+    match body {
+        .Ok(message) => message
+        .Err(fault) => fail BadFrame { fault, reply: reply_to(header) }
+    }
+}
+
+@derive(Copy)
+priv struct Header {
+    priv function: u8
+    priv control: u8
+    priv id: u16
+    priv origin: Option<Vmac>
+    priv destination: Option<Vmac>
+}
+
+priv fn take_header(octets: [u8], mut at: u64) -> Header fails { Fault } {
+    let function = take_number(octets, mut at, 1)?.to_u8()
+    let control = take_number(octets, mut at, 1)?.to_u8()
+    let id = take_number(octets, mut at, 2)?.to_u16()
+    let origin: Option<Vmac> = if control & CONTROL_ORIGIN != 0 { .Some(take_vmac(octets, mut at)?) } else { .None }
+    let destination: Option<Vmac> = if control & CONTROL_DESTINATION != 0 { .Some(take_vmac(octets, mut at)?) } else { .None }
+    Header { function, control, id, origin, destination }
+}
+
+/// Never to a broadcast, from the broadcast address, or to a Result.
+priv fn reply_to(header: Header) -> Option<ReplyTo> {
+    if header.function == FUNCTION_RESULT { return .None }
+    if header.origin is .Some(origin) && is_broadcast(origin) { return .None }
+    if header.destination is .Some(destination) && is_broadcast(destination) { return .None }
+    .Some(ReplyTo { function: header.function, id: header.id, origin: header.origin })
+}
+
+priv fn take_body(header: Header, octets: [u8], mut at: u64) -> Message fails { Fault } {
+    if header.control & CONTROL_RESERVED != 0 { fail Fault.ReservedControl }
+    let destination_options: Vec<HeaderOption> = if header.control & CONTROL_DESTINATION_OPTIONS != 0 { take_options(octets, mut at)? } else { [] }
+    let data_options: Vec<HeaderOption> = if header.control & CONTROL_DATA_OPTIONS != 0 { take_options(octets, mut at)? } else { [] }
+    let payload = take_payload(header.function, octets[at..octets.len()])?
+    Message { id: header.id, origin: header.origin, destination: header.destination, destination_options, data_options, payload }
+}
+
+/// The octets of the message.
+priv fn encode_message(message: Message) -> std.bytes.Bytes fails { Unencodable } {
+    let control: u8 = 0
+    if message.origin is .Some(_) { control = control | CONTROL_ORIGIN }
+    if message.destination is .Some(_) { control = control | CONTROL_DESTINATION }
+    if !message.destination_options.is_empty() { control = control | CONTROL_DESTINATION_OPTIONS }
+    if !message.data_options.is_empty() { control = control | CONTROL_DATA_OPTIONS }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(function_of(message.payload))
+    out.push_byte(control)
+    out.push_u16_be(message.id)
+    if message.origin is .Some(origin) { push_vmac(mut out, origin) }
+    if message.destination is .Some(destination) { push_vmac(mut out, destination) }
+    push_options(mut out, message.destination_options.view_of())?
+    push_options(mut out, message.data_options.view_of())?
+    push_payload(mut out, message.payload)?
+    if out.len() > MAX_MESSAGE_OCTETS { fail Unencodable.TooLong }
+    out
+}
+
+/// The marker of the first option that must be understood and is not, for the NAK `header-not-understood`.
+/// This package understands one: the secure path, among the data options, by passing over it.
+priv fn not_understood(message: Message) -> Option<u8> {
+    if first_not_understood(message.destination_options.view_of(), false) is .Some(marker) { return .Some(marker) }
+    first_not_understood(message.data_options.view_of(), true)
+}
+
+priv fn first_not_understood(options: [HeaderOption], of_data: bool) -> Option<u8> {
+    for i in 0..options.len() {
+        let known = of_data && options[i].kind == OPTION_SECURE_PATH
+        if options[i].must_understand && !known { return .Some(marker_of(options[i], i + 1 < options.len())) }
+    }
+    .None
+}
