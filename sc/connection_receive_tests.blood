@@ -1,0 +1,152 @@
+namespace bacnet_sc
+
+// What a hub can send, also a hub that misbehaves.
+
+priv fn connecting() -> Connection {
+    let c = new_connection(own_node(), .Primary, default_times(), 7, at(0))
+    let _ = link_opened(mut c, at(0))
+    c
+}
+
+priv fn refusal(function: u8, code: u16) -> Payload {
+    let details: Vec<u8> = []
+    .Result { function, nak: .Some(Nak { marker: 0, class: 7, code, details }) }
+}
+
+/// A message as the hub relays it from another node.
+priv fn relayed(origin: Option<Vmac>, destination: Option<Vmac>, move payload: Payload) -> Vec<u8> {
+    encoded(Message { id: 0x55, origin, destination, destination_options: [], data_options: [], payload })
+}
+
+priv fn some_npdu() -> Payload {
+    let npdu: Vec<u8> = [1, 0, 16]
+    .EncapsulatedNpdu { npdu }
+}
+
+test "a refused connect says why, whatever message ID the refusal carries" {
+    let c = connecting()
+    assert receive_message(mut c, from_hub(999, refusal(6, 151)).view_of(), at(1)).end == .Some(.DuplicateVmac)
+    let d = connecting()
+    assert receive_message(mut d, from_hub(7, refusal(6, 111)).view_of(), at(1)).end == .Some(.Refused { class: 7, code: 111 })
+}
+
+test "while connecting, what nothing asked for is ignored" {
+    let c = connecting()
+    let others: Vec<Vec<u8>> = [
+        accept(8)
+        from_hub(7, refusal(10, 151))
+        from_hub(7, .Result { function: 6, nak: .None })
+        from_hub(7, .HeartbeatRequest)
+        from_hub(7, .DisconnectAck)
+        relayed(.Some(vmac_of(PEER_VMAC)), .None, some_npdu())
+        relayed(.Some(vmac_of(PEER_VMAC)), .None, .AddressResolution)
+        b"\x07\x00\x00\x07\x01".to_vec()
+    ]
+    for octets in others {
+        let out = receive_message(mut c, octets.view_of(), at(1))
+        assert out.send is .None && out.data is .None && out.end is .None
+        assert c.state == .Connecting && connection_wake_at(c) == .Some(at(10))
+    }
+}
+
+test "a relayed NPDU is data, unicast or broadcast" {
+    let c = connected()
+    let out = receive_message(mut c, relayed(.Some(vmac_of(PEER_VMAC)), .None, some_npdu()).view_of(), at(2))
+    assert out.data is .Some(data) && data.origin == vmac_of(PEER_VMAC) && !data.broadcast && data.npdu.view_of() == b"\x01\x00\x10"
+    let all = receive_message(mut c, relayed(.Some(vmac_of(PEER_VMAC)), .Some(broadcast_vmac()), some_npdu()).view_of(), at(2))
+    assert all.data is .Some(data) && data.broadcast
+}
+
+test "an NPDU without a usable origin or for another node is dropped" {
+    let c = connected()
+    let long: Vec<u8> = Vec.filled(1498, 0u8)
+    let dropped: Vec<Vec<u8>> = [
+        relayed(.None, .None, some_npdu())
+        relayed(.Some(vmac_of(OWN_VMAC)), .None, some_npdu())
+        relayed(.Some(broadcast_vmac()), .None, some_npdu())
+        relayed(.Some(vmac_of(PEER_VMAC)), .Some(vmac_of(HUB_VMAC)), some_npdu())
+        relayed(.Some(vmac_of(PEER_VMAC)), .None, .EncapsulatedNpdu { npdu: long })
+    ]
+    for octets in dropped {
+        let out = receive_message(mut c, octets.view_of(), at(2))
+        assert out.data is .None && out.send is .None && out.end is .None
+    }
+}
+
+test "a message longer than this node announced ends the connection" {
+    let c = connected()
+    let long: Vec<u8> = Vec.filled(1601, 0u8)
+    assert receive_message(mut c, long.view_of(), at(2)).end == .Some(.TooLong)
+}
+
+test "a heartbeat and a disconnect of the hub are answered with its message ID" {
+    let c = connected()
+    let beat = sent_message(receive_message(mut c, from_hub(0x4321, .HeartbeatRequest).view_of(), at(2)))
+    assert beat.id == 0x4321 && beat.payload is .HeartbeatAck && beat.destination is .None
+    let out = receive_message(mut c, from_hub(0x4322, .DisconnectRequest).view_of(), at(3))
+    assert out.end == .Some(.DisconnectedByHub)
+    let bye = sent_message(out)
+    assert bye.id == 0x4322 && bye.payload is .DisconnectAck
+}
+
+test "another node cannot disconnect this one or connect it" {
+    let c = connected()
+    let peer = vmac_of(PEER_VMAC)
+    for octets in [relayed(.Some(peer), .None, .DisconnectRequest), relayed(.Some(peer), .None, .HeartbeatRequest)] {
+        let out = receive_message(mut c, octets.view_of(), at(2))
+        assert out.send is .None && out.end is .None && c.state == .Connected
+    }
+}
+
+test "a solicitation is answered, address resolution and a proprietary message are refused" {
+    let c = connected()
+    let peer = vmac_of(PEER_VMAC)
+    let told = sent_message(receive_message(mut c, relayed(.Some(peer), .None, .AdvertisementSolicitation).view_of(), at(2)))
+    assert told.id == 0x55 && told.destination is .Some(to) && to == peer
+    assert told.payload is .Advertisement { hub_status, accepts_direct, max_bvlc, .. } && hub_status == 1 && accepts_direct == 0 && max_bvlc == 1600
+    let no = sent_message(receive_message(mut c, relayed(.Some(peer), .None, .AddressResolution).view_of(), at(2)))
+    assert no.payload is .Result { function, nak } && function == 2 && nak is .Some(why) && why.class == 7 && why.code == 45
+    let data: Vec<u8> = []
+    let own = sent_message(receive_message(mut c, relayed(.Some(peer), .None, .Proprietary { vendor: 1, function: 2, data }).view_of(), at(2)))
+    assert own.payload is .Result { nak, .. } && nak is .Some(why) && why.code == 144
+}
+
+test "a broadcast and a Result are never refused" {
+    let c = connected()
+    let peer = vmac_of(PEER_VMAC)
+    let data: Vec<u8> = []
+    let quiet: Vec<Vec<u8>> = [
+        relayed(.Some(peer), .Some(broadcast_vmac()), .AddressResolution)
+        relayed(.Some(peer), .Some(broadcast_vmac()), .Proprietary { vendor: 1, function: 2, data })
+        relayed(.Some(peer), .None, refusal(1, 151))
+        b"\x0d\x04\x00\x07\xff\xff\xff\xff\xff\xff".to_vec()
+    ]
+    for octets in quiet { assert receive_message(mut c, octets.view_of(), at(2)).send is .None }
+}
+
+test "a broken message of another node is refused when it was meant for this one" {
+    let c = connected()
+    let no = sent_message(receive_message(mut c, b"\x0d\x08\x00\x07\x02\x00\x00\x00\x00\x02", at(2)))
+    assert no.id == 7 && no.destination is .Some(to) && to == vmac_of(PEER_VMAC)
+    assert no.payload is .Result { function, nak } && function == 0x0d && nak is .Some(why) && why.code == 143
+}
+
+test "an option that must be understood and is not refuses the message" {
+    let c = connected()
+    let options: Vec<HeaderOption> = [HeaderOption { kind: 3, must_understand: true, data: .None }]
+    let message = Message { id: 9, origin: .Some(vmac_of(PEER_VMAC)), destination: .None, destination_options: [], data_options: options, payload: some_npdu() }
+    let out = receive_message(mut c, encoded(message).view_of(), at(2))
+    assert out.data is .None
+    let no = sent_message(out)
+    assert no.payload is .Result { nak, .. } && nak is .Some(why) && why.code == 146 && why.marker == 0x43
+}
+
+test "while disconnecting, data is no longer taken, and a heartbeat does not end the wait" {
+    let c = connected()
+    let _ = begin_disconnect(mut c, at(5))
+    let out = receive_message(mut c, relayed(.Some(vmac_of(PEER_VMAC)), .None, some_npdu()).view_of(), at(6))
+    assert out.data is .None && out.send is .None
+    let _ = receive_message(mut c, from_hub(1, .HeartbeatAck).view_of(), at(6))
+    assert connection_wake_at(c) == .Some(at(15))
+    assert receive_message(mut c, from_hub(2, .DisconnectRequest).view_of(), at(7)).end == .Some(.DisconnectedByHub)
+}

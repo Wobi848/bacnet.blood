@@ -41,11 +41,12 @@ mstp_layers=(
 
 # The layers of the package bacnet_sc (folder sc/), in the same way.
 sc_layers=(
-    "sc/fault.blood"
+    "sc/fault.blood sc/times.blood"
     "sc/octets.blood"
     "sc/address.blood sc/option.blood"
     "sc/payload.blood"
     "sc/frame.blood"
+    "sc/connection.blood sc/connection_receive.blood"
 )
 
 problems=0
