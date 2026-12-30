@@ -90,7 +90,8 @@ fn device_at_v6(hi: u64, lo: u64) -> Device {
 
 test "a write goes to one host of IPv6, also a link-local one" {
     assert (try check_write_target(device_at_v6(0xfd00_0000_0000_0000, 1), object_of(2, 5))).is_ok()
-    assert (try check_write_target(device_at_v6(0xfe80_0000_0000_0000, 1), object_of(2, 5))).is_ok()
+    let link_local = std.sys.SocketAddr.v6_scoped(std.sys.Ipv6Addr { hi: 0xfe80_0000_0000_0000, lo: 1 }, 47808, 3)
+    assert (try check_write_target(device_at(link_local, .None), object_of(2, 5))).is_ok()
     assert (try check_write_target(device_at_v6(0, 1), object_of(2, 5))).is_ok()
 }
 
@@ -102,6 +103,9 @@ test "a write is refused for a group, the unspecified and an IPv4-mapped address
         device_at_v6(0, 0)
         device_at_v6(0, 0x0000_ffff_0a00_0001)
         device_at_v6(0, 0x0000_ffff_ffff_ffff)
+        // IPv4-compatible, and a link-local one without its interface
+        device_at_v6(0, 0x0a00_0001)
+        device_at_v6(0xfe80_0000_0000_0000, 1)
     ]
     for device in refused {
         assert (try check_write_target(device, object_of(2, 5))) is .Err(Error.OutOfRange)

@@ -61,13 +61,16 @@ priv fn fits_apdu_octets(octets: u64, limit: u64) -> bool {
     CONFIRMED_HEADER_OCTETS + octets <= limit
 }
 
-/// Whether `ip` can be the address of one host: not a group (ff00::/8), not the unspecified address (::) and not an
-/// IPv4-mapped one (::ffff:0:0/96), which is the address of an IPv4 host and has no frame of BACnet/IPv6.
-priv fn is_one_host6(ip: std.sys.Ipv6Addr) -> bool {
+/// Whether `address` is of IPv6 and can be that of one host: not a group (ff00::/8), not the unspecified address (::)
+/// nor another of ::/96 but the loopback, not an IPv4-mapped one (::ffff:0:0/96), which is the address of an IPv4 host
+/// and has no frame of BACnet/IPv6, and not a link-local one without its interface: its answers come with one.
+priv fn is_one_host6(address: std.sys.SocketAddr) -> bool {
+    let .V6 { ip, .. } = address else { return false }
     let is_group = ip.hi >> 56 == 0xff
-    let is_unspecified = ip.hi == 0 && ip.lo == 0
+    let is_special = ip.hi == 0 && ip.lo >> 32 == 0 && ip.lo != 1
     let is_mapped = ip.hi == 0 && ip.lo >> 32 == 0xffff
-    !(is_group || is_unspecified || is_mapped)
+    let is_without_interface = is_link_local(address) && address.scope_id() == 0
+    !(is_group || is_special || is_mapped || is_without_interface)
 }
 
 /// Whether a write can go to this device and this object, and to nothing but one: not to the wildcard device
@@ -82,7 +85,7 @@ priv fn check_write_target(device: Device, object: ObjectId) fails { Error } {
             let is_group = first >= FIRST_MULTICAST_OCTET && first <= LAST_MULTICAST_OCTET
             if ip.bits() == ALL_ONES || ip == std.sys.Ipv4Addr.UNSPECIFIED || is_group { fail Error.OutOfRange }
         }
-        .V6(ip) => { if !is_one_host6(ip) { fail Error.OutOfRange } }
+        .V6(_) => { if !is_one_host6(device.address) { fail Error.OutOfRange } }
     }
     if device.station is .Some(station) && (station.network == ALL_NETWORKS || station.address.is_empty()) { fail Error.OutOfRange }
 }

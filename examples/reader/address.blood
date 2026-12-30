@@ -34,9 +34,11 @@ priv fn address_and_port(text: str, port: u16) -> std.sys.SocketAddr fails { std
     address_of(text, port)?
 }
 
-/// Whether it means something only together with an interface: fe80::/10, or a group of the link (ff02::/16).
+/// Whether it means something only together with an interface: fe80::/10, or a group of the interface or the
+/// link (its scope, the last digit of ffxS, is 1 or 2).
 priv fn needs_interface(ip: std.sys.Ipv6Addr) -> bool {
-    ip.hi >> 54 == 0x3fa || ip.hi >> 48 == 0xff02
+    let scope = ip.hi >> 48 & 0xf
+    ip.hi >> 54 == 0x3fa || ip.hi >> 56 == 0xff && (scope == 1 || scope == 2)
 }
 
 /// Refuses an IPv6 address without the interface it needs, or with one it must not have: the answers of such a one

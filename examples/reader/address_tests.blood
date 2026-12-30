@@ -64,6 +64,9 @@ test "the own address is of the family of the other one, and all of them when no
 test "a link-local address needs its interface, and no other one takes one" {
     assert own("0.0.0.0", "fe80::7").starts_with("a link-local address needs")
     assert own("0.0.0.0", "ff02::bac0").starts_with("a link-local address needs")
+    assert own("0.0.0.0", "ff12::bac0").starts_with("a link-local address needs")
+    assert own("0.0.0.0", "ff12::bac0%2") == "::"
+    assert own("0.0.0.0", "ff05::bac0") == "::"
     assert own("fe80::2", "fe80::7%3").starts_with("a link-local address needs")
     assert own("0.0.0.0", "fd00::7%3").starts_with("only a link-local address")
 }

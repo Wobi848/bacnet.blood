@@ -80,8 +80,10 @@ test "an address of IPv6 that is no single host is not registered with, or as, a
     let group = std.sys.SocketAddr.v6(SITE_LOCAL_GROUP, 47808)
     let nowhere = std.sys.SocketAddr.unspecified_v6(47808)
     let mapped = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0, lo: 0xffff_0a00_0001 }, 47808)
+    let four = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x0a00_0001 }, 47808)
+    let no_interface = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0xfe80000000000000, lo: 1 }, 47808)
     let failures = provide { Wire.MemoryBbmd6(.Accepts), Wire.Recorded(log) } {
-        [register6_failure(group, bbmd6_address()), register6_failure(nowhere, bbmd6_address()), register6_failure(mapped, bbmd6_address()), register6_failure(own6_address(), group), register6_failure(own6_address(), nowhere)]
+        [register6_failure(group, bbmd6_address()), register6_failure(nowhere, bbmd6_address()), register6_failure(mapped, bbmd6_address()), register6_failure(own6_address(), group), register6_failure(own6_address(), nowhere), register6_failure(four, group), register6_failure(four, nowhere), register6_failure(four, bbmd6_address()), register6_failure(own6_address(), four), register6_failure(own6_address(), no_interface)]
     }
     for failure in failures { assert failure == .Some(Error.OutOfRange) }
     assert frames_sent(move log).len() == 0

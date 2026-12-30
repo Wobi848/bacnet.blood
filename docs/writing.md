@@ -37,7 +37,7 @@ are the standard's "odd", "even" and "last". Nothing is rounded or cut: a `Real`
 |---|---|
 | a priority below 1 or above 16 | `Error.OutOfRange` |
 | the wildcard device (instance 4194303) as the object | `Error.OutOfRange` |
-| a device at 255.255.255.255, at a multicast or an unspecified address, at an IPv4-mapped IPv6 address (`::ffff:…`), or with a station of the network 65535 or of no address (a whole network) | `Error.OutOfRange` |
+| a device at 255.255.255.255, at a multicast or an unspecified address, at an IPv4-mapped or IPv4-compatible IPv6 address (`::ffff:…`, `::a.b.c.d`), at a link-local one without its interface (the scope id), or with a station of the network 65535 or of no address (a whole network) | `Error.OutOfRange` |
 | a value that cannot be written as it is, or no value | `Error.Unwritable { what }` |
 | a request that does not fit the largest APDU of the device (`Device.max_apdu`, 480 octets if not known) | `Error.TooLarge` |
 

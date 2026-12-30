@@ -71,7 +71,7 @@ the address a forwarded one names.
 ## Writing and foreign devices
 
 Writing, and everything else that changes a device or subscribes, works over IPv6 as over IPv4, with the rules of
-[writing](writing.md): one device, never a group, `::` or an IPv4-mapped address (`Error.OutOfRange`, nothing sent).
+[writing](writing.md): one device, never a group, `::` or an IPv4-mapped address, nor a link-local one without its scope id (`Error.OutOfRange`, nothing sent).
 
 `Client.register_foreign_device(own, bbmd, ttl)`, `search_through` and `unregister` take IPv6 addresses
 ([other subnets](other-subnets.md)), both of one host. **No IPv6 BBMD was ever tried**: registering, distributing a
