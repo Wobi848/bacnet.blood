@@ -110,8 +110,8 @@ Open:
 Done ([being a device](device.md); the [plan](device-plan.md) has the reasons): a device object and analog and binary points that others find,
 read, write only where the program allows it, and follow. `bacnet.Fake` is not that: it is test equipment in memory.
 
-Open: comparing the lists of properties with the text of clause 12, multi-state objects, WritePropertyMultiple and SubscribeCOVProperty in
-the server.
+Open: comparing the lists of properties with the text of clause 12. Multi-state objects, WritePropertyMultiple and SubscribeCOVProperty
+come with 0.6.0.
 
 ### 0.6.0 IPv6
 

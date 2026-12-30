@@ -11,6 +11,9 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 - Registering as a foreign device, searching through the BBMD and deleting the entry take IPv6 addresses.
 - `bacnet_reader` takes IPv6 addresses, a link-local one with the number of the interface (`fe80::1%2`).
 - `bacnet.Fake` takes a search of an IPv6 group for a broadcast.
+- **A program as a device** ([page](docs/device.md)) can offer Multi-State Input, Output and Value objects (`ServerObject.number_of_states`,
+  `ServerObject.state_text`), and takes WritePropertyMultiple (at most 64 writes, in order, up to the first refused one) and
+  SubscribeCOVProperty for the Present_Value and the Status_Flags.
 
 ### Changed
 
