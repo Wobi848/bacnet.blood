@@ -3,9 +3,11 @@
 namespace bacnet
 
 /// The answer to a WritePropertyMultiple from `from`. The first write that is refused ends it and is named in the
-/// error; those before it stay written and told to the program, those after it are not looked at.
+/// error; those before it stay written and told to the program, those after it are not looked at. A request with
+/// more writes than wait for the program is rejected whole: it would push out its own.
 priv fn served_write_many_answer(mut state: ServerState, from: std.sys.SocketAddr, request: ServedRequest, writes: Vec<ServedWrite>) -> Vec<u8> {
     if writes.is_empty() { return reject_frame(request.source, request.invoke, REJECT_REASON_MISSING_PARAMETER) }
+    if writes.len() > MAX_SERVER_WRITES { return reject_frame(request.source, request.invoke, REJECT_REASON_TOO_MANY_ARGUMENTS) }
     for write in writes {
         if apply_server_write(mut state, from, write) is .Err(why) {
             return write_many_error_frame(request.source, request.invoke, why.0, why.1, write)

@@ -30,7 +30,7 @@ priv fn server_status_flags() -> Value {
 /// The value a subscription to the object at `held` follows, and whether it has to be told.
 priv fn followed_value(state: ServerState, held: u64, subscription: Subscription) -> (Value, bool) {
     let object = state.objects[held].clone()
-    let value = if followed_property(subscription) == PROPERTY_STATUS_FLAGS { server_status_flags() } else { commanded_value(object, state.commands[held].clone()) }
+    let value = if followed_property(subscription) == PROPERTY_STATUS_FLAGS { server_status_flags() } else { commanded_value(object.present_value, state.commands[held].clone()) }
     let changed = has_changed(subscription.increment ?? object.cov_increment, subscription.reported, value)
     (value, changed)
 }

@@ -27,15 +27,22 @@ priv fn new_commands(kind: u32) -> Vec<Value> {
 /// What the object `write` asks to write takes, as the place and the priority, or the class and code of why not.
 priv fn check_write(state: ServerState, write: ServedWrite) -> Result<(u64, Option<u8>), (u64, u64)> {
     let id = server_object_asked(state, write.object)
+    // the common case first, without a copy of the object: a request can hold many writes
+    if write.property == PROPERTY_PRESENT_VALUE && write.index is .None && server_place(state, id) is .Some(place) { return check_written_value(state, place, write) }
     let .Some(numbers) = numbers_of(state, id) else { return .Err((ERROR_CLASS_OBJECT, ERROR_CODE_UNKNOWN_OBJECT)) }
     let known = write.property == PROPERTY_PROPERTY_LIST || numbers.required.contains(write.property) || numbers.optional.contains(write.property)
     if !known { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_UNKNOWN_PROPERTY)) }
     if write.index is .Some(_) && !is_array_property(write.property) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_NOT_AN_ARRAY)) }
-    let .Some(place) = server_place(state, id) else { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED)) }
-    let object = state.objects[place].clone()
-    if write.property != PROPERTY_PRESENT_VALUE || !object.writable { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED)) }
+    // only a Present_Value is ever written
+    .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
+}
+
+/// The same for the Present_Value of the object at `place`.
+priv fn check_written_value(state: ServerState, place: u64, write: ServedWrite) -> Result<(u64, Option<u8>), (u64, u64)> {
+    let kind = state.objects[place].id.kind()
+    if !state.objects[place].writable { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED)) }
     let priority: Option<u8> = .None
-    if is_output_type(object.id.kind()) {
+    if is_output_type(kind) {
         let level = write.priority ?? PRIORITY_SLOTS.to_u8()
         if level == 0 || level.to_u64() > PRIORITY_SLOTS { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE)) }
         // reserved for the minimum on and off times (clause 19.2)
@@ -47,15 +54,15 @@ priv fn check_write(state: ServerState, write: ServedWrite) -> Result<(u64, Opti
         // releases a priority; an object without a priority array has nothing to release
         .Null => if priority is .Some(_) { return .Ok((place, priority)) } else { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
         .Real(number) => {
-            if !is_analog_type(object.id.kind()) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
-            is_within(object, number)
+            if !is_analog_type(kind) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+            is_within(state.objects[place].lowest, state.objects[place].highest, number)
         }
         .Unsigned(_) => {
-            if !is_multistate_type(object.id.kind()) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
-            is_state_of(object, write.values[0])
+            if !is_multistate_type(kind) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+            is_state_of(state.objects[place].number_of_states, write.values[0])
         }
         .Enumerated(number) => {
-            if !is_binary_type(object.id.kind()) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+            if !is_binary_type(kind) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
             number <= 1
         }
         _ => return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE))
@@ -63,11 +70,11 @@ priv fn check_write(state: ServerState, write: ServedWrite) -> Result<(u64, Opti
     if fits { .Ok((place, priority)) } else { .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE)) }
 }
 
-/// Whether a number is finite and inside the limits of the object.
-priv fn is_within(object: ServerObject, number: f32) -> bool {
+/// Whether a number is finite and not outside the limits, where there are any.
+priv fn is_within(least: Option<f32>, most: Option<f32>, number: f32) -> bool {
     if !std.f32.is_finite(number) { return false }
-    if object.lowest is .Some(lowest) && number < lowest { return false }
-    if object.highest is .Some(highest) && number > highest { return false }
+    if least is .Some(lowest) && number < lowest { return false }
+    if most is .Some(highest) && number > highest { return false }
     true
 }
 
@@ -83,7 +90,7 @@ priv fn apply_server_write(mut state: ServerState, from: std.sys.SocketAddr, wri
     } else {
         state.objects[place].present_value = value.clone()
     }
-    let present_value = commanded_value(state.objects[place].clone(), state.commands[place].clone())
+    let present_value = commanded_value(state.objects[place].present_value.clone(), state.commands[place].clone())
     queue_write(mut state, ServerWrite { object: state.objects[place].id, value, priority, present_value, from })
     .Ok(())
 }

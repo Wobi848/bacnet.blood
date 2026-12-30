@@ -95,3 +95,32 @@ test "the client of this library follows a property of the server, and the devic
         assert flags.len() == 4 && flags[1] is .Constructed { number: 1, .. }
     }
 }
+
+test "a subscriber over IPv6 is listed with its address and port" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let six = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0xfd00_0000_0000_0000, lo: 7 }, 47808)
+    let octets = std.sync.Shared.with_mutex<ServerState, Vec<u8>>(server.state) { mut _state =>
+        let out = std.bytes.Bytes.new()
+        push_recipient(mut out, six, .None)
+        out.view_of().to_vec()
+    }
+    // an octet string of 18
+    assert octets == b"\x0e\x0e\x1e\x21\x00\x65\x12\xfd\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x07\xba\xc0\x1f\x0f".to_vec()
+}
+
+test "a subscription to a property without an end needs the option, and an increment without use is taken" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let supply = ObjectId.new(0, 1)?
+    assert follow(server, 1, supply, PROPERTY_STATUS_FLAGS, .Some(5.0))? is .None
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        // cancelling the SubscribeCOV of the same process leaves the subscription to the property
+        client.cancel_cov(device, supply, 1)?
+        let endless: Option<()> = try client.subscribe_cov_property(device, supply, PROPERTY_PRESENT_VALUE, .None, .None, 7, 0, true)
+        assert endless is .None
+    }
+    assert due_at(server, 0).len() == 1
+}

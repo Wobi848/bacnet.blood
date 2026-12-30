@@ -71,7 +71,7 @@ WritePropertyMultiple makes its writes one after the other, in the order of the 
 **It is not all or nothing:** the first write that is refused ends the request, the error names it (object, property,
 element), what came before stays written and is told to the program, and what comes after is not looked at. A request
 that cannot be read to its end is rejected and writes nothing, one without a write is rejected (missing required
-parameter). One with more than 64 writes leaves only the last 64 for the program.
+parameter). One with more than 64 writes is rejected whole (too many arguments).
 
 ## Followed
 

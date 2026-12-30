@@ -83,9 +83,9 @@ priv fn check_number(value: Value) fails { Error } {
     push_value(mut scratch, value)?
 }
 
-/// Whether an unsigned `value` is one of the states of `object`; every other value is not asked about.
-priv fn is_state_of(object: ServerObject, value: Value) -> bool {
-    if value is .Unsigned(state) { state >= 1 && state <= object.number_of_states.to_u64() } else { true }
+/// Whether an unsigned `value` is one of `states`, the first of which is 1; every other value is not asked about.
+priv fn is_state_of(states: u32, value: Value) -> bool {
+    if value is .Unsigned(state) { state >= 1 && state <= states.to_u64() } else { true }
 }
 
 /// Whether what `object` says about its states makes sense.
@@ -94,7 +94,7 @@ priv fn check_states(object: ServerObject) fails { Error } {
         if object.number_of_states != 0 || !object.state_text.is_empty() { fail Error.OutOfRange }
         return
     }
-    if object.number_of_states == 0 || object.number_of_states > MAX_SERVER_STATES || !is_state_of(object, object.present_value) { fail Error.OutOfRange }
+    if object.number_of_states == 0 || object.number_of_states > MAX_SERVER_STATES || !is_state_of(object.number_of_states, object.present_value) { fail Error.OutOfRange }
     if !object.state_text.is_empty() && object.state_text.len() != object.number_of_states.to_u64() { fail Error.OutOfRange }
     for text in object.state_text {
         if text.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
@@ -114,16 +114,16 @@ priv fn check_written(object: ServerObject) fails { Error } {
     if object.lowest is .Some(lowest) { check_number(.Real(lowest))? }
     if object.highest is .Some(highest) { check_number(.Real(highest))? }
     if object.lowest is .Some(lowest) && object.highest is .Some(highest) && lowest > highest { fail Error.OutOfRange }
-    if object.present_value is .Real(number) && !is_within(object, number) { fail Error.OutOfRange }
+    if object.present_value is .Real(number) && !is_within(object.lowest, object.highest, number) { fail Error.OutOfRange }
 }
 
 /// The present value of an object with the priority array `commands`: what its highest command says, and without one
 /// (or without an array) its own.
-priv fn commanded_value(object: ServerObject, commands: Vec<Value>) -> Value {
+priv fn commanded_value(present_value: Value, commands: Vec<Value>) -> Value {
     for command in commands {
         if !(command is .Null) { return command.clone() }
     }
-    object.present_value.clone()
+    present_value.clone()
 }
 
 /// The properties a type has, those the standard requires of it and the others this object has.
@@ -157,7 +157,7 @@ priv fn object_value(object: ServerObject, commands: Vec<Value>, property: u32) 
         PROPERTY_OBJECT_IDENTIFIER => [Value.Object(object.id)]
         PROPERTY_OBJECT_NAME => [Value.Text(object.name.clone())]
         PROPERTY_OBJECT_TYPE => [Value.Enumerated(object.id.kind().to_u64())]
-        PROPERTY_PRESENT_VALUE => [commanded_value(object, commands)]
+        PROPERTY_PRESENT_VALUE => [commanded_value(object.present_value, commands)]
         PROPERTY_STATUS_FLAGS => [Value.BitString { unused: 4, octets: [0] }]
         PROPERTY_EVENT_STATE => [Value.Enumerated(0)]
         PROPERTY_OUT_OF_SERVICE => [Value.Boolean(false)]

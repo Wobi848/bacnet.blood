@@ -71,31 +71,35 @@ test "a request without a write is rejected, and one that cannot be read to its 
     assert is_now(server, ObjectId.new(2, 1)?, .Real(21.0))? && taken(server) is .None
 }
 
-test "a request with very many writes is done within the bounds, and one above max_apdu is rejected" {
-    let server = writable_server()?
-    defer Server.close(move server)
-    let setpoint = ObjectId.new(2, 1)?
-    let writes: Vec<PropertyWrite> = []
-    // one object, its list of one property after another
+/// A WritePropertyMultiple with `count` writes of 21.5 to the setpoint, one object and its list.
+fn repeated_writes(setpoint: ObjectId, count: u64) -> Vec<u8> {
     let apdu: Vec<u8> = [0x00, 0x05, 0x09, WRITE_PROPERTY_MULTIPLE, 0x0c]
     apdu.push_u32_be(setpoint.bits())
     apdu.push(0x1e)
-    let count: u64 = 0
-    while apdu.len() + 11 <= 1476 {
-        apdu.push_bytes(b"\x09\x55\x2e\x44\x41\x70\x00\x00\x2f")
-        count += 1
-    }
+    for _ in 0..count { apdu.push_bytes(b"\x09\x55\x2e\x44\x41\xac\x00\x00\x2f") }
     apdu.push(0x1f)
-    assert count > 150
-    assert many_answered(server, server_frame(0x0a, 4, apdu.view_of()).view_of())? is .SimpleAck { .. }
-    assert std.sync.Shared.with_mutex<ServerState, u64>(server.state) { mut state => state.writes.len() } == MAX_SERVER_WRITES
+    server_frame(0x0a, 4, apdu.view_of())
+}
+
+test "a request with more writes than wait for the program is rejected, and nothing is written" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    assert many_answered(server, repeated_writes(setpoint, 65).view_of())? is .Reject { reason, .. } && reason == 7
+    assert is_now(server, setpoint, .Real(21.0))? && taken(server) is .None
+    assert many_answered(server, repeated_writes(setpoint, 64).view_of())? is .SimpleAck { .. }
+    for _ in 0..64 { assert taken(server) is .Some(_) }
+    assert is_now(server, setpoint, .Real(21.5))? && taken(server) is .None
+}
+
+test "a request above max_apdu is rejected" {
     let options = server_options()
     options.max_apdu = 50
     let small = Server.new(options)?
     defer Server.close(move small)
+    let setpoint = ObjectId.new(2, 1)?
     small.add(ServerObject { id: setpoint, name: "Setpoint", present_value: .Real(21.0), writable: true })?
-    for _ in 0..5 { writes.push(present(setpoint, .Real(1.0), .None)) }
-    assert many_answered(small, write_many_frame(writes)?.view_of())? is .Reject { reason, .. } && reason == 1
+    assert many_answered(small, repeated_writes(setpoint, 5).view_of())? is .Reject { reason, .. } && reason == 1
     assert is_now(small, setpoint, .Real(21.0))?
 }
 

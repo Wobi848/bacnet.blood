@@ -165,9 +165,15 @@ priv fn push_recipient(mut out: std.bytes.Bytes, from: std.sys.SocketAddr, stati
         network = behind.network
         mac = behind.address.clone()
     } else {
-        // a server has an IPv4 address, so who asks has one too
-        if from.ip() is .V4(ip) {
-            for octet in std.sys.Ipv4Addr.octets(ip) { mac.push(octet) }
+        match from.ip() {
+            .V4(ip) => { for octet in std.sys.Ipv4Addr.octets(ip) { mac.push(octet) } }
+            // annex U has the virtual address here, which only the layer knows: address and port say who it is
+            .V6(ip) => {
+                let whole = std.bytes.Bytes.new()
+                whole.push_u64_be(ip.hi)
+                whole.push_u64_be(ip.lo)
+                mac.push_bytes(whole.view_of())
+            }
         }
         mac.push((from.port() >> 8).to_u8())
         mac.push((from.port() & 0xff).to_u8())
