@@ -2,17 +2,19 @@
 /// namespace. It goes away when the reader takes IPv6 addresses (docs/ipv6-plan.md).
 ///
 ///     ipv6_check search                 ask the group of the site, list the devices that answer
-///     ipv6_check read ADDRESS [SCOPE]   list the objects of the device at ADDRESS; SCOPE is the interface number
+///     ipv6_check read ADDRESS [SCOPE [BIND]]   list the objects of the device at ADDRESS; SCOPE is the number of
+///                                       the interface, BIND a link-local address of this host on it
 namespace ipv6_check
 
 priv const PORT: u16 = 47_808
 priv const SEARCH_NS: u64 = 1_000_000_000
 priv const PER_REQUEST: u64 = 20
-priv const USAGE: str = "usage: ipv6_check search, or read ADDRESS [SCOPE]\n"
+priv const USAGE: str = "usage: ipv6_check search, or read ADDRESS [SCOPE [BIND]]\n"
 
 pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
     try {
-        provide { bacnet.Wire.Udp6(std.sys.Ipv6Addr.UNSPECIFIED, PORT, .None) } { run(std.os.args())? }
+        let arguments = std.os.args()
+        provide { bacnet.Wire.Udp6(here(arguments)?, .None) } { run(arguments)? }
     } catch {
         std.sys.IoError { path, kind } => complain("$path: $kind")
         std.Malformed { .. } => complain(USAGE)
@@ -20,6 +22,12 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.St
         std.NotFound { .. } => complain(USAGE)
         e => complain(e.show())
     }
+}
+
+/// The address to bind to: all of them, or the one that is named.
+priv fn here(arguments: Vec<str>) -> std.sys.SocketAddr fails { std.Malformed, std.Overflow, std.NotFound } {
+    if arguments.len() < 4 { return std.sys.SocketAddr.v6(std.sys.Ipv6Addr.UNSPECIFIED, PORT) }
+    std.sys.SocketAddr.v6_scoped(std.sys.Ipv6Addr.parse(arguments.get(3)?)?, PORT, std.num.parse_u64(arguments.get(2)?)?.to_u32())
 }
 
 priv fn complain(text: str) -> u8 needs { std.sys.Stdio } {

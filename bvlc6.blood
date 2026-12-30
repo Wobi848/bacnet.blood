@@ -107,9 +107,13 @@ priv fn bip6_sender(heard: Bip6, heard_from: std.sys.SocketAddr) -> std.sys.Sock
 
 priv fn scoped_as(address: std.sys.SocketAddr, heard_from: std.sys.SocketAddr) -> std.sys.SocketAddr {
     let .V6 { ip, port, .. } = address else { return address }
-    // fe80::/10
-    if ip.hi >> 54 != 0x3fa { return address }
+    if !is_link_local(address) { return address }
     std.sys.SocketAddr.v6_scoped(ip, port, heard_from.scope_id())
+}
+
+/// Whether it is in fe80::/10, so that it means something only together with its interface.
+priv fn is_link_local(address: std.sys.SocketAddr) -> bool {
+    address is .V6 { ip, .. } && ip.hi >> 54 == 0x3fa
 }
 
 /// What the client gets for `heard`, a datagram of `heard_from`, or `.None` when it is nothing for the client:

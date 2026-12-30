@@ -130,3 +130,57 @@ test "the virtual address is the caller's, or a random one above the device inst
     assert random >= 0x400000 && random <= 0x7fffff
     assert own_vmac(.None, 123_456_789 + SECOND) != .Some(random)
 }
+
+/// A Forwarded-NPDU of 0x0a0b0c that says it is from the address `lo` with the prefix `hi`.
+fn relayed_from(hi: u64, lo: u64) -> Vec<u8> {
+    let frame = std.bytes.Bytes.new()
+    frame.push_bytes(b"\x82\x08\x00\x1b\x0a\x0b\x0c")
+    frame.push_u64_be(hi)
+    frame.push_u64_be(lo)
+    frame.push_bytes(b"\xba\xc0\x01\x00")
+    frame.view_of().to_vec()
+}
+
+test "a forwarded frame does not change what was heard from the node itself" {
+    let us = node()
+    let _ = take_datagram(mut us, unicast_to_us().view_of(), other(), 0)
+    // a stranger claims the address of `other`
+    let _ = take_datagram(mut us, relayed_from(0x20010db800000000, 2).view_of(), original(), 1)
+    assert vmac_of(us.table, other(), 1) == .Some(0x010203)
+    // after a minute without a word of it, it may
+    let _ = take_datagram(mut us, relayed_from(0x20010db800000000, 2).view_of(), original(), 61 * SECOND)
+    assert vmac_of(us.table, other(), 61 * SECOND) == .Some(0x0a0b0c)
+}
+
+test "forwarded frames do not push out the nodes that were heard" {
+    let us = node()
+    let _ = take_datagram(mut us, unicast_to_us().view_of(), other(), 0)
+    for i in 100u64..1200 { let _ = take_datagram(mut us, relayed_from(0x20010db800000000, i).view_of(), original(), 1) }
+    assert us.table.entries.len() == 1024
+    assert vmac_of(us.table, other(), 1) == .Some(0x010203)
+    // and a node that is heard itself still finds room
+    let _ = take_datagram(mut us, unicast_to_us().view_of(), original(), 2)
+    assert us.table.entries.len() == 1024
+    assert vmac_of(us.table, original(), 2) == .Some(0x010203)
+    assert vmac_of(us.table, other(), 2) == .Some(0x010203)
+}
+
+test "at most a hundred resolutions are answered in a second" {
+    let us = node()
+    let answered_ones: u64 = 0
+    for _ in 0..150 {
+        if take_datagram(mut us, b"\x82\x06\x00\x07\x01\x02\x03", other(), 5).reply is .Some(_) { answered_ones += 1 }
+    }
+    assert answered_ones == 100
+    assert take_datagram(mut us, b"\x82\x06\x00\x07\x01\x02\x03", other(), 5 + SECOND).reply is .Some(_)
+}
+
+test "a link-local original source from a relay on no known interface is dropped" {
+    let us = node()
+    assert take_datagram(mut us, relayed_from(0xfe80000000000000, 7).view_of(), other(), 0).datagram.is_none()
+    assert us.table.entries.is_empty()
+}
+
+test "a unicast that has no frame is not asked for" {
+    assert outbound6(node(), other(), b"\x81\x0a\x00\x07\x01\x04", 0) is .Nothing
+}

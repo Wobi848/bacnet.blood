@@ -56,6 +56,8 @@ for _ in $(seq 100); do
     sleep 0.1
 done
 [ -n "$server_link" ] || fail "veth1 got no link-local address"
+client_link=$(ip -6 -o addr show dev veth0 scope link | usable)
+[ -n "$client_link" ] || fail "veth0 got no link-local address"
 interface=$(ip -o link show veth0 | awk -F: '{ print $1; exit }')
 
 nsenter -t "$holder" -n env BACNET_IFACE=veth1 BACNET_BIP6_PORT=47808 timeout 90 "$stack6_server" 3001 Stack-3001 >"$work/stack6.log" 2>&1 &
@@ -92,6 +94,7 @@ $(diff "$work/four.columns" "$work/six-$how" | head -20)"
 }
 read_over global fd00:77::1
 read_over link-local "$server_link" "$interface"
+read_over link-local-bound "$server_link" "$interface" "$client_link"
 
 # nobody has this address: three resolutions of a second for each attempt, and then the client gives up
 started=$(date +%s)

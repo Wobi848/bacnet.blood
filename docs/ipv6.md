@@ -8,7 +8,8 @@ it came to be and what is still to come is in the [plan](ipv6-plan.md).
 fn find_over_ipv6() -> Vec<bacnet.Device> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let everyone = std.sys.SocketAddr.v6(bacnet.SITE_LOCAL_GROUP, 47808)
     let found: Vec<bacnet.Device> = []
-    provide { bacnet.Wire.Udp6(std.sys.Ipv6Addr.UNSPECIFIED, 47808, .None) } {
+    let here = std.sys.SocketAddr.v6(std.sys.Ipv6Addr.UNSPECIFIED, 47808)
+    provide { bacnet.Wire.Udp6(here, .None) } {
         found = bacnet.search(everyone, .Broadcast, 3_000_000_000)?
     }
     found
@@ -19,10 +20,10 @@ A device found is read with `Client` as over IPv4; one whose address you know, w
 
 ## The layer
 
-`Wire.Udp6(bind, port, vmac)`:
+`Wire.Udp6(bind, vmac)`:
 
-- `bind` is an address of this host, or `std.sys.Ipv6Addr.UNSPECIFIED` (`::`) for all of them. A link-local address
-  cannot be bound this way; take `::`.
+- `bind` is an address of this host with the port: a global one, a link-local one with its interface as the scope id,
+  or `std.sys.Ipv6Addr.UNSPECIFIED` (`::`) for all of them.
 - The socket is for IPv6 only. A program that wants IPv4 and IPv6 makes one layer and one client for each.
 - `vmac` is this node's virtual address (3 octets on the network). Give a number up to `0x3FFFFF`, as a device
   instance, that no other node has: a node with the same one is not heard. With `.None` it is a random number above
@@ -62,7 +63,10 @@ if it had been, so a client says `Error.NoAnswer`, after up to three seconds mor
 is not IPv6, and a unicast to a group, fail with an `IoError` of the kind `.Invalid` (the client says
 `Error.Unreachable`).
 
-Whoever is on the link can claim any address and any virtual address, as with IPv4.
+Nothing of this is proof of who a node is: whoever forges the address of a node can also claim its virtual address, so
+that what is sent to it gets lost for up to a minute. A forwarded frame needs no forged address, so what it says never
+replaces what the node said itself in the last minute. At most 100 resolutions are answered in a second, some of them to
+the address a forwarded one names.
 
 ## What does not work yet
 
@@ -71,7 +75,8 @@ Whoever is on the link can claim any address and any virtual address, as with IP
 - Registering as a foreign device (`Error.OutOfRange`) and reading the tables of a BBMD (nothing is sent, so
   `Error.NoAnswer`). The layer translates the frames of a BBMD, but no IPv6 BBMD was ever tried.
 - The command line reader takes no IPv6 addresses.
-- A [device](device.md) (`Server`) over this layer has not been tried.
+- A [device](device.md) (`Server`) over this layer has not been tried. The layer cannot tell a unicast frame that was sent
+  to a group from one that was sent to this host, so a server would answer, and take a write, from one too.
 
 ## What was tried
 

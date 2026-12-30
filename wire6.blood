@@ -19,22 +19,22 @@ priv struct Raw6 {
     priv octets: std.bytes.Bytes
 }
 
-/// BACnet/IPv6 on UDP, on `bind`:`port`, not shared with IPv4 or with another program. `bind` is an address of
-/// this host or `std.sys.Ipv6Addr.UNSPECIFIED`, which is what a host with link-local addresses only takes, and
-/// what it takes to hear a group (docs/ipv6.md: no group is joined).
+/// BACnet/IPv6 on UDP, on the address and port `bind`, not shared with IPv4 or with another program: an address of
+/// this host, a link-local one with its interface as the scope id, or `std.sys.Ipv6Addr.UNSPECIFIED` for all of them,
+/// which is what it takes to hear a group (docs/ipv6.md: no group is joined).
 ///
 /// `vmac` is the virtual address of this node, at most 0x3FFFFF as a device instance, and unique on the network:
-/// a node with the same one is not heard. With `.None` it is a random one. A larger one fails with an
-/// `std.sys.IoError` of the kind `.Invalid`.
+/// a node with the same one is not heard. With `.None` it is a random one. A larger one, and a `bind`
+/// that is not IPv6, fail with an `std.sys.IoError` of the kind `.Invalid`.
 ///
 /// Targets are IPv6 addresses; a link-local one, a group too, has the interface as its scope id. To a unicast
 /// address whose virtual address is not known `send` asks for it first and waits for the answer, three times one
 /// second; without an answer nothing is sent, and the caller hears nothing. What arrives meanwhile is kept, at
 /// most 64 datagrams, for `receive`. `send` fails with the kind `.Invalid`, and sends nothing, for a target that
 /// is not IPv6 and for a unicast to a group.
-pub layer Wire.Udp6(bind: std.sys.Ipv6Addr, port: u16, vmac: Option<u32>): Wire needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+pub layer Wire.Udp6(bind: std.sys.SocketAddr, vmac: Option<u32>): Wire needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let own: u32 = chosen_vmac(vmac)?
-    let socket: std.os.Fd = open_socket6(bind, port)?
+    let socket: std.os.Fd = open_socket6(bind)?
     defer std.sys.Net.close_quiet(move socket)
     let node: std.sync.Shared<std.sync.Mutex<Node6>> = shared_node(own)
     fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
@@ -62,11 +62,12 @@ priv fn chosen_vmac(given: Option<u32>) -> u32 needs { std.sys.Clock } fails { s
     own
 }
 
-priv fn open_socket6(address: std.sys.Ipv6Addr, port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn open_socket6(address: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    if !(address is .V6 { .. }) { fail std.sys.IoError { path: "not an address of BACnet/IPv6", kind: .Invalid } }
     let socket = std.sys.Net.socket(.V6, .Datagram)?
     errdefer std.sys.Net.close_quiet(move socket)
     std.sys.Net.set_v6_only(socket, true)?
-    std.sys.Net.bind(socket, std.sys.SocketAddr.v6(address, port))?
+    std.sys.Net.bind(socket, address)?
     socket
 }
 
@@ -80,15 +81,16 @@ priv fn resolve_and_send(socket: std.os.Fd, node: std.sync.Shared<std.sync.Mutex
         let _ = std.sys.Net.send_to(socket, to, question)?
         let end = std.sys.Clock.now().saturating_add(RESOLUTION_WAIT_NS)
         loop {
+            // the answer may have been read by a `receive` of another thread
+            if outbound_of(node, to, frame, std.sys.Clock.now()) is .Frame(translated) {
+                let _ = std.sys.Net.send_to(socket, to, translated.view_of())?
+                return
+            }
             let now = std.sys.Clock.now()
             if now >= end { break }
             let .Some(raw) = wait_raw(socket, end - now)? else { continue }
             if take_raw(socket, node, raw) is .Some(datagram) {
                 std.sync.Shared.with_mutex<Node6, ()>(node) { mut kept => keep_datagram(mut kept, datagram.clone()) }
-            }
-            if outbound_of(node, to, frame, std.sys.Clock.now()) is .Frame(translated) {
-                let _ = std.sys.Net.send_to(socket, to, translated.view_of())?
-                return
             }
         }
     }

@@ -38,7 +38,7 @@ What arrives (`parse_bip6`, `bip4_of`):
 
 The Forwarded-NPDU needs no IPv6 form of the 6-octet origin: the original address goes into `Datagram.from`. An
 original address that is a multicast group, in `::/96` (unspecified, loopback) or IPv4-mapped, or has port 0, is refused (in `04` too): no
-device is there. A link-local one gets the scope id of the datagram's sender.
+device is there. A link-local one gets the scope id of the datagram's sender, and without one is dropped.
 
 ## Virtual addresses (VMAC)
 
@@ -77,7 +77,7 @@ choose the interface of a multicast. Without joining:
   joined the group, so a search can find more on one host than on another.
 
 The way out is to ask Blood for `join_multicast_v6` (group, interface index) in `std.sys.Net`. The layer then joins the
-group of the first multicast it sends to, on the interface of its scope id: no new parameter, so no signature changes.
+group of the first multicast it sends to, on the interface of its scope id (or of the one in `bind`): no new parameter, so no signature changes.
 Until then the page of the feature says what is not heard. An `ffi` package of our own for `setsockopt`, like `serial`,
 would also work and is not planned.
 
@@ -103,7 +103,7 @@ Not changed: `Datagram`, `Device`, `Station` (a VMAC behind a router fits its oc
 The new layer. It cannot change once published:
 
 ```text
-Wire.Udp6(bind: std.sys.Ipv6Addr, port: u16, vmac: Option<u32>): Wire
+Wire.Udp6(bind: std.sys.SocketAddr, vmac: Option<u32>): Wire
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock }  fails { std.sys.IoError }
 ```
 
