@@ -1,0 +1,263 @@
+/// The stand-in hub: TLS 1.3, a WebSocket and the relaying of `hub_frames.blood`, for at most `MOST_NODES` nodes
+/// on 127.0.0.1, in one thread. **It demands no client certificate**, which every real hub does. It trusts no
+/// node, but it is test equipment and no hub to run.
+namespace sc_check
+
+priv const MOST_NODES: u64 = 4
+priv const LIFE_NS: u64 = 120_000_000_000
+priv const SUBPROTOCOL: str = "hub.bsc.bacnet.org"
+
+priv enum Stage {
+    Shaking { hs: tls.ServerHandshake }
+    Secured { session: tls.Session }
+    Gone
+}
+
+priv linear struct Node {
+    priv socket: std.os.Fd
+    priv stage: Stage
+    priv received: std.bytes.Bytes
+    priv plaintext: std.bytes.Bytes
+    priv out: std.bytes.Bytes
+    priv upgraded: bool
+    priv vmac: u64
+    priv done: bool
+}
+
+priv fn run_hub(port: str, certificate: str, key: str) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let cert_pem = std.sys.Fs.read(certificate)?
+    let key_pem = std.sys.Fs.read(key)?
+    let identity: Result<tls.ServerIdentity, tls.ServerConfigError> = try tls.ServerIdentity.from_pem(cert_pem.view_of(), key_pem.view_of(), [])
+    let .Ok(identity) = move identity else { return false }
+    let made: Result<tls.TlsServer, tls.ServerConfigError> = try tls.TlsServer.from_config(tls.ServerConfig { identities: [move identity], fallback: .Some(0) })
+    match move made {
+        .Ok(server) => {
+            let .Some(number) = number_of(port) else {
+                tls.TlsServer.close(move server)
+                return false
+            }
+            let listened: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, number), std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 8, v6_only: .None })
+            match move listened {
+                .Ok(listener) => serve_nodes(move server, move listener)
+                .Err(error) => {
+                    tls.TlsServer.close(move server)
+                    fail error.clone()
+                }
+            }
+        }
+        .Err(_) => false
+    }
+}
+
+priv fn number_of(port: str) -> Option<u16> {
+    let parsed: Option<u64> = try std.num.parse_u64(port)
+    let .Some(number) = parsed else { return .None }
+    if number > 0xffff { return .None }
+    .Some(number.to_u16())
+}
+
+/// Serves until the process is stopped, or for `LIFE_NS` when nobody stops it.
+priv fn serve_nodes(move server: tls.TlsServer, move listener: std.os.Fd) -> bool needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    std.sys.Stdio.eprintln("stand-in hub: demands no client certificate, which every real hub does")
+    let nodes: Vec<Node> = Vec.new_linear<Node>()
+    let mail: Vec<Mail> = []
+    let _nonblocking: Result<(), std.sys.IoError> = try std.sys.Net.set_nonblocking(listener, true)
+    let end = std.sys.Clock.now() + LIFE_NS
+    loop {
+        if std.sys.Clock.now() > end {
+            release_all(move server, move listener, move nodes)
+            break true
+        }
+        accept_one(server, listener, mut nodes)
+        let taken: Vec<u64> = []
+        let next: Vec<Node> = Vec.new_linear<Node>()
+        let found: Vec<Mail> = []
+        while !nodes.is_empty() {
+            let popped: Result<Node, std.NotFound> = try nodes.pop_linear()
+            match move popped {
+                .Ok(node) => {
+                    let one = move node
+                    work(mut one, mail, mut taken, mut found)
+                    if one.done { release_node(move one) } else { next.push_linear(move one) }
+                }
+                .Err(_) => {}
+            }
+        }
+        // empty by now
+        std.Vec.drain_with(std.mem.replace(mut nodes, move next), { move node => release_node(move node) })
+        mail = move found
+        std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+    }
+}
+
+priv fn release_all(move server: tls.TlsServer, move listener: std.os.Fd, move nodes: Vec<Node>) needs { std.sys.Net } {
+    std.Vec.drain_with(move nodes, { move node => release_node(move node) })
+    std.sys.Net.close_quiet(move listener)
+    tls.TlsServer.close(move server)
+}
+
+priv fn accept_one(server: tls.TlsServer, listener: std.os.Fd, mut nodes: Vec<Node>) needs { std.sys.Net, std.sys.Random } {
+    let accepted: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept_nonblocking(listener)
+    match move accepted {
+        .Ok(socket) => {
+            let seeded: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(32)
+            let set: Result<(), std.sys.IoError> = try std.sys.Net.set_nonblocking(socket, true)
+            if nodes.len() < MOST_NODES && set is .Ok(_) && seeded is .Ok(random) {
+                let seed: [u8; 32] = [0; 32]
+                for i in 0..32 { seed[i] = random[i] }
+                nodes.push_linear(Node { socket: move socket, stage: .Shaking { hs: server.handshake(seed) }, received: std.bytes.Bytes.new(), plaintext: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), upgraded: false, vmac: 0, done: false })
+            } else {
+                std.sys.Net.close_quiet(move socket)
+            }
+        }
+        .Err(_) => {}
+    }
+}
+
+priv fn release_node(move node: Node) needs { std.sys.Net } {
+    let Node { socket, stage, received, plaintext, out, upgraded, vmac, done } = move node
+    match move stage {
+        .Shaking { hs } => { let _ = (move hs).abort() }
+        .Secured { session } => (move session).abort()
+        .Gone => {}
+    }
+    std.sys.Net.close_quiet(move socket)
+}
+
+/// One round of a node: its mail, what it sent, and what goes back to it.
+priv fn work(mut node: Node, mail: [Mail], mut taken: Vec<u64>, mut found: Vec<Mail>) needs { std.sys.Stdio, std.sys.Net } {
+    if node.vmac != 0 { taken.push(node.vmac) }
+    for one in mail {
+        if node.vmac != 0 && one.from != node.vmac && (one.to == node.vmac || one.to == EVERY_NODE) {
+            send_message(mut node, one.message.view_of())
+        }
+    }
+    let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv(node.socket, mut node.received)
+    match got {
+        .Ok(count) => { if count == 0 { node.done = true } }
+        .Err(error) => { if error.kind != .WouldBlock { node.done = true } }
+    }
+    secure(mut node)
+    read_websocket(mut node, taken, mut found)
+    if node.out.is_empty() { return }
+    let sent: Result<(), std.sys.IoError> = try std.sys.Net.send(node.socket, node.out.view_of())
+    if sent is .Err(_) { node.done = true }
+    node.out.clear()
+}
+
+/// The TLS handshake, or the records that arrived.
+priv fn secure(mut node: Node) {
+    loop {
+        match move std.mem.replace(mut node.stage, .Gone) {
+            .Shaking { hs } => {
+                let got: Result<tls.ServerProgress, tls.Error> = try (move hs).step(mut node.received, mut node.out)
+                match move got {
+                    .Ok(.NeedMore { hs }) => {
+                        put_stage(mut node, .Shaking { hs: move hs })
+                        return
+                    }
+                    .Ok(.Established { session, .. }) => put_stage(mut node, .Secured { session: move session })
+                    .Err(_) => {
+                        node.done = true
+                        return
+                    }
+                }
+            }
+            .Secured { session } => {
+                let got: Result<tls.Opened, tls.Error> = try session.open(mut node.received, mut node.plaintext, mut node.out)
+                put_stage(mut node, .Secured { session: move session })
+                match got {
+                    .Ok(.Data) | .Ok(.Handled) => {}
+                    .Ok(.NeedMore) => return
+                    .Ok(.PeerClosed) | .Err(_) => {
+                        node.done = true
+                        return
+                    }
+                }
+            }
+            .Gone => return
+        }
+    }
+}
+
+priv fn put_stage(mut node: Node, move stage: Stage) {
+    match move std.mem.replace(mut node.stage, move stage) {
+        .Shaking { hs } => { let _ = (move hs).abort() }
+        .Secured { session } => (move session).abort()
+        .Gone => {}
+    }
+}
+
+priv fn seal(mut node: Node, plain_octets: [u8]) {
+    match move std.mem.replace(mut node.stage, .Gone) {
+        .Secured { session } => {
+            node.out.reserve(tls.sealed_len(plain_octets.len()))
+            let _ = session.seal(plain_octets, mut node.out)
+            put_stage(mut node, .Secured { session: move session })
+        }
+        other => put_stage(mut node, move other)
+    }
+}
+
+priv fn send_message(mut node: Node, message: [u8]) {
+    seal(mut node, http.ws_encode_frame(true, 2, message, .None).view_of())
+}
+
+priv fn drop_front(mut buffer: std.bytes.Bytes, count: u64) {
+    let rest: Vec<u8> = buffer.view_of()[count..buffer.len()].to_vec()
+    buffer.clear()
+    buffer.push_bytes(rest.view_of())
+}
+
+/// The upgrade first, then the frames.
+priv fn read_websocket(mut node: Node, taken: Vec<u64>, mut found: Vec<Mail>) needs { std.sys.Stdio } {
+    if !node.upgraded {
+        upgrade(mut node)
+        return
+    }
+    while !node.done {
+        match http.ws_decode_frame(node.plaintext.view_of(), 2048) {
+            .Incomplete => return
+            .Frame { frame, consumed } => {
+                drop_front(mut node.plaintext, consumed)
+                if frame.opcode == 2 {
+                    let answers: Vec<Vec<u8>> = []
+                    let before = node.vmac
+                    let vmac = node.vmac
+                    answer(frame.payload.view_of(), mut vmac, taken, mut answers, mut found)
+                    node.vmac = vmac
+                    if before == 0 && vmac != 0 { std.sys.Stdio.eprintln("stand-in hub: a node connected") }
+                    for message in answers { send_message(mut node, message.view_of()) }
+                } else if frame.opcode == 9 {
+                    seal(mut node, http.ws_encode_frame(true, 10, frame.payload.view_of(), .None).view_of())
+                } else if frame.opcode == 8 {
+                    seal(mut node, http.ws_encode_frame(true, 8, frame.payload.view_of(), .None).view_of())
+                    node.done = true
+                }
+            }
+            .TooLarge { .. } | .Malformed => node.done = true
+        }
+    }
+}
+
+priv fn upgrade(mut node: Node) {
+    if node.plaintext.len() > 4096 { node.done = true }
+    let read: Result<str, std.Malformed> = try std.text.from_utf8_slice(node.plaintext.view_of())
+    let .Ok(head) = read else { return }
+    if !head.contains("\r\n\r\n") { return }
+    let key = ""
+    let asked = false
+    for line in head.split("\r\n") {
+        let lower = std.text.ascii_lower_str(line)
+        if lower.starts_with("sec-websocket-key:") { key = line[18..line.len()].trim() }
+        if lower.starts_with("sec-websocket-protocol:") && line.contains(SUBPROTOCOL) { asked = true }
+    }
+    if key.is_empty() || !asked {
+        node.done = true
+        return
+    }
+    let reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\nSec-WebSocket-Protocol: $SUBPROTOCOL\r\n\r\n"
+    node.plaintext.clear()
+    node.upgraded = true
+    seal(mut node, std.bytes.of_str(reply).view_of())
+}

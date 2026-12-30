@@ -1,0 +1,134 @@
+/// `sc_check hub PORT CERT KEY`, `sc_check device HUB CA [FAILOVER]`, `sc_check client HUB CA [FAILOVER]` and
+/// `sc_check find HUB CA [FAILOVER]` (only the search), for tests/sc.sh. The device is instance 4321 with one analog value; the client searches, reads, writes and
+/// subscribes through the hub, waits for the hub to come back after the script restarted it, and asks again.
+namespace sc_check
+
+priv const INSTANCE: u32 = 4321
+priv const PRESENT_VALUE: u32 = 85
+priv const OBJECT_NAME: u32 = 77
+priv const SEARCH_NS: u64 = 1_000_000_000
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads } {
+    let args = std.os.args()
+    try {
+        let done: bool = if args.len() == 4 && args[0] == "hub" {
+            run_hub(args[1], args[2], args[3])?
+        } else if args.len() >= 3 && (args[0] == "device" || args[0] == "client" || args[0] == "find") {
+            let ca = std.sys.Fs.read(args[2])?
+            let failover: Option<str> = if args.len() > 3 { .Some(args[3].clone()) } else { .None }
+            let options = bacnet_sc.ScOptions { hub: args[1].clone(), failover, ca_pem: move ca, uuid: uuid_of(args[0] != "device"), connect_wait_ns: 3_000_000_000, heartbeat_ns: 2_000_000_000, reconnect_min_ns: 500_000_000, reconnect_max_ns: 1_000_000_000 }
+            if args[0] == "device" { run_device(options)? } else if args[0] == "client" { run_client(options)? } else { run_find(options)? }
+        } else {
+            std.sys.Stdio.eprintln("usage: sc_check hub PORT CERT KEY | device|client|find HUB CA [FAILOVER]")
+            false
+        }
+        if done { 0 } else { 1 }
+    } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("sc_check: ${std.sys.IoError { path, kind }}")
+            1 }
+        bacnet_sc.ScError.CertificateRefused => { std.sys.Stdio.eprintln("sc_check: no hub: CertificateRefused")
+            1 }
+        bacnet_sc.ScError.NotALoopbackHub => { std.sys.Stdio.eprintln("sc_check: no hub: NotALoopbackHub")
+            1 }
+        e => { std.sys.Stdio.eprintln("sc_check: the device refused or the question was wrong")
+            1 }
+    }
+}
+
+priv fn uuid_of(client: bool) -> [u8; 16] {
+    let uuid: [u8; 16] = [7; 16]
+    if client { uuid[0] = 1 }
+    uuid
+}
+
+priv fn run_device(options: bacnet_sc.ScOptions) -> bool needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads } fails { std.sys.IoError, bacnet_sc.ScError, bacnet.Error, bacnet.ObjectIdError } {
+    // a node of a hub has no address a program knows; the server only needs one that no node has
+    let nobody = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 1)
+    let server = bacnet.Server.new(bacnet.ServerOptions { instance: INSTANCE, name: "Behind a hub", vendor_identifier: 260, model_name: "sc_check", firmware_revision: "1", application_software_version: "1", address: nobody, broadcast: everyone() })?
+    defer bacnet.Server.close(move server)
+    server.add(bacnet.ServerObject { id: bacnet.ObjectId.new(2, 1)?, name: "Setpoint", present_value: .Real(21.5), units: 62, writable: true, lowest: .Some(15.0), highest: .Some(25.0) })?
+    provide { bacnet_sc.Sc(options) } {
+        server.announce()?
+        std.sys.Stdio.eprintln("sc_check: device connected")
+        let end = std.sys.Clock.now() + LIFE_NS
+        loop {
+            if std.sys.Clock.now() > end { break true }
+            // while the hub is away this fails; the layer connects again by itself
+            let served: Result<Option<bacnet.ServerWrite>, std.sys.IoError> = try server.serve(200_000_000)
+            if served is .Err(_) { std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 }) }
+        }
+    }
+}
+
+priv fn everyone() -> std.sys.SocketAddr { std.sys.SocketAddr.v4(bacnet.LIMITED_BROADCAST, 47808) }
+
+priv fn run_client(options: bacnet_sc.ScOptions) -> bool needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads } fails { std.sys.IoError, bacnet_sc.ScError, bacnet.Error, bacnet.ObjectIdError } {
+    provide { bacnet_sc.Sc(options) } {
+        let client = bacnet.Client.new()
+        let .Some(device) = find()? else {
+            std.sys.Stdio.eprintln("sc_check: device $INSTANCE was not found")
+            return false
+        }
+        std.sys.Stdio.write_out("ok: search finds device $INSTANCE through the hub\n")?
+        let setpoint = bacnet.ObjectId.new(2, 1)?
+        let name = client.read(device, setpoint, OBJECT_NAME, .None)?
+        let value = client.read(device, setpoint, PRESENT_VALUE, .None)?
+        if !(name.len() == 1 && name[0] is .Text(text) && text == "Setpoint" && value.len() == 1 && value[0] is .Real(x) && x == 21.5) { return false }
+        std.sys.Stdio.write_out("ok: read gives the name and the value\n")?
+        try {
+            client.subscribe_cov(device, setpoint, 1, 60, false)?
+        } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("sc_check: subscribe: ${std.sys.IoError { path, kind }}")
+                return false }
+            why => { std.sys.Stdio.eprintln("sc_check: subscribe: ${bacnet.Error.show(why)}")
+                return false }
+        }
+        let .Some(_) = client.next_cov(2_000_000_000)? else { return false }
+        let written = client.write(device, setpoint, PRESENT_VALUE, .None, [.Real(19.5)], .None)?
+        if written != .Accepted { return false }
+        let after = client.read(device, setpoint, PRESENT_VALUE, .None)?
+        if !(after.len() == 1 && after[0] is .Real(y) && y == 19.5) { return false }
+        std.sys.Stdio.write_out("ok: write is done and read back\n")?
+        let .Some(changed) = client.next_cov(2_000_000_000)? else { return false }
+        std.sys.Stdio.write_out("ok: the change is reported to the subscriber\n")?
+        // quiet for longer than the heartbeat of 2 s: the hub answers, the connection stays
+        std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000_000 })
+        let kept = client.read(device, setpoint, PRESENT_VALUE, .None)?
+        if kept.len() != 1 { return false }
+        std.sys.Stdio.write_out("ok: the connection is still there after heartbeats\n")?
+        std.sys.Stdio.write_out("waiting for the hub to go and come back\n")?
+        let gone = false
+        for _ in 0..100 {
+            let got: Result<Option<bacnet.Device>, std.sys.IoError> = try find()
+            match got {
+                .Err(_) => {
+                    gone = true
+                    std.sys.Clock.sleep(std.time.Duration { ns: 200_000_000 })
+                }
+                .Ok(found) => {
+                    if gone && found is .Some(_) {
+                        std.sys.Stdio.write_out("ok: both connect again after the hub was away\n")?
+                        return true
+                    }
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("sc_check: the hub did not go and come back (gone: $gone)")
+        false
+    }
+}
+
+priv fn run_find(options: bacnet_sc.ScOptions) -> bool needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads } fails { std.sys.IoError, bacnet_sc.ScError } {
+    provide { bacnet_sc.Sc(options) } {
+        let found = find()?
+        if found is .Some(_) { std.sys.Stdio.write_out("ok: search finds device $INSTANCE through the hub\n")? }
+        found.is_some()
+    }
+}
+
+priv fn find() -> Option<bacnet.Device> needs { bacnet.Wire } fails { std.sys.IoError } {
+    for device in bacnet.search(everyone(), .Broadcast, SEARCH_NS)? {
+        if device.id.instance() == INSTANCE { return .Some(device.clone()) }
+    }
+    .None
+}

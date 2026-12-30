@@ -46,6 +46,9 @@
 #
 #   tests/ipv6.sh      BACnet/IPv6 against the server of bacnet-stack built for IPv6 (optional)
 #
+#   tests/sc.sh        the package in sc/: its check, lint and tests, then BACnet/SC through a stand-in hub written
+#                      in Blood on loopback (no client certificates; no simulators)
+#
 # Each part writes a log of its own, shown in order when all are done; the run fails when a part does.
 # It takes about two minutes.
 #
@@ -72,6 +75,9 @@ $missing"
 export BACNET_READER=$root/bacnet_reader
 export BACNET_MSTP_CHECK=$root/mstp_check
 export BACNET_DEVICE=$root/bacnet_device
+(cd "$root/sc" && blood check >/dev/null && blood lint >/dev/null && blood test >/dev/null) || fail "the check of the package in sc/ failed"
+(cd "$root/sc" && blood build sc_check.main -o "$root/sc_check" >/dev/null) || fail "blood build failed"
+export BACNET_SC_CHECK=$root/sc_check
 
 log_dir=$(mktemp -d "${TMPDIR:-/tmp}/bacnet-blood-parts.XXXXXX")
 part_pids=()
@@ -82,7 +88,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets routers writes logs cov alarms schedules clock files managing backup serving serving_segments serving_alarms serving_schedules report mstp ipv6)
+parts=(devices subnets routers writes logs cov alarms schedules clock files managing backup serving serving_segments serving_alarms serving_schedules report mstp ipv6 sc)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

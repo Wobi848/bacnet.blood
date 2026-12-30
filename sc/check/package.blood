@@ -1,0 +1,14 @@
+// The program of tests/sc.sh: a stand-in hub on loopback, a device behind it and a client that asks the device.
+// It is test equipment. The hub demands no client certificate, which no real hub does.
+Package {
+    name: "sc_check"
+    version: "0.7.0"
+    entry: "sc_check.main"
+    caps: [.Fs, .Net, .Clock, .Process, .Random, .Scheduler, .Stdio, .Env]
+    deps: [
+        Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.7.0" }, caps: [.Net, .Clock] },
+        Dep { name: "bacnet_sc", source: .Path { path: ".." }, caps: [.Fs, .Net, .Clock, .Process, .Random, .Scheduler] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+    ]
+}
