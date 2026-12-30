@@ -52,7 +52,7 @@ priv fn watch_object(address: str, object: str, property: Option<str>, increment
     // before the subscription: from here on Ctrl-C ends the watching and no longer kills the program
     let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer std.sys.Signals.close(move signals)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     try {
         subscribe(mut client, device, watch)?

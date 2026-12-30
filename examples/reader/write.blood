@@ -145,7 +145,7 @@ priv fn release_property(address: str, object: str, priority: Option<u8>, yes: b
 /// Reads the property, says what would be written, and writes it when `yes`; then reads it again.
 priv fn carry_out(plan: Plan, address: str, yes: bool, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
     let target = address_of(address, port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let .Some(before) = current_value(mut client, device, plan)? else { fail Refusal { reason: "the property holds no single value now; this command writes only a property that holds one" } }
     let .Some(value) = value_of(plan, before) else { fail Refusal { reason: "the value does not fit: the property holds ${kind_of(before)} now (${before.show()}), and only a real, a double, an unsigned, a signed, an enumerated, a boolean (true or false), a bit string (as 0 and 1) or a text is written by this command" } }

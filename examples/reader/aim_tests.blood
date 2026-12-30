@@ -1,0 +1,66 @@
+namespace bacnet_reader
+
+/// Why a command cannot go over the trunk as station `own`, or "ok".
+fn over_trunk(args: Vec<str>) -> str {
+    try {
+        let command = cli.parse<Command>(args)?
+        check_on_trunk(command, 6)?
+        "ok"
+    } catch {
+        Refusal { reason } => reason
+        usage => "usage: ${usage.code}"
+    }
+}
+
+test "ADDRESS is the number of another station, never the broadcast" {
+    assert over_trunk(["read", "5"]) == "ok"
+    assert over_trunk(["read", "0"]) == "ok"
+    assert over_trunk(["read", "254"]) == "ok"
+    assert over_trunk(["scan"]) == "ok"
+    let wrong: Vec<str> = ["10.0.0.7", "fd00::7", "256", "five", "+5", ""]
+    for text in wrong { assert over_trunk(["read", text.clone()]).starts_with("over MS/TP, ADDRESS is the number of a station") }
+    assert over_trunk(["read", "6"]).starts_with("station 6 is this program")
+    let writing: Vec<Vec<str>> = [["write", "255", "analog-value,1", "2", "--yes"], ["release", "255", "analog-value,1", "--priority", "8", "--yes"], ["write-many", "255", "analog-value,1=2", "--yes"], ["clock", "255", "--set", "2026-11-02 06:00", "--yes"], ["restart", "255", "coldstart", "--yes"]]
+    for line in writing { assert over_trunk(line.clone()).starts_with("station 255 is the broadcast") }
+}
+
+test "a command that would change something says where it would go, unless --yes says to do it" {
+    assert asked(["write", "5", "analog-value,1", "2"]) == .Some(5)
+    assert asked(["release", "5", "analog-value,1", "--priority", "8"]) == .Some(5)
+    assert asked(["wake", "7"]) == .Some(7)
+    assert asked(["object", "delete", "8", "analog-value,1"]) == .Some(8)
+    assert asked(["list", "add", "9", "notification-class,1", "recipient-list", "x"]) == .Some(9)
+    assert asked(["backup", "save", "4", "--output", "f"]) == .Some(4)
+    assert asked(["clock", "5", "--set", "2026-11-02 06:00"]) == .Some(5)
+    assert asked(["clock", "5"]).is_none()
+    assert asked(["read", "5"]).is_none()
+    assert asked(["write", "5", "analog-value,1", "2", "--yes"]).is_none()
+    assert asking_line(5, "/dev/x") == "bacnet_reader: without --yes nothing is changed; shall this go to station 5 on /dev/x? Add --yes to do it."
+}
+
+fn asked(args: Vec<str>) -> Option<u8> {
+    try {
+        let command = cli.parse<Command>(args)?
+        asks_about(command)
+    } catch {
+        // a line that is no command: never what a test expects
+        usage => .Some(if usage.code == 0 { 254 } else { 255 })
+    }
+}
+
+fn refused_over_ip(args: Vec<str>) -> bool {
+    try {
+        let _ = medium_of(cli.parse<Command>(args)?)?
+        false
+    } catch {
+        Refusal { reason } => reason.len() > 0
+        std.Malformed { .. } => true
+        usage => usage.code != 0
+    }
+}
+
+test "over IP a bare number is no address" {
+    let lines: Vec<Vec<str>> = [["read", "5"], ["scan", "5"], ["scan", "--target", "5"], ["bbmd", "5"], ["read", "10.0.0.7", "--bind", "5"], ["write", "255", "analog-value,1", "2", "--yes"]]
+    for line in lines { assert refused_over_ip(line.clone()) }
+    assert !refused_over_ip(["read", "10.0.0.7"])
+}

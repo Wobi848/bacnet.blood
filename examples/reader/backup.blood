@@ -10,7 +10,7 @@ priv fn backup_command(link: Link, output: str, overwrite: bool, password: Optio
     // before the device is put into backup mode
     if !overwrite && is_there(output) { return complain("$output is there already; --overwrite replaces it") }
     let target = address_of(link.address, link.port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     write_row(["will back up", link.address.clone(), device.id.show()])?
     if !yes {
@@ -40,7 +40,7 @@ priv fn restore_command(link: Link, input: str, password: Option<str>, other_dev
     }
     let .Ok(backup) = try bacnet.Backup.decode(octets.view_of()) else { return complain("$input is not a backup, or a damaged one") }
     let target = address_of(link.address, link.port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     write_row(["backup of", backup.device.show(), "vendor ${backup.vendor}", backup.model.clone()])?
     write_row(["will restore into", link.address.clone(), device.id.show(), "${backup.files.len()} files"])?

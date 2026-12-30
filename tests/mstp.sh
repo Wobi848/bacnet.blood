@@ -16,11 +16,16 @@
 #            router-mstp is a second station with a device behind it, its mstpcap records the trunk, and no frame
 #            in the record is bad
 #
+#   reader   bacnet_reader (examples/reader) with --mstp as station 6: scan, read compared with bacnetio, a write
+#            only with --yes and its release, watch ended by Ctrl-C; a wrong port, a trunk without anyone and a
+#            taken address end with a plain error; so does a port that goes away during a watch
+#
 # The parts run at the same time, each with its own simulator. Everything runs in a network namespace of its own.
 #
 # Usage: tests/mstp.sh
 #   BACNET_SIMULATORS=DIR     bacnetio and examples/simulated_mstp, built (tests/lib.sh)
 #   BACNET_MSTP_CHECK=FILE    the built example
+#   BACNET_READER=FILE        the built bacnet_reader
 #   BACNET_STACK=DIR          bacnet-stack: its bin/mstpcap, bin/router-mstp and bin/bacserv are used
 set -eu
 
@@ -28,6 +33,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=tests/lib.sh
 . "$root/tests/lib.sh"
 check=${BACNET_MSTP_CHECK:-$root/mstp_check}
+reader=${BACNET_READER:-$root/bacnet_reader}
 simulator=$simulators/$mstp_simulator_program
 speed=38400
 speeds=(9600 38400 76800 115200)
@@ -35,6 +41,7 @@ speeds=(9600 38400 76800 115200)
 [ -x "$simulator" ] || fail "$simulator is missing; build it in bacnetio (cargo build --example simulated_mstp)"
 [ -x "$simulators/bacnetio" ] || fail "$simulators/bacnetio is missing; build the bacnetio simulators first"
 require_tools unshare nsenter ip socat stty awk
+[ -x "$reader" ] || fail "$reader is missing; run tests/simulators.sh, which builds it"
 [ -x "$check" ] || fail "$check is missing; run tests/simulators.sh, which builds it"
 enter_namespace "$@"
 start_work_dir
@@ -188,6 +195,88 @@ part_speeds() {
     echo "ok: search and read with the station at 76800 and 115200 baud"
 }
 
+# on_trunk ARGUMENTS...: bacnet_reader as station 6 of the simulator's trunk; standard output in `found`, standard
+# error in $work/reader.err.
+on_trunk() {
+    found=$(timeout 40 "$reader" "$@" --mstp "$simulated" --baud "$speed" --station 6 2>"$work/reader.err") \
+        || fail "bacnet_reader $* over MS/TP failed: $(cat "$work/reader.err")"
+}
+
+# refused WHAT ARGUMENTS...: bacnet_reader ends with status 1 and one line with WHAT on standard error.
+refused() {
+    local what=$1 status=0
+    shift
+    timeout 40 "$reader" "$@" >"$work/refused.out" 2>"$work/refused.err" || status=$?
+    [ "$status" -eq 1 ] && [ "$(wc -l <"$work/refused.err")" -eq 1 ] && grep -qF -- "$what" "$work/refused.err" \
+        || fail "bacnet_reader $* ended with status $status and said: $(cat "$work/refused.err")"
+}
+
+part_reader() {
+    start_simulator reader
+    on_trunk scan
+    [ "$(field 2005 3)" = 5 ] || fail "scan over MS/TP shows: $found"
+    echo "ok: scan --mstp finds the device of the trunk at its station"
+
+    on_trunk read 5
+    local listed=$found kind word theirs
+    for word in analog-input analog-output; do
+        kind="Analog ${word#analog-}"
+        theirs=$(reference reader "$kind")
+        found=$listed
+        [ "$(field "$word 1	" 2)" = "${theirs%	*}" ] || fail "$word 1 is named '$(field "$word 1	" 2)', bacnetio says '${theirs%	*}'"
+        same_number "$(field "$word 1	" 3)" "${theirs#*	}" || fail "$word 1 is $(field "$word 1	" 3), bacnetio says ${theirs#*	}"
+    done
+    echo "ok: read --mstp lists what bacnetio reads"
+
+    on_trunk write 5 analog-output,1 42 --priority 8
+    grep -qF "shall this go to station 5 on $simulated?" "$work/reader.err" || fail "the question does not name station and port: $(cat "$work/reader.err")"
+    theirs=$(reference dry "Analog output")
+    same_number "${theirs#*	}" 0 || fail "without --yes the value became ${theirs#*	}"
+    on_trunk write 5 analog-output,1 42 --priority 8 --yes
+    theirs=$(reference written_by_reader "Analog output")
+    same_number "${theirs#*	}" 42 || fail "bacnetio reads ${theirs#*	} after the write of 42: $found"
+    on_trunk release 5 analog-output,1 --priority 8 --yes
+    theirs=$(reference released_by_reader "Analog output")
+    same_number "${theirs#*	}" 0 || fail "bacnetio reads ${theirs#*	} after the release: $found"
+    echo "ok: write --mstp asks without --yes, writes and releases with it"
+
+    on_trunk watch 5 analog-input,1 --seconds 2
+    grep -q "subscription cancelled" "$work/reader.err" || fail "watch did not cancel: $(cat "$work/reader.err")"
+    timeout -k 10 -s INT 6 "$reader" watch 5 analog-input,1 --mstp "$simulated" --station 6 >"$work/watch.out" 2>"$work/watch.err" || true
+    grep -q "subscription cancelled" "$work/watch.err" || fail "Ctrl-C did not end watch with a cancel: $(cat "$work/watch.err")"
+    echo "ok: watch --mstp cancels its subscription, also at Ctrl-C"
+
+    refused "cannot open the serial port $work/no-port: there is no such port" scan --mstp "$work/no-port" --station 6
+    : >"$work/a-file"
+    refused "it is not a serial port" read 5 --mstp "$work/a-file" --station 6
+    pair lonely
+    refused "nobody else is heard on $work/lonely" read 5 --mstp "$work/lonely" --station 6
+    refused "has the address 5" read 7 --mstp "$simulated" --station 5
+    echo "ok: a wrong port, an empty trunk and a taken address end with one plain sentence"
+}
+
+part_reader_unplug() {
+    start_simulator reader_unplug
+    set_other_side
+    pair reader_plug
+    local cable=$pair_pid program status=0
+    hub reader_unplug quiet "$work/reader_plug.bus" "$simulated"
+    timeout 60 "$reader" watch 5 analog-input,1 --seconds 50 --mstp "$work/reader_plug" --station 6 \
+        >"$work/reader_unplug.out" 2>"$work/reader_unplug.err" &
+    program=$!
+    remember_pid "$program"
+    for _ in $(seq 200); do
+        [ -s "$work/reader_unplug.out" ] && break
+        sleep 0.1
+    done
+    [ -s "$work/reader_unplug.out" ] || fail "watch showed nothing: $(cat "$work/reader_unplug.err")"
+    kill "$cable"
+    wait "$program" || status=$?
+    [ "$status" -eq 1 ] && grep -qF "the serial port $work/reader_plug is gone" "$work/reader_unplug.err" \
+        || fail "after the port went away watch ended with status $status: $(cat "$work/reader_unplug.err")"
+    echo "ok: watch --mstp says that the port is gone when it goes away"
+}
+
 part_others() {
     local index
     local speed_pids=()
@@ -264,7 +353,7 @@ others_at() {
     echo "ok: mstpcap records the three stations and no bad frame at $speed baud"
 }
 
-parts=(values pause echo unplug speeds others)
+parts=(values pause echo unplug speeds reader reader_unplug others)
 part_pids=()
 for part in "${parts[@]}"; do
     (

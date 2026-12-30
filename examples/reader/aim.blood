@@ -1,0 +1,72 @@
+/// Whom a command talks to and whether it would change something there: what `--mstp` has to check and to say.
+namespace bacnet_reader
+
+priv struct Aim {
+    /// The ADDRESS; `.None` for a command that searches.
+    priv address: Option<str>
+    /// The command changes something and was given without `--yes`, so it only says what it would do.
+    priv asks: bool
+}
+
+priv fn talks_to(address: str) -> Aim {
+    Aim { address: .Some(address.clone()), asks: false }
+}
+
+priv fn changes(address: str, yes: bool) -> Aim {
+    Aim { address: .Some(address.clone()), asks: !yes }
+}
+
+priv fn aim_of(command: Command) -> Aim {
+    match command {
+        .Scan { .. } => Aim { address: .None, asks: false }
+        .Routers { .. } => Aim { address: .None, asks: false }
+        .Find { .. } => Aim { address: .None, asks: false }
+        .Bbmd { address, .. } => talks_to(address)
+        .Write { address, yes, .. } => changes(address, yes)
+        .WriteMany { address, yes, .. } => changes(address, yes)
+        .Release { address, yes, .. } => changes(address, yes)
+        .Clock { address, set, set_utc, yes, .. } => if set is .Some(_) || set_utc is .Some(_) { changes(address, yes) } else { talks_to(address) }
+        .Trend { address, .. } => talks_to(address)
+        .Schedule { address, .. } => talks_to(address)
+        .ScheduleDay { address, yes, .. } => changes(address, yes)
+        .ScheduleException { address, yes, .. } => changes(address, yes)
+        .CalendarDates { address, yes, .. } => changes(address, yes)
+        .Watch { address, .. } => talks_to(address)
+        .Alarms { address, .. } => talks_to(address)
+        .Events { address, .. } => talks_to(address)
+        .Acknowledge { address, yes, .. } => changes(address, yes)
+        .File { address, .. } => talks_to(address)
+        .WriteFile { address, yes, .. } => changes(address, yes)
+        .Backup(.Save { address, yes, .. }) => changes(address, yes)
+        .Backup(.Restore { address, yes, .. }) => changes(address, yes)
+        .Restart { address, yes, .. } => changes(address, yes)
+        .Silence { address, yes, .. } => changes(address, yes)
+        .Wake { address, yes, .. } => changes(address, yes)
+        .Object(.Create { address, yes, .. }) => changes(address, yes)
+        .Object(.Delete { address, yes, .. }) => changes(address, yes)
+        .List(.Add { address, yes, .. }) => changes(address, yes)
+        .List(.Remove { address, yes, .. }) => changes(address, yes)
+        .Read { address, .. } => talks_to(address)
+    }
+}
+
+/// Refuses an ADDRESS that is not one station of the trunk other than `own`: never the broadcast, so that nothing is
+/// written to all of them.
+priv fn check_on_trunk(command: Command, own: u8) fails { Refusal } {
+    let .Some(text) = aim_of(command).address else { return }
+    let .Some(station) = station_number(text) else { fail Refusal { reason: "over MS/TP, ADDRESS is the number of a station, 0 to 254" } }
+    if station == bacnet_mstp.BROADCAST { fail Refusal { reason: "station 255 is the broadcast of the trunk: ADDRESS names one station, 0 to 254" } }
+    if station == own { fail Refusal { reason: "station $own is this program (--station); ADDRESS names another one" } }
+}
+
+/// The station that a command without `--yes` asks about.
+priv fn asks_about(command: Command) -> Option<u8> {
+    let aim = aim_of(command)
+    if !aim.asks { return .None }
+    let .Some(text) = aim.address else { return .None }
+    station_number(text)
+}
+
+priv fn asking_line(station: u8, path: str) -> str {
+    "bacnet_reader: without --yes nothing is changed; shall this go to station $station on $path? Add --yes to do it."
+}

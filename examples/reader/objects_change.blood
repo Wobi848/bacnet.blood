@@ -46,7 +46,7 @@ priv fn create_object_command(link: Link, object: str, items: Vec<str>, yes: boo
         initial.push(value)
     }
     let target = address_of(link.address, link.port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let what = match asked {
         .OfType(_) => "a new object of the type $object"
@@ -79,7 +79,7 @@ priv fn create_object_command(link: Link, object: str, items: Vec<str>, yes: boo
 priv fn delete_object_command(link: Link, object: str, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let .Some(id) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example analog-value,5 or 2,5") }
     let target = address_of(link.address, link.port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     write_row(["will delete", link.address.clone(), id.show()])?
     if !yes {

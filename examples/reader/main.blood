@@ -1,10 +1,9 @@
-/// A small BACnet reader for the terminal, over IPv4 and IPv6 (`medium.blood`): finds devices and lists a device's objects.
+/// A small BACnet reader for the terminal: finds devices and lists their objects, over IPv4, IPv6 and MS/TP.
 namespace bacnet_reader
-
-const NANOS_PER_SECOND: u64 = 1_000_000_000
 
 /// Finds BACnet devices (over IPv4, or over IPv6 for an IPv6 ADDRESS, such as fe80::1%2) and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates`, `write-file`, `backup save`, `backup restore`, `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove` are told to, and only with `--yes`.
 @derive(cli.Command)
+@cli.Command(after_help: "Over MS/TP (RS-485): --mstp PORT --station N [--baud N (38400)] [--echo] with any command; ADDRESS is then a station (0 to 254).")
 pub enum Command {
     /// List the devices that answer a bacnet.search
     Scan {
@@ -88,7 +87,7 @@ pub enum Command {
     }
     /// Write a value to a property of an object (read first: the value takes the type of what is there); writes only with --yes
     Write {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The object: TYPE,INSTANCE with the type as a name (analog-value,5) or a number (2,5)")
         object: str
@@ -107,7 +106,7 @@ pub enum Command {
     }
     /// Write several values to one device in one request (WritePropertyMultiple); writes only with --yes
     WriteMany {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "What to write, one or more of OBJECT=VALUE or OBJECT/PROPERTY=VALUE, for example analog-output,1=50 or analog-value,2/relinquish-default=21.5; null as the value releases the --priority")
         writes: Vec<str>
@@ -122,7 +121,7 @@ pub enum Command {
     }
     /// Take back a value written to the present value at a priority (writes Null there); writes only with --yes
     Release {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The object: TYPE,INSTANCE with the type as a name (analog-value,5) or a number (2,5)")
         object: str
@@ -137,7 +136,7 @@ pub enum Command {
     }
     /// Show the clock of a device; with --set (its own time) or --set-utc and --yes, send it a time (an unconfirmed service: read back, nothing is answered)
     Clock {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(help: "The device's own local date and time to send, \"2026-11-02 06:00\"; never taken from this machine's clock")
         set: Option<str>
@@ -152,7 +151,7 @@ pub enum Command {
     }
     /// List the records of a Trend Log, Trend Log Multiple or Event Log object, the oldest first
     Trend {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The log: TYPE,INSTANCE with the type as a name (trend-log,1, trend-log-multiple,1) or a number (20,1)")
         object: str
@@ -165,7 +164,7 @@ pub enum Command {
     }
     /// Show a Schedule object (its week, its exceptions and its value now, in words) or a Calendar (its dates); nothing is written
     Schedule {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The schedule: TYPE,INSTANCE with the type as a name (schedule,1) or a number (17,1); a calendar (calendar,1) shows its dates")
         object: str
@@ -178,7 +177,7 @@ pub enum Command {
     }
     /// Set one day of a schedule's week (the changes of the day, read and shown first); writes only with --yes
     ScheduleDay {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The schedule: TYPE,INSTANCE with the type as a name (schedule,1) or a number (17,1)")
         object: str
@@ -195,7 +194,7 @@ pub enum Command {
     }
     /// Add an exception to a schedule, or replace one that is there (--position); writes only with --yes
     ScheduleException {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The schedule: TYPE,INSTANCE with the type as a name (schedule,1) or a number (17,1)")
         object: str
@@ -218,7 +217,7 @@ pub enum Command {
     }
     /// Set the dates of a Calendar (all of them: the list is replaced, shown before and after); writes only with --yes
     CalendarDates {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The calendar: TYPE,INSTANCE with the type as a name (calendar,1) or a number (6,1)")
         object: str
@@ -233,7 +232,7 @@ pub enum Command {
     }
     /// Follow the changes of one object (SubscribeCOV), or of one property of it (--property), until --seconds pass or Ctrl-C, then cancel the subscription
     Watch {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The object: TYPE,INSTANCE with the type as a name (analog-input,1) or a number (0,1)")
         object: str
@@ -254,7 +253,7 @@ pub enum Command {
     }
     /// List the objects of a device that are in an alarm or have an alarm to acknowledge: state, since when, acknowledged or not, name
     Alarms {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(help: "Own address to send from", default: "0.0.0.0")
         bind: str
@@ -263,7 +262,7 @@ pub enum Command {
     }
     /// Listen for the event notifications that a device sends to this address, for --seconds. The device has to have this address in its recipient list: this does not put it there
     Events {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(help: "The process identifier of the device's recipient entry for this address")
         process: Option<u32>
@@ -276,7 +275,7 @@ pub enum Command {
     }
     /// Acknowledge a transition of an alarm, in the name given with --name; sends only with --yes
     Acknowledge {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The object: TYPE,INSTANCE with the type as a name (analog-input,1) or a number (0,1)")
         object: str
@@ -295,7 +294,7 @@ pub enum Command {
     }
     /// Read the file of a File object into --output or to standard output (AtomicReadFile); the records of a record file each end with a line break
     File {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The object: file,INSTANCE or 10,INSTANCE")
         object: str
@@ -312,7 +311,7 @@ pub enum Command {
     }
     /// Write a local file into the file of a File object (AtomicWriteFile); each line is one record of a record file; writes only with --yes
     WriteFile {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "The object: file,INSTANCE or 10,INSTANCE")
         object: str
@@ -335,7 +334,7 @@ pub enum Command {
     Backup(BackupCommand)
     /// Restart one device (ReinitializeDevice); sends only with --yes
     Restart {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(positional: true, help: "coldstart or warmstart")
         kind: str
@@ -350,7 +349,7 @@ pub enum Command {
     }
     /// Silence one device for a time (DeviceCommunicationControl): it sends nothing of its own; sends only with --yes
     Silence {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(help: "How long, 1 to 65535 minutes; required, after it the device talks again")
         minutes: Option<u16>
@@ -367,7 +366,7 @@ pub enum Command {
     }
     /// Let a silenced device communicate again; sends only with --yes
     Wake {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(help: "The password the device asks for, 1 to 20 characters; it is sent unencrypted")
         password: Option<str>
@@ -384,7 +383,7 @@ pub enum Command {
     List(ListCommand)
     /// List the objects of the device at an address, with name and present value
     Read {
-        @cli.Command(positional: true, help: "IP address of the device")
+        @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
         address: str
         @cli.Command(help: "Own address to send from", default: "0.0.0.0")
         bind: str

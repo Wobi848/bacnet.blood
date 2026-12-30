@@ -15,7 +15,7 @@ priv fn event_row(event: bacnet.EventNotification) -> Vec<str> {
 priv fn listen_for_events(address: str, process: u32, seconds: u64, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     if seconds == 0 || seconds > MAX_WAIT_SECONDS { return complain("--seconds is 1 to $MAX_WAIT_SECONDS") }
     let target = address_of(address, port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     // the device is named by its address alone: it names itself in what it sends
     client.accept_events(bacnet.Device { id: bacnet.ANY_DEVICE, address: target, station: .None, max_apdu: .None }, process)
     let end = std.sys.Clock.now().saturating_add(seconds * NANOS_PER_SECOND)

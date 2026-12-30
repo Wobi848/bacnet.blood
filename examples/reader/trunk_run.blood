@@ -1,0 +1,71 @@
+/// A command over an MS/TP trunk: the station of `bacnet_mstp` on the serial port provides the `bacnet.Wire`, the
+/// command starts when it is in the ring, and why it cannot be is said in words.
+namespace bacnet_reader
+
+/// The longest wait for the ring: every address without a station costs some 30 ms to poll.
+priv const JOIN_WAIT_NS: u64 = 10_000_000_000
+
+priv fn join_problem(state: bacnet_mstp.TrunkState, trunk: Trunk) -> str {
+    if state == .AddressInUse { return "another station on ${trunk.path} has the address ${trunk.station}: choose another --station (or, when the adapter gives back what it sends, add --echo)" }
+    if state == .NoOtherStation { return "nobody else is heard on ${trunk.path} at ${trunk.baud} baud: check --baud, the wiring and that the trunk has a device" }
+    "the station did not get into the ring on ${trunk.path} at ${trunk.baud} baud: check --baud and the wiring"
+}
+
+priv fn port_problem(kind: std.sys.IoKind, path: str) -> str {
+    if kind is .UnexpectedEof || kind is .BrokenPipe { return "the serial port $path is gone" }
+    if kind is .WouldBlock { return "the serial port $path takes nothing" }
+    let why = if kind is .NotFound {
+        "there is no such port"
+    } else if kind is .Denied {
+        "not allowed (on Linux the user needs the group dialout or uucp)"
+    } else if kind is .Invalid {
+        "its driver does not take this --baud"
+    } else if kind is .Other { code } && code == std.os.EBUSY {
+        "another program has it"
+    } else if kind is .Other { code } && code == std.os.ENOTTY {
+        "it is not a serial port"
+    } else {
+        return "the serial port $path failed: $kind"
+    }
+    "cannot open the serial port $path: $why"
+}
+
+/// Runs `command` as a station of the trunk; returns the exit code. Refused before the port is opened when the
+/// ADDRESS does not fit a trunk.
+priv fn run_on_trunk(trunk: Trunk, move command: Command) -> u8 needs { serial.System, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Fs, std.sys.Threads } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
+    check_on_trunk(command, trunk.station)?
+    if asks_about(command) is .Some(station) { std.sys.Stdio.eprintln(asking_line(station, trunk.path)) }
+    let monitor = bacnet_mstp.Monitor.new()
+    defer monitor.release()
+    try {
+        if command is .Watch { .. } { watch_as_station(trunk, monitor, move command)? } else { as_station(trunk, monitor, move command)? }
+    } catch {
+        std.sys.IoError { path, kind } => {
+            if kind is .Other { code } && code == std.os.EADDRINUSE { return complain(join_problem(.AddressInUse, trunk)) }
+            // the faults of the port carry its path; a station whose thread ended is a broken pipe
+            if path == trunk.path || kind is .BrokenPipe { return complain(port_problem(kind, path)) }
+            fail std.sys.IoError { path, kind }
+        }
+        bacnet.Error.NoAnswer => complain("station does not answer: no reply after ${bacnet.Options.default().attempts} tries; check the number of the station and the trunk")
+        bacnet_mstp.BadSettings.Address | bacnet_mstp.BadSettings.Baud | bacnet_mstp.BadSettings.MaxMaster | bacnet_mstp.BadSettings.MaxInfoFrames => complain("--station or --baud is out of range")
+        _ => ?
+    }
+}
+
+priv fn as_station(trunk: Trunk, monitor: view bacnet_mstp.Monitor, move command: Command) -> u8 needs { serial.System, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Fs, std.sys.Threads } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal, bacnet_mstp.BadSettings } {
+    let settings = bacnet_mstp.Settings { address: trunk.station, baud: trunk.baud }
+    let options = bacnet_mstp.StationOptions { echo: trunk.echo }
+    provide { bacnet_mstp.Mstp(bacnet_mstp.Port.serial(trunk.path, trunk.baud), settings, options, monitor) } {
+        let state = monitor.wait_joined(JOIN_WAIT_NS)
+        if state != .Joined { return complain(join_problem(state, trunk)) }
+        run_command(move command)?
+    }
+}
+
+/// `watch` ends at Ctrl-C by cancelling its subscription, so the signals are held back before the station's thread
+/// exists: it inherits that, else a signal would end the program in it.
+priv fn watch_as_station(trunk: Trunk, monitor: view bacnet_mstp.Monitor, move command: Command) -> u8 needs { serial.System, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Fs, std.sys.Threads } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal, bacnet_mstp.BadSettings } {
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer std.sys.Signals.close(move signals)?
+    as_station(trunk, monitor, move command)?
+}

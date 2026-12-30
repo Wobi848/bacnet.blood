@@ -2,8 +2,37 @@
 /// interface follows a `%` (`fe80::1%2`; `ip link` lists the numbers).
 namespace bacnet_reader
 
-/// An address as it is typed, without a port.
+/// The ADDRESS of a command: with `--mstp` the number of a station (0 to 255, the last one is the broadcast),
+/// else an IP address as it is typed. A number is never an address of IP (`medium.blood` refuses it there).
 priv fn address_of(text: str, port: u16) -> std.sys.SocketAddr fails { std.Malformed } {
+    if station_number(text) is .Some(station) { return bacnet_mstp.address_of(station) }
+    ip_address_of(text, port)?
+}
+
+/// The number of a station as it is typed: digits only, at most 255.
+priv fn station_number(text: str) -> Option<u8> {
+    if text.len() == 0 || text.len() > 3 { return .None }
+    for character in std.text.chars(text) {
+        if character < std.text.Char(0x30) || character > std.text.Char(0x39) { return .None }
+    }
+    let number: Option<u64> = try std.text.parse_u64(text)
+    if number is .Some(value) && value <= 255 { .Some(value.to_u8()) } else { .None }
+}
+
+/// Whether the address names a station of an MS/TP trunk (`bacnet_mstp.address_of`): no host has an address 0.0.0.x.
+priv fn is_station_address(address: std.sys.SocketAddr) -> bool {
+    let .V4 { ip, .. } = address else { return false }
+    ip.addr <= 255
+}
+
+/// An address of a device as a line of the output shows it: a station by its number.
+priv fn device_text(address: std.sys.SocketAddr) -> str {
+    if is_station_address(address) { return "${bacnet_mstp.station_of(address)}" }
+    host_text(address)
+}
+
+/// An IP address as it is typed, without a port.
+priv fn ip_address_of(text: str, port: u16) -> std.sys.SocketAddr fails { std.Malformed } {
     if !std.text.contains(text, ":") { return std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(text)?, port) }
     let parts = text.split("%")
     if parts.len() > 2 { fail std.Malformed { at: 0 } }
@@ -27,11 +56,11 @@ priv fn address_and_port(text: str, port: u16) -> std.sys.SocketAddr fails { std
         let parts = text.split("]:")
         if parts.len() != 2 || !std.text.contains(parts[0], ":") { fail std.Malformed { at: 0 } }
         let named = positive_number(parts[1], std.u16.MAX.to_u64())?
-        return address_of(parts[0][1..parts[0].len()], named.to_u16())?
+        return ip_address_of(parts[0][1..parts[0].len()], named.to_u16())?
     }
     // one colon is the port of IPv4; an IPv6 address has two or more
     if text.split(":").len() == 2 { return std.sys.SocketAddr.parse(text)? }
-    address_of(text, port)?
+    ip_address_of(text, port)?
 }
 
 /// Whether it means something only together with an interface: fe80::/10, or a group of the interface or the
@@ -54,7 +83,7 @@ priv fn check_interface(address: std.sys.SocketAddr) fails { Refusal } {
 priv fn own_of(bind: str, other: std.sys.SocketAddr, port: u16) -> std.sys.SocketAddr fails { std.Malformed, Refusal } {
     check_interface(other)?
     if other.is_v6() && bind == "0.0.0.0" { return std.sys.SocketAddr.unspecified_v6(port) }
-    let own = address_of(bind, port)?
+    let own = ip_address_of(bind, port)?
     if own.is_v6() != other.is_v6() { fail Refusal { reason: "--bind and the address have to be both IPv4 or both IPv6" } }
     check_interface(own)?
     own

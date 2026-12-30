@@ -1,0 +1,133 @@
+/// The options of MS/TP (`--mstp PORT`, `--baud`, `--station`, `--echo`), taken off the command line before the
+/// command is parsed, so that every command has them, and what makes a command line with them refused before a port
+/// is opened. Pure.
+namespace bacnet_reader
+
+priv const DEFAULT_BAUD: u64 = 38400
+priv const LOWEST_BAUD: u64 = 9600
+priv const HIGHEST_BAUD: u64 = 115200
+priv const TRUNK_USAGE: str = "usage: bacnet_reader COMMAND ... --mstp PORT --station N [--baud N] [--echo]"
+
+/// The serial port of the trunk and this program's part in it.
+priv struct Trunk {
+    priv path: str
+    priv baud: u64
+    priv station: u8
+    priv echo: bool
+}
+
+/// The command line without the options of the trunk, and those options when there is `--mstp`.
+priv struct Arguments {
+    priv trunk: Option<Trunk>
+    priv rest: Vec<str>
+}
+
+/// What the command line has of the trunk's options so far.
+priv struct Given {
+    priv path: Option<str>
+    priv baud: Option<str>
+    priv station: Option<str>
+    priv echo: bool
+}
+
+priv fn takes_a_value(name: str) -> bool {
+    name == "--mstp" || name == "--baud" || name == "--station"
+}
+
+/// The options that mean something over IP only.
+priv fn belongs_to_ip(name: str) -> bool {
+    name == "--bind" || name == "--port" || name == "--broadcast" || name == "--unicast" || name == "--target" || name == "--bbmd" || name == "--ttl"
+}
+
+/// A word of the command line up to its `=`: the name of the option it may be.
+priv fn name_of(word: str) -> str {
+    word.split("=")[0].clone()
+}
+
+/// What follows the first `=` of a word that has one.
+priv fn value_after(word: str, name: str) -> str {
+    word[name.len() + 1..word.len()].clone()
+}
+
+/// Takes the trunk's options off `args`; what follows `--` is left alone. A search over the trunk gets
+/// `--target=255`, all its stations.
+priv fn split_trunk(args: Vec<str>) -> Arguments fails { Refusal } {
+    let rest: Vec<str> = []
+    let given = Given { path: .None, baud: .None, station: .None, echo: false }
+    let ip_option: Option<str> = .None
+    let at: u64 = 0
+    while at < args.len() && args[at] != "--" {
+        let word = args[at].clone()
+        let name = name_of(word)
+        at += 1
+        if name == "--echo" {
+            if word != name { fail Refusal { reason: "--echo takes no value" } }
+            given.echo = true
+        } else if takes_a_value(name) {
+            let value: str = ""
+            if word != name {
+                value = value_after(word, name)
+            } else if at < args.len() && !args[at].starts_with("--") {
+                value = args[at].clone()
+                at += 1
+            }
+            if value.len() == 0 { fail Refusal { reason: "$name needs a value after it; $TRUNK_USAGE" } }
+            take(mut given, name, value)?
+        } else {
+            if belongs_to_ip(name) { ip_option = .Some(name.clone()) }
+            rest.push(word.clone())
+        }
+    }
+    while at < args.len() {
+        rest.push(args[at].clone())
+        at += 1
+    }
+    let trunk = trunk_of(given)?
+    if trunk is .Some(_) {
+        if ip_option is .Some(name) { fail Refusal { reason: "$name belongs to IP: not with --mstp" } }
+        refuse_bbmd_command(rest)?
+        search_the_trunk(mut rest)
+    }
+    Arguments { trunk, rest }
+}
+
+priv fn take(mut given: Given, name: str, value: str) fails { Refusal } {
+    let twice = if name == "--mstp" { given.path is .Some(_) } else if name == "--baud" { given.baud is .Some(_) } else { given.station is .Some(_) }
+    if twice { fail Refusal { reason: "$name is given twice" } }
+    if name == "--mstp" {
+        given.path = .Some(value.clone())
+    } else if name == "--baud" {
+        given.baud = .Some(value.clone())
+    } else {
+        given.station = .Some(value.clone())
+    }
+}
+
+priv fn trunk_of(given: Given) -> Option<Trunk> fails { Refusal } {
+    let .Some(path) = given.path else {
+        if given.baud is .Some(_) || given.station is .Some(_) || given.echo { fail Refusal { reason: "--baud, --station and --echo are for MS/TP, only with --mstp PORT" } }
+        return .None
+    }
+    let .Some(text) = given.station else { fail Refusal { reason: "--mstp needs --station N, the own station on the trunk (0 to 127; there is no default); $TRUNK_USAGE" } }
+    let station = station_number(text) ?? 255
+    if station > bacnet_mstp.MAX_MASTER { fail Refusal { reason: "--station is a number from 0 to 127, the addresses of masters" } }
+    let baud: u64 = DEFAULT_BAUD
+    if given.baud is .Some(speed) {
+        let number: Option<u64> = try std.text.parse_u64(speed)
+        baud = number ?? 0
+        if baud < LOWEST_BAUD || baud > HIGHEST_BAUD { fail Refusal { reason: "--baud is a number from 9600 to 115200" } }
+    }
+    .Some(Trunk { path: path.clone(), baud, station, echo: given.echo })
+}
+
+priv fn refuse_bbmd_command(rest: Vec<str>) fails { Refusal } {
+    if rest.len() > 0 && rest[0] == "bbmd" { fail Refusal { reason: "there is no BBMD on an MS/TP trunk: bbmd is for IP" } }
+}
+
+/// `scan`, `find` and `routers` ask every station of the trunk, which is their `--target` there.
+priv fn search_the_trunk(mut rest: Vec<str>) {
+    if rest.len() == 0 || !(rest[0] == "scan" || rest[0] == "find" || rest[0] == "routers") { return }
+    let with_target: Vec<str> = [rest[0].clone(), "--target=${bacnet_mstp.BROADCAST}"]
+    for word in rest.view_of()[1..rest.len()] { with_target.push(word.clone()) }
+    rest = move with_target
+}

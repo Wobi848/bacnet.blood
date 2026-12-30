@@ -31,8 +31,8 @@
 #   tests/serving.sh   the device of this library (examples/device) found and read by bacnetio, bacnet_reader and,
 #                      when they are built, the client programs of bacnet-stack
 #
-#   tests/mstp.sh      MS/TP over pseudo-terminals: bacnetio's simulated_mstp, and the programs of bacnet-stack when
-#                      they are built (optional)
+#   tests/mstp.sh      MS/TP over pseudo-terminals: bacnetio's simulated_mstp (also with bacnet_reader --mstp), and the
+#                      programs of bacnet-stack when they are built (optional)
 #
 #   tests/ipv6.sh      BACnet/IPv6 against the server of bacnet-stack built for IPv6 (optional)
 #

@@ -1,0 +1,72 @@
+namespace bacnet_reader
+
+/// What the command line says about the trunk, or why it is refused.
+fn split(args: Vec<str>) -> str {
+    try {
+        let split = split_trunk(args)?
+        let trunk = if split.trunk is .Some(t) { "${t.path} ${t.baud} ${t.station} ${t.echo}" } else { "ip" }
+        "$trunk | ${std.text.join(split.rest, " ")}"
+    } catch {
+        Refusal { reason } => reason
+    }
+}
+
+test "without --mstp the command line is left as it is" {
+    assert split(["read", "10.0.0.7", "--bind", "10.0.0.2"]) == "ip | read 10.0.0.7 --bind 10.0.0.2"
+    assert split(["scan"]) == "ip | scan"
+}
+
+test "the options of the trunk are taken off, wherever they stand, and the speed is 38400 when not named" {
+    assert split(["read", "5", "--mstp", "/dev/x", "--station", "6"]) == "/dev/x 38400 6 false | read 5"
+    assert split(["--mstp=/dev/x", "--baud=9600", "--echo", "--station=0", "read", "5"]) == "/dev/x 9600 0 true | read 5"
+    assert split(["write", "5", "analog-value,1", "--mstp", "/dev/x", "2", "--station", "127", "--baud", "115200"]) == "/dev/x 115200 127 false | write 5 analog-value,1 2"
+    assert split(["read", "5", "--", "--mstp"]) == "ip | read 5 -- --mstp"
+}
+
+test "a search over the trunk asks all its stations" {
+    assert split(["scan", "--mstp", "/dev/x", "--station", "6", "--wait", "2"]) == "/dev/x 38400 6 false | scan --target=255 --wait 2"
+    assert split(["find", "pump", "--mstp", "/dev/x", "--station", "6"]) == "/dev/x 38400 6 false | find --target=255 pump"
+    assert split(["routers", "--mstp", "/dev/x", "--station", "6"]) == "/dev/x 38400 6 false | routers --target=255"
+}
+
+test "the own station is never taken for granted" {
+    let said = split(["scan", "--mstp", "/dev/x"])
+    assert said.starts_with("--mstp needs --station N")
+    assert std.text.contains(said, "usage: ")
+}
+
+test "--baud, --station and --echo mean nothing without --mstp" {
+    let lines: Vec<Vec<str>> = [["scan", "--baud", "38400"], ["scan", "--station", "6"], ["scan", "--echo"]]
+    for line in lines { assert std.text.contains(split(line), "only with --mstp") }
+}
+
+test "what belongs to IP is refused with --mstp" {
+    let extras: Vec<Vec<str>> = [["--bind", "10.0.0.2"], ["--bind=10.0.0.2"], ["--port", "47809"], ["--port=1"], ["--broadcast", "10.0.0.255"], ["--unicast"], ["--target", "5"], ["--target=5"], ["--bbmd", "10.0.0.1"], ["--ttl", "5"]]
+    for extra in extras {
+        let line: Vec<str> = ["scan", "--mstp", "/dev/x", "--station", "6"]
+        for word in extra { line.push(word.clone()) }
+        assert std.text.contains(split(line), "not with --mstp")
+    }
+    assert std.text.contains(split(["bbmd", "5", "--mstp", "/dev/x", "--station", "6"]), "no BBMD on an MS/TP trunk")
+}
+
+test "a value of a trunk option that is missing or out of range is refused" {
+    let with: Vec<str> = ["read", "5", "--mstp", "/dev/x", "--station"]
+    let stations: Vec<str> = ["128", "255", "-1", "six", "300"]
+    for text in stations {
+        let line = with.clone()
+        line.push(text.clone())
+        assert std.text.contains(split(line), "--station is a number from 0 to 127")
+    }
+    assert std.text.contains(split(["read", "5", "--mstp", "/dev/x", "--station", ""]), "--station needs a value")
+    let speeds: Vec<str> = ["9599", "115201", "fast"]
+    for text in speeds {
+        let line: Vec<str> = ["read", "5", "--mstp", "/dev/x", "--station", "6", "--baud", text.clone()]
+        assert std.text.contains(split(line), "--baud is a number from 9600 to 115200")
+    }
+    assert std.text.contains(split(["read", "5", "--station", "6", "--mstp"]), "--mstp needs")
+    assert std.text.contains(split(["read", "5", "--mstp", "--station", "6"]), "--mstp needs")
+    assert std.text.contains(split(["read", "5", "--mstp=", "--station", "6"]), "--mstp needs")
+    assert std.text.contains(split(["read", "5", "--mstp", "/dev/x", "--mstp", "/dev/y", "--station", "6"]), "twice")
+    assert std.text.contains(split(["read", "5", "--mstp", "/dev/x", "--station", "6", "--echo=yes"]), "--echo takes no value")
+}

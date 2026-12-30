@@ -65,7 +65,7 @@ priv fn device_to_order(mut client: bacnet.Client, target: std.sys.SocketAddr, o
 
 priv fn carry_out_order(order: Order, link: Link, password: Option<str>, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let target = address_of(link.address, link.port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = device_to_order(mut client, target, order)?
     write_row(["will send", link.address.clone(), order_text(order)])?
     if !yes {

@@ -94,6 +94,9 @@ bacnet_reader release ADDRESS TYPE,INSTANCE --priority N [--yes] [--bind IP] [--
 
 # write several values in one request (WritePropertyMultiple); each is TYPE,INSTANCE=VALUE or TYPE,INSTANCE/PROPERTY=VALUE
 bacnet_reader write-many ADDRESS WRITE... [--priority N] [--yes] [--bind IP] [--port N]
+
+# any of these over MS/TP (RS-485), except bbmd: ADDRESS is then a station (below)
+bacnet_reader COMMAND ... --mstp PORT --station N [--baud N] [--echo]
 ```
 
 - Output is tab-separated on stdout; counts and warnings go to stderr.
@@ -162,6 +165,32 @@ bacnet_reader write fd00::1 analog-value,5 21.5 --priority 8 --yes
 `--broadcast` is for IPv4 only. They hear only the devices that answer the searcher directly, because Blood cannot join a
 group. `scan --bbmd` needs `--bind` with this host's address, and was tried against no IPv6 BBMD; `bbmd` has nothing to
 show for IPv6.
+
+## Over MS/TP
+
+With `--mstp PORT` (a serial device such as `/dev/ttyUSB0`) a command goes over an RS-485 trunk, with the program as a
+master station of it ([MS/TP](mstp.md)). **It has never been tried with a real controller: do not try it on a plant.**
+
+```sh
+bacnet_reader scan --mstp /dev/ttyUSB0 --station 6
+bacnet_reader read 5 --mstp /dev/ttyUSB0 --station 6
+bacnet_reader write 5 analog-output,1 42 --priority 8 --mstp /dev/ttyUSB0 --station 6 --yes
+```
+
+- `--station N` is the program's own station, 0 to 127, and has no default: it must be one that nobody else has.
+  `--baud N` is the speed of the trunk (9600 to 115200, default 38400), and `--echo` is for an adapter that gives back
+  what it sends.
+- ADDRESS is the number of a station, 0 to 254, not the program's own. 255, the broadcast, is never an ADDRESS, so
+  nothing is written to all stations. `scan`, `find` and `routers` ask the whole trunk, and `scan` shows the station
+  where it shows the address over IP.
+- `--bind`, `--port`, `--broadcast`, `--unicast`, `--target`, `--bbmd`, `--ttl`, the `bbmd` command and an IP address
+  are refused with `--mstp`, and `--baud`, `--station` and `--echo` without it, before a port is opened.
+- The command waits up to 10 s until the station is in the ring, then runs. Else it says why in one line: the port
+  cannot be opened, nobody else is heard, or another station has the address.
+- An answer is asked for in at most 480 octets, what a frame carries (`--max-apdu` cannot raise it).
+- A writing command without `--yes` also says on stderr which station on which port it would go to.
+- Ctrl-C ends `watch` with its subscription cancelled; other commands are ended at once, and the trunk then takes a
+  few seconds to notice that the station is gone.
 
 ## Writing
 

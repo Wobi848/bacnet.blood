@@ -69,7 +69,7 @@ priv fn named_state(text: Option<str>) -> Option<bacnet.EventState> fails { Refu
 
 priv fn carry_out_acknowledgement(address: str, object: bacnet.ObjectId, source: str, named: Option<str>, state: Option<bacnet.EventState>, yes: bool, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
     let target = address_of(address, port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let .Some(alarm) = alarm_of(client.read_alarms(device)?.entries, object) else { fail Refusal { reason: "the device lists no alarm for ${object.show()}" } }
     let transition = transition_to_acknowledge(alarm, named)?

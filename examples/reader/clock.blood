@@ -42,7 +42,7 @@ priv fn show_or_set_clock(address: str, local: Option<str>, utc: Option<str>, ye
 
 priv fn carry_out_clock(setting: Option<Setting>, address: str, yes: bool, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
     let target = address_of(address, port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let before = clock_text(mut client, device)
     let .Some(wanted) = setting else {

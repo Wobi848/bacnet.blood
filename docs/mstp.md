@@ -8,6 +8,8 @@ of the library a `bacnet.Wire` over it, so that search, read and write are calle
 > a short line between two adapters, never with a real controller. A station that gets the timing wrong disturbs every station of the trunk. It was also written
 > without the text of the standard at hand.
 
+`bacnet_reader`, the example program, goes over MS/TP with `--mstp PORT --station N` ([the example program](reader.md#over-mstp)).
+
 ## Using it
 
 The package depends on `bacnet` by path, so it cannot be added from the git repository: clone the repository into your
@@ -143,6 +145,9 @@ times the station counts.
 - against `simulated_mstp` of [bacnetio](https://github.com/Wobi848/bacnetio) at 38400: search and read, compared with
   what `bacnetio` reads over the same trunk; a write, read back by `bacnetio`, and its release; 4 s in which the program
   did nothing, with the station still in the ring;
+- `bacnet_reader --mstp` against the same simulator at 38400: scan; read, compared with `bacnetio`; a write only with
+  `--yes`, read back by `bacnetio`, and its release; `watch`, ended by Ctrl-C with the subscription cancelled; a port
+  that is not there or not a serial one, a trunk with nobody else, and a taken address;
 - an echoing line, and a port that goes away;
 - search and read with the station at 76800 and 115200 against the same simulator, which stays at 38400. At 9600 the
   station did not get into the ring with it (also with a port set by `stty` and without `serial`); why is not known;

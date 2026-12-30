@@ -54,7 +54,7 @@ priv fn list_remarks(list: bacnet.AlarmList) -> Vec<str> {
 /// Reads the alarms of the device at `address` and writes a line for each.
 priv fn show_alarms(address: str, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let target = address_of(address, port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let list = client.read_alarms(device)?
     for alarm in list.entries {
