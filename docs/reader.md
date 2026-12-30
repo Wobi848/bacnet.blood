@@ -144,6 +144,25 @@ bacnet_reader write-many ADDRESS WRITE... [--priority N] [--yes] [--bind IP] [--
 - Values are shown as the device sends them: binary and multi-state values are numbers, reals as
   `21.5` or `35.0`, no units.
 
+## Over IPv6
+
+Every command goes over [BACnet/IPv6](ipv6.md) when its address is one of IPv6, and takes it where the usage above says
+IP or ADDRESS. A link-local address and the group of the link are followed by `%` and the number of the interface
+(`ip link` lists them); other addresses take no number. `--bind` has to be of the same family; left out, it is all
+addresses (`::`). A BBMD with a port is written `[fd00::1]:47808`.
+
+```sh
+bacnet_reader scan --target ff05::bac0              # the group of the site
+bacnet_reader scan --target ff02::bac0%2            # the group of the link, interface 2
+bacnet_reader read fe80::1%2
+bacnet_reader write fd00::1 analog-value,5 21.5 --priority 8 --yes
+```
+
+`scan`, `routers` and `find` without `--target` ask `ff05::bac0` when `--bind` is an IPv6 address (`--bind ::`);
+`--broadcast` is for IPv4 only. They hear only the devices that answer the searcher directly, because Blood cannot join a
+group. `scan --bbmd` needs `--bind` with this host's address, and was tried against no IPv6 BBMD; `bbmd` has nothing to
+show for IPv6.
+
 ## Writing
 
 `write` and `release` change a device, so they ask first (as `write-file` does, [files](files.md#from-the-command-line), and `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove`, [managing](managing.md#from-the-command-line); `backup save` and `backup restore` too, [backup and restore](backup.md#from-the-command-line)). Without `--yes` they read the property, print one line

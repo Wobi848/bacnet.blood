@@ -68,21 +68,33 @@ that what is sent to it gets lost for up to a minute. A forwarded frame needs no
 replaces what the node said itself in the last minute. At most 100 resolutions are answered in a second, some of them to
 the address a forwarded one names.
 
+## Writing and foreign devices
+
+Writing, and everything else that changes a device or subscribes, works over IPv6 as over IPv4, with the rules of
+[writing](writing.md): one device, never a group, `::` or an IPv4-mapped address (`Error.OutOfRange`, nothing sent).
+
+`Client.register_foreign_device(own, bbmd, ttl)`, `search_through` and `unregister` take IPv6 addresses
+([other subnets](other-subnets.md)), both of one host. **No IPv6 BBMD was ever tried**: registering, distributing a
+search and the forwarded answers rest on tests in memory written from annex U. BACnet/IPv6 has no broadcast or foreign
+device table, so `read_broadcast_table` and `read_foreign_table` fail with `Error.OutOfRange` for an IPv6 BBMD.
+
+## From the command line
+
+`bacnet_reader` goes over IPv6 when its address is one of IPv6; a link-local address, and the group of the link, have
+the number of the interface after a `%` (`fe80::1%2`; `ip link` lists the numbers). See [the reader](reader.md#over-ipv6).
+
 ## What does not work yet
 
-- Writing, and everything else that changes a device or subscribes (COV, acknowledging, files, restarting, setting the
-  time): the client refuses an IPv6 address with `Error.OutOfRange` and sends nothing.
-- Registering as a foreign device (`Error.OutOfRange`) and reading the tables of a BBMD (nothing is sent, so
-  `Error.NoAnswer`). The layer translates the frames of a BBMD, but no IPv6 BBMD was ever tried.
-- The command line reader takes no IPv6 addresses.
+- What is sent to a group is not heard (above).
 - A [device](device.md) (`Server`) over this layer has not been tried. The layer cannot tell a unicast frame that was sent
   to a group from one that was sent to this host, so a server would answer, and take a write, from one too.
 
 ## What was tried
 
-`tests/ipv6.sh`, in two network namespaces joined by a veth pair, against the server of bacnet-stack 1.8.0 built for
-IPv6 ([testing](testing.md)): a search of the group of the site, and the objects, names and present values read by the
-device's global and by its link-local address, equal to what is read from the same server over IPv4. No other program
-for BACnet/IPv6 was tried, and no real device. The unit tests (`wire6_tests.blood`, over loopback, and
-`wire6_node_tests.blood`) cover floods, datagrams that are too long, the resolution that nobody answers, and the
-frames a BBMD would send.
+`tests/ipv6.sh`, in two network namespaces joined by a veth pair, with `bacnet_reader` against the server of bacnet-stack
+1.8.0 built for IPv6 ([testing](testing.md)): a search of the group of the site; the objects, names and present values read
+by the device's global and by its link-local address, equal to what is read from the same server over IPv4; a write at a
+priority and its release, `write-many`, a refused write, one notification of a subscription; and a registration as a
+foreign device, which this server, being no BBMD, refuses. No other program for BACnet/IPv6 was tried, and no real device.
+The unit tests (`wire6_tests.blood`, over loopback, `wire6_node_tests.blood`, and `foreign6_tests.blood` with a BBMD in
+memory) cover floods, datagrams that are too long, the resolution that nobody answers, and the frames of a BBMD.
