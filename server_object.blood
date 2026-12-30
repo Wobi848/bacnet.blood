@@ -41,6 +41,8 @@ pub struct ServerObject {
     /// The State_Text of a multi-state object, one text of at most 255 octets for each state; one without them has no
     /// such property.
     pub state_text: Vec<str> = []
+    /// Intrinsic reporting: when the object is off-normal and who is told; without it, it never is.
+    pub alarm: Option<ServerAlarm> = .None
 }
 
 /// Whether a `Server` takes objects of this type.
@@ -145,6 +147,7 @@ priv fn object_property_numbers(object: ServerObject) -> PropertyNumbers {
     let optional: Vec<u32> = if object.description.is_empty() { [] } else { [PROPERTY_DESCRIPTION] }
     if is_analog_type(kind) { optional.push(PROPERTY_COV_INCREMENT) }
     if !object.state_text.is_empty() { optional.push(PROPERTY_STATE_TEXT) }
+    push_alarm_numbers(mut optional, object)
     PropertyNumbers { required, optional }
 }
 
@@ -158,7 +161,7 @@ priv fn object_value(object: ServerObject, commands: Vec<Value>, property: u32) 
         PROPERTY_OBJECT_NAME => [Value.Text(object.name.clone())]
         PROPERTY_OBJECT_TYPE => [Value.Enumerated(object.id.kind().to_u64())]
         PROPERTY_PRESENT_VALUE => [commanded_value(object.present_value, commands)]
-        PROPERTY_STATUS_FLAGS => [Value.BitString { unused: 4, octets: [0] }]
+        PROPERTY_STATUS_FLAGS => [server_status_flags(false)]
         PROPERTY_EVENT_STATE => [Value.Enumerated(0)]
         PROPERTY_OUT_OF_SERVICE => [Value.Boolean(false)]
         PROPERTY_UNITS => [Value.Enumerated(object.units)]

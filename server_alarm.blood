@@ -1,0 +1,171 @@
+/// What a program says about alarms (intrinsic reporting, clause 13): the limits or alarm values of an object, the
+/// Notification Class objects and who they tell. Nobody else can add a recipient.
+namespace bacnet
+
+priv const NOTIFICATION_CLASS_TYPE: u32 = 15
+/// The most recipients of one notification class.
+priv const MAX_RECIPIENTS: u64 = 16
+priv const ALL_TRANSITIONS: TransitionFlags = TransitionFlags { to_off_normal: true, to_fault: true, to_normal: true }
+priv const NO_TRANSITIONS: TransitionFlags = TransitionFlags { to_off_normal: false, to_fault: false, to_normal: false }
+priv const MIDDLE_PRIORITIES: TransitionPriorities = TransitionPriorities { to_off_normal: 100, to_fault: 100, to_normal: 100 }
+
+/// When an object of a `Server` is off-normal, and which class tells whom: OUT_OF_RANGE for an analog object (at
+/// least one limit), CHANGE_OF_STATE for a binary (one alarm value) or multi-state object (some of its states).
+pub struct ServerAlarm {
+    /// The instance of a class that `Server.add_notification_class` added.
+    pub notification_class: u32
+    pub high_limit: Option<f32> = .None
+    pub low_limit: Option<f32> = .None
+    /// How far inside a limit the value has to come to be normal again; 0 or more.
+    pub deadband: f32 = 0.0
+    /// The values that are off-normal: of a binary object 0 or 1, of a multi-state object states.
+    pub alarm_values: Vec<u32> = []
+    /// How long a condition has to last until the state changes, in seconds.
+    pub time_delay_s: u32 = 0
+    /// `NotifyType.Alarm` or `NotifyType.Event`.
+    pub notify_type: NotifyType = NotifyType.Alarm
+    /// The transitions that are told.
+    pub enabled: TransitionFlags = ALL_TRANSITIONS
+}
+
+/// Who a notification class tells: the program names each of them.
+pub struct ServerRecipient {
+    /// The address of the recipient. The broadcast address of the server (or 255.255.255.255) is only for
+    /// unconfirmed notifications.
+    pub address: std.sys.SocketAddr
+    /// The station of a recipient behind a router, whose address `address` then is.
+    pub station: Option<Station> = .None
+    /// The Process_Identifier the recipient expects.
+    pub process: u32
+    /// Whether the recipient has to answer each notification; it is then sent again until it does.
+    pub confirmed: bool = true
+    /// The transitions this recipient is told.
+    pub transitions: TransitionFlags = ALL_TRANSITIONS
+}
+
+/// A Notification Class object of a `Server`: with which priorities the transitions of its objects are told, which of
+/// them need an acknowledgement, and to whom.
+pub struct ServerNotificationClass {
+    /// The instance of the object, which is also its Notification_Class number.
+    pub instance: u32
+    /// Unique among the objects of the server, the device included; 1 to 255 octets.
+    pub name: str
+    pub priority: TransitionPriorities = MIDDLE_PRIORITIES
+    /// The transitions somebody has to acknowledge (AcknowledgeAlarm); none unless said, and then nothing is taken.
+    pub ack_required: TransitionFlags = NO_TRANSITIONS
+    /// At most 16.
+    pub recipients: Vec<ServerRecipient> = []
+}
+
+/// Adds a Notification Class object; it counts among the 256 objects. It fails with `Error.OutOfRange` for an instance
+/// above 4,194,302 or in use, a name that is empty, above 255 octets or in use, and recipients that `set_recipients`
+/// refuses.
+pub fn Server.add_notification_class(server: Server, class: ServerNotificationClass) fails { Error } {
+    if class.instance >= MAX_OBJECT_INSTANCE || class.name.is_empty() || class.name.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
+    std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
+        if state.objects.len() + state.classes.len() >= MAX_SERVER_OBJECTS || class_place(state, class.instance) is .Some(_) || is_name_taken(state, class.name) { return .Err(Error.OutOfRange) }
+        if !are_recipients(state.options, class.recipients) { return .Err(Error.OutOfRange) }
+        state.classes.push(class.clone())
+        state.revision += 1
+        .Ok(())
+    }?
+}
+
+/// Replaces the recipients of the class `instance`; what still waited for a removed one is not sent. It fails with
+/// `Error.OutOfRange` for a class the server does not have, more than 16 recipients, one at the server's own address
+/// or port 0, a broadcast address with confirmed notifications, and a station without an address of 1 to 7 octets or
+/// with a network that is not 1 to 65,534.
+pub fn Server.set_recipients(server: Server, instance: u32, recipients: Vec<ServerRecipient>) fails { Error } {
+    std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
+        let .Some(place) = class_place(state, instance) else { return .Err(Error.OutOfRange) }
+        if !are_recipients(state.options, recipients) { return .Err(Error.OutOfRange) }
+        state.classes[place].recipients = recipients.clone()
+        drop_removed_notices(mut state, instance)
+        .Ok(())
+    }?
+}
+
+/// The Event_State of an object. It fails with `Error.OutOfRange` for an object the server does not have.
+pub fn Server.event_state(server: Server, object: ObjectId) -> EventState fails { Error } {
+    std.sync.Shared.with_mutex<ServerState, Result<EventState, Error>>(server.state) { mut state =>
+        let .Some(place) = server_place(state, object) else { return .Err(Error.OutOfRange) }
+        .Ok(state.events[place].state)
+    }?
+}
+
+/// The Acked_Transitions of an object: a `false` transition waits for an AcknowledgeAlarm. It fails with
+/// `Error.OutOfRange` for an object the server does not have.
+pub fn Server.acknowledged(server: Server, object: ObjectId) -> TransitionFlags fails { Error } {
+    std.sync.Shared.with_mutex<ServerState, Result<TransitionFlags, Error>>(server.state) { mut state =>
+        let .Some(place) = server_place(state, object) else { return .Err(Error.OutOfRange) }
+        .Ok(state.events[place].acked)
+    }?
+}
+
+priv fn class_id(instance: u32) -> ObjectId {
+    ObjectId.from_bits(NOTIFICATION_CLASS_TYPE << 22 | instance)
+}
+
+priv fn class_place(state: ServerState, instance: u32) -> Option<u64> {
+    for place in 0..state.classes.len() {
+        if state.classes[place].instance == instance { return .Some(place) }
+    }
+    .None
+}
+
+/// The place of the class object `id`.
+priv fn class_of(state: ServerState, id: ObjectId) -> Option<u64> {
+    if id.kind() != NOTIFICATION_CLASS_TYPE { return .None }
+    class_place(state, id.instance())
+}
+
+priv fn is_name_taken(state: ServerState, name: str) -> bool {
+    if state.options.name == name { return true }
+    for object in state.objects {
+        if object.name == name { return true }
+    }
+    for class in state.classes {
+        if class.name == name { return true }
+    }
+    false
+}
+
+priv fn is_broadcast_recipient(options: ServerOptions, address: std.sys.SocketAddr) -> bool {
+    address.ip() == options.broadcast.ip() || address == std.sys.SocketAddr.v4(LIMITED_BROADCAST, address.port())
+}
+
+priv fn are_recipients(options: ServerOptions, recipients: Vec<ServerRecipient>) -> bool {
+    if recipients.len() > MAX_RECIPIENTS { return false }
+    for recipient in recipients {
+        if recipient.address == options.address || recipient.address.port() == 0 { return false }
+        if recipient.confirmed && is_broadcast_recipient(options, recipient.address) { return false }
+        if recipient.station is .Some(station) && (station.network < LOWEST_NETWORK || station.network > HIGHEST_NETWORK || station.address.is_empty() || station.address.len() > MAX_SERVED_STATION_OCTETS) { return false }
+    }
+    true
+}
+
+/// Whether what `object` says about reporting fits its type and names a class of the server.
+priv fn check_alarm(state: ServerState, object: ServerObject) -> bool {
+    let .Some(alarm) = object.alarm else { return true }
+    if class_place(state, alarm.notification_class) is .None { return false }
+    if !(alarm.notify_type is .Alarm || alarm.notify_type is .Event) { return false }
+    let kind = object.id.kind()
+    if is_analog_type(kind) {
+        if !alarm.alarm_values.is_empty() || (alarm.high_limit is .None && alarm.low_limit is .None) { return false }
+        if !std.f32.is_finite(alarm.deadband) || alarm.deadband < 0.0 { return false }
+        if alarm.high_limit is .Some(high) && !std.f32.is_finite(high) { return false }
+        if alarm.low_limit is .Some(low) && !std.f32.is_finite(low) { return false }
+        return !(alarm.high_limit is .Some(high) && alarm.low_limit is .Some(low) && low > high)
+    }
+    if alarm.high_limit is .Some(_) || alarm.low_limit is .Some(_) || alarm.deadband != 0.0 || alarm.alarm_values.is_empty() { return false }
+    if is_binary_type(kind) { return alarm.alarm_values.len() == 1 && alarm.alarm_values[0] <= 1 }
+    if alarm.alarm_values.len() > object.number_of_states.to_u64() { return false }
+    for place in 0..alarm.alarm_values.len() {
+        let value = alarm.alarm_values[place]
+        if value == 0 || value > object.number_of_states { return false }
+        for other in 0..place {
+            if alarm.alarm_values[other] == value { return false }
+        }
+    }
+    true
+}

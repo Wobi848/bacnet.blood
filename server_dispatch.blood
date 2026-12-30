@@ -7,7 +7,6 @@ priv const NETWORK_EVERYWHERE: u16 = 0xffff
 /// The longest address of a station (clause 6.2.2: a MAC address of up to 7 octets). It goes into the answer, which a
 /// longer one would push beyond a datagram.
 priv const MAX_SERVED_STATION_OCTETS: u64 = 7
-priv const CONFIRMED_EVENT_NOTIFICATION_SERVICE: u8 = 2
 
 /// Whether `address` can be who sent a request: not the server itself, and no broadcast address. 0.0.0.0 is not refused:
 /// it is station 0 of an MS/TP trunk (the package `bacnet_mstp`).
@@ -44,11 +43,13 @@ priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [
     if !(request.arrival is .Direct) || request.network is .Some(_) { return .None }
     if request.asked is .NotificationAcknowledged || request.asked is .NotificationRefused {
         notification_answered(mut state, from, request.source, request.invoke)
+        event_answered(mut state, from, request.source, request.invoke)
         return .None
     }
     if request.asked is .RequestAborted {
         forget_answer(mut state, from, request.source, request.invoke)
         notification_answered(mut state, from, request.source, request.invoke)
+        event_answered(mut state, from, request.source, request.invoke)
         return .None
     }
     if request.asked is .SegmentAcknowledged { sequence } {
@@ -66,8 +67,8 @@ priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [
 /// Whether the request is one the server answers. With a client beside it, the notifications are the client's.
 priv fn is_answered(request: ServedRequest, layered: bool) -> bool {
     match request.asked {
-        .Unrecognized { service } => !(layered && (service == CONFIRMED_COV_NOTIFICATION || service == CONFIRMED_EVENT_NOTIFICATION_SERVICE))
-        .Read { .. } | .ReadMany(_) | .Write(_) | .WriteMany(_) | .Subscribe(_) | .SegmentedRequest | .Unreadable => true
+        .Unrecognized { service } => !(layered && (service == CONFIRMED_COV_NOTIFICATION || service == CONFIRMED_EVENT_NOTIFICATION))
+        .Read { .. } | .ReadMany(_) | .Write(_) | .WriteMany(_) | .Subscribe(_) | .EventQuery { .. } | .Acknowledge(_) | .SegmentedRequest | .Unreadable => true
         _ => false
     }
 }
@@ -85,6 +86,8 @@ priv fn confirmed_answer(mut state: ServerState, from: std.sys.SocketAddr, reque
         .Write(write) => .Some(served_write_answer(mut state, from, request, write))
         .WriteMany(writes) => .Some(served_write_many_answer(mut state, from, request, writes))
         .Subscribe(asked) => .Some(subscribe_answer(mut state, from, request, asked, now))
+        .EventQuery { after } => .Some(event_query_answer(state, request, after))
+        .Acknowledge(asked) => .Some(acknowledge_answer(mut state, request, asked))
         _ => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_UNRECOGNIZED_SERVICE))
     }
 }

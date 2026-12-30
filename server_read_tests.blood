@@ -59,10 +59,10 @@ test "the device object says what it is and can do, and the wildcard is the devi
         (PROPERTY_NUMBER_OF_APDU_RETRIES, .Unsigned(3))
         (PROPERTY_DATABASE_REVISION, .Unsigned(4))
         // subscribeCOV 5, readProperty 12, readPropertyMultiple 14, writeProperty 15, writePropertyMultiple 16,
-        // who-Has 33, who-Is 34, subscribeCOVProperty 38
-        (PROPERTY_SERVICES_SUPPORTED, .BitString { unused: 7, octets: [0x04, 0x0b, 0x80, 0x00, 0x62, 0x00] })
-        // analog input, output, value, binary input, output, value, device, multi-state input, output, value
-        (PROPERTY_OBJECT_TYPES_SUPPORTED, .BitString { unused: 1, octets: [0xfc, 0x86, 0x10, 0, 0, 0, 0] })
+        // who-Has 33, who-Is 34, subscribeCOVProperty 38, getEventInformation 39, acknowledgeAlarm 0
+        (PROPERTY_SERVICES_SUPPORTED, .BitString { unused: 7, octets: [0x84, 0x0b, 0x80, 0x00, 0x63, 0x00] })
+        // analog input, output, value, binary input, output, value, device, multi-state input, output, value, notification class
+        (PROPERTY_OBJECT_TYPES_SUPPORTED, .BitString { unused: 1, octets: [0xfc, 0x87, 0x10, 0, 0, 0, 0] })
     ]
     for (property, value) in expected {
         assert server_read_of(server, device, property, .None)? == .Ok(value_octets([value.clone()]))

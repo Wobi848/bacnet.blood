@@ -1,0 +1,39 @@
+/// The parameters of GetEventInformation and AcknowledgeAlarm as a device reads them. Everything is untrusted.
+namespace bacnet
+
+/// What an AcknowledgeAlarm asks; the process, the source and the time of the acknowledgement are checked and not
+/// kept.
+@derive(Copy)
+priv struct ServedAcknowledge {
+    priv object: ObjectId
+    /// The number of the event state that is acknowledged.
+    priv state: u64
+    /// The time stamp of the event.
+    priv stamp: TimeStamp
+}
+
+/// Whether a SimpleACK or an Error of this service answers a notification of the device.
+priv fn is_notification_service(service: u64) -> bool {
+    service == CONFIRMED_COV_NOTIFICATION.to_u64() || service == CONFIRMED_EVENT_NOTIFICATION.to_u64()
+}
+
+/// The parameters of a GetEventInformation: nothing, or the last object of the page before (context tag 0).
+priv fn take_event_query(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
+    if at == frame.len() { return .EventQuery { after: .None } }
+    let after = take_object_context(frame, mut at, 0)?
+    if at != frame.len() { fail BadMessage { why: "octets after a query for events" } }
+    .EventQuery { after: .Some(after) }
+}
+
+/// The parameters of an AcknowledgeAlarm (clause 13.5.1).
+priv fn take_acknowledge(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
+    let _ = take_context_u32(frame, mut at, 0)?
+    let object = take_object_context(frame, mut at, 1)?
+    let state = take_context_number(frame, mut at, 2)?
+    let stamp = take_wrapped_time_stamp(frame, mut at, 3)?
+    let length = take_context(frame, mut at, 4)?
+    let _ = take_text(frame, mut at, length)?
+    let _ = take_wrapped_time_stamp(frame, mut at, 5)?
+    if at != frame.len() { fail BadMessage { why: "octets after an acknowledgement" } }
+    .Acknowledge(ServedAcknowledge { object, state, stamp })
+}

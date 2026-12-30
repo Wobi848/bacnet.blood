@@ -55,7 +55,10 @@ priv enum Asked {
     /// The writes of a WritePropertyMultiple, in the order they stand in the request.
     WriteMany(Vec<ServedWrite>)
     Subscribe(ServedSubscribe)
-    /// The SimpleACK of a confirmed COV notification.
+    /// A GetEventInformation, from the object after `after`.
+    EventQuery { after: Option<ObjectId> }
+    Acknowledge(ServedAcknowledge)
+    /// The SimpleACK of a confirmed notification.
     NotificationAcknowledged
     /// An Error, Reject or Abort that answers what has this invoke ID, the device's confirmed notification.
     NotificationRefused
@@ -160,7 +163,7 @@ priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>, keeps_unreadab
     }
     if kind == 2 {
         let invoke = take_number(frame, mut at, 1)?.to_u8()
-        if take_number(frame, mut at, 1)? != CONFIRMED_COV_NOTIFICATION.to_u64() || at != frame.len() { return other_request(network, frame.len() - start) }
+        if !is_notification_service(take_number(frame, mut at, 1)?) || at != frame.len() { return other_request(network, frame.len() - start) }
         return plain_request(invoke, .NotificationAcknowledged, network, frame.len() - start)
     }
     // an Abort that says it is of a client (its server flag is off)
@@ -171,7 +174,7 @@ priv fn take_apdu(frame: [u8], mut at: u64, network: Option<u16>, keeps_unreadab
     if kind >= 5 && kind <= 7 {
         let invoke = take_number(frame, mut at, 1)?.to_u8()
         // an Error names the service it answers
-        if kind == 5 && take_number(frame, mut at, 1)? != CONFIRMED_COV_NOTIFICATION.to_u64() { return other_request(network, frame.len() - start) }
+        if kind == 5 && !is_notification_service(take_number(frame, mut at, 1)?) { return other_request(network, frame.len() - start) }
         return plain_request(invoke, .NotificationRefused, network, frame.len() - start)
     }
     if kind == 4 {
@@ -209,6 +212,8 @@ priv fn take_parameters(frame: [u8], mut at: u64, service: u8) -> Asked fails { 
         WRITE_PROPERTY_MULTIPLE => take_write_many(frame, mut at)?
         SUBSCRIBE_COV => take_subscribe(frame, mut at, false)?
         SUBSCRIBE_COV_PROPERTY => take_subscribe(frame, mut at, true)?
+        ACKNOWLEDGE_ALARM => take_acknowledge(frame, mut at)?
+        GET_EVENT_INFORMATION => take_event_query(frame, mut at)?
         _ => .Unrecognized { service }
     }
 }

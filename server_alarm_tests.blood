@@ -1,0 +1,84 @@
+/// What the program says about reporting: the notification classes, their recipients and what is refused.
+namespace bacnet
+
+fn refused_class(server: Server, class: ServerNotificationClass) -> bool {
+    match move try server.add_notification_class(class) {
+        .Ok(_) => false
+        .Err(error) => error is .OutOfRange
+    }
+}
+
+fn refused_object(server: Server, object: ServerObject) -> bool {
+    match move try server.add(object) {
+        .Ok(_) => false
+        .Err(_) => true
+    }
+}
+
+test "a class has a name and an instance of its own and a bounded list of recipients that can be sent to" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let good = ServerRecipient { address: address_of(10), process: 1 }
+    let refused: Vec<ServerNotificationClass> = [
+        ServerNotificationClass { instance: 1, name: "Other" }
+        ServerNotificationClass { instance: 2, name: "Alarms" }
+        ServerNotificationClass { instance: 2, name: "Temperature" }
+        ServerNotificationClass { instance: 2, name: "" }
+        ServerNotificationClass { instance: MAX_OBJECT_INSTANCE, name: "Far" }
+        ServerNotificationClass { instance: 2, name: "Many", recipients: [good.clone() for _ in 0..17] }
+        ServerNotificationClass { instance: 2, name: "Self", recipients: [ServerRecipient { address: address_of(5), process: 1 }] }
+        ServerNotificationClass { instance: 2, name: "Port", recipients: [ServerRecipient { address: std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, 9]), 0), process: 1 }] }
+        ServerNotificationClass { instance: 2, name: "Loud", recipients: [ServerRecipient { address: address_of(255), process: 1, confirmed: true }] }
+        ServerNotificationClass { instance: 2, name: "Station", recipients: [ServerRecipient { address: address_of(10), process: 1, station: .Some(Station { network: 0, address: [1] }) }] }
+    ]
+    for class in refused { assert refused_class(server, class.clone()) }
+    server.add_notification_class(ServerNotificationClass { instance: 2, name: "Broadcast", recipients: [ServerRecipient { address: address_of(255), process: 1, confirmed: false }] })?
+}
+
+test "an object that reports names a class that exists and limits or alarm values of its type" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let analog = ObjectId.new(0, 9)?
+    let binary = ObjectId.new(3, 9)?
+    let mode = ObjectId.new(13, 9)?
+    let high = ServerAlarm { notification_class: 1, high_limit: .Some(1.0) }
+    let refused: Vec<ServerObject> = [
+        ServerObject { id: analog, name: "a", present_value: .Real(0.0), alarm: .Some(ServerAlarm { notification_class: 2, high_limit: .Some(1.0) }) }
+        ServerObject { id: analog, name: "b", present_value: .Real(0.0), alarm: .Some(ServerAlarm { notification_class: 1 }) }
+        ServerObject { id: analog, name: "c", present_value: .Real(0.0), alarm: .Some(ServerAlarm { notification_class: 1, high_limit: .Some(1.0), low_limit: .Some(2.0) }) }
+        ServerObject { id: analog, name: "d", present_value: .Real(0.0), alarm: .Some(ServerAlarm { notification_class: 1, high_limit: .Some(1.0), deadband: -1.0 }) }
+        ServerObject { id: analog, name: "e", present_value: .Real(0.0), alarm: .Some(ServerAlarm { notification_class: 1, high_limit: .Some(1.0), alarm_values: [1] }) }
+        ServerObject { id: binary, name: "f", present_value: .Enumerated(0), alarm: .Some(high) }
+        ServerObject { id: binary, name: "g", present_value: .Enumerated(0), alarm: .Some(ServerAlarm { notification_class: 1, alarm_values: [2] }) }
+        ServerObject { id: binary, name: "h", present_value: .Enumerated(0), alarm: .Some(ServerAlarm { notification_class: 1 }) }
+        ServerObject { id: mode, name: "i", present_value: .Unsigned(1), number_of_states: 2, alarm: .Some(ServerAlarm { notification_class: 1, alarm_values: [3] }) }
+        ServerObject { id: mode, name: "j", present_value: .Unsigned(1), number_of_states: 2, alarm: .Some(ServerAlarm { notification_class: 1, alarm_values: [2, 2] }) }
+        ServerObject { id: analog, name: "k", present_value: .Real(0.0), alarm: .Some(ServerAlarm { notification_class: 1, high_limit: .Some(1.0), notify_type: .AckNotification }) }
+        ServerObject { id: analog, name: "Alarms", present_value: .Real(0.0) }
+    ]
+    for object in refused { assert refused_object(server, object.clone()) }
+}
+
+test "a class is read with its number, priorities, acknowledgements and recipients, and found by Who-Has" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let class = ObjectId.new(15, 1)?
+    assert server_read_of(server, class, PROPERTY_NOTIFICATION_CLASS, .None)? == .Ok(value_octets([Value.Unsigned(1)]))
+    assert server_read_of(server, class, PROPERTY_PRIORITY, .Some(1))? == .Ok(value_octets([Value.Unsigned(40)]))
+    assert server_read_of(server, class, PROPERTY_ACK_REQUIRED, .None)? == .Ok(value_octets([Value.BitString { unused: 5, octets: [0xc0] }]))
+    assert server_read_of(server, class, PROPERTY_PRESENT_VALUE, .None)? == .Err((2, 32))
+    // valid days, from, to, the address (network 0, six octets), the process, unconfirmed, all transitions
+    let listed: Vec<u8> = [0x82, 0x01, 0xfe, 0xb4, 0, 0, 0, 0, 0xb4, 23, 59, 59, 99, 0x1e, 0x21, 0, 0x65, 6, 192, 0, 2, 10, 0xba, 0xc0, 0x1f, 0x21, 7, 0x10, 0x82, 0x05, 0xe0]
+    assert raw_of(server, class, PROPERTY_RECIPIENT_LIST, .None)? == .Ok(listed)
+    assert server_read_of(server, ObjectId.new(8, 1001)?, PROPERTY_OBJECT_LIST, .Some(5))? == .Ok(value_octets([Value.Object(class)]))
+    let found = ask(server, server_frame(0x0a, 0, b"\x10\x07\x3d\x07\x00Alarms").view_of())
+    assert found is .Some(_)
+    server.set_recipients(1, [])?
+    assert raw_of(server, class, PROPERTY_RECIPIENT_LIST, .None)? == .Ok([])
+    assert write_of(server, class, .Unsigned(1), .None)? == .Some((2, 32))
+    let unknown = match move try server.set_recipients(9, []) {
+        .Ok(_) => false
+        .Err(_) => true
+    }
+    assert unknown
+}

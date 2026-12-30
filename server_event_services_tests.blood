@@ -1,0 +1,115 @@
+/// GetEventInformation and AcknowledgeAlarm at a server, asked with the octets this library's client sends.
+namespace bacnet
+
+fn service_frame(service: u8, parameters: [u8]) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x00, 0x05, 0x21, service]
+    apdu.push_bytes(parameters)
+    server_frame(0x0a, 4, apdu.view_of())
+}
+
+fn events_of(server: Server, after: Option<ObjectId>) -> EventPage fails { BadMessage } {
+    let .Some(sent) = ask(server, service_frame(29, event_information_parameters(after).view_of()).view_of()) else { fail BadMessage { why: "no answer" } }
+    match parse(sent.frame.view_of())?.answer {
+        .EventInformation { page, .. } => page
+        _ => fail BadMessage { why: "no page" }
+    }
+}
+
+fn ack_answer(server: Server, parameters: [u8]) -> Option<(u64, u64)> fails { BadMessage } {
+    answered_with(server, service_frame(0, parameters).view_of())?
+}
+
+test "GetEventInformation lists what is off-normal or waits for an acknowledgement, with its times and priorities" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    assert events_of(server, .None)?.entries.is_empty()
+    server.set_value(ObjectId.new(2, 1)?, .Real(31.0))?
+    server.set_value(ObjectId.new(19, 1)?, .Unsigned(3))?
+    let page = events_of(server, .None)?
+    assert page.entries.len() == 2 && !page.more_events
+    let first = page.entries[0].clone()
+    assert first.object == ObjectId.new(2, 1)? && first.state == .HighLimit && first.notify_type == .Some(.Alarm)
+    assert first.acknowledged == (TransitionFlags { to_off_normal: false, to_fault: true, to_normal: true })
+    assert first.priorities == .Some(TransitionPriorities { to_off_normal: 40, to_fault: 50, to_normal: 200 })
+    let next = events_of(server, .Some(first.object))?
+    assert next.entries.len() == 1 && next.entries[0].object == ObjectId.new(19, 1)?
+}
+
+test "a long list comes in pages of what one APDU holds" {
+    let options = server_options()
+    options.max_apdu = 128
+    let server = Server.new(options)?
+    defer Server.close(move server)
+    server.add_notification_class(reporting_class())?
+    for instance in 1..8u32 {
+        server.add(ServerObject { id: ObjectId.new(5, instance)?, name: "B$instance", present_value: .Enumerated(1), alarm: .Some(ServerAlarm { notification_class: 1, alarm_values: [1] }) })?
+    }
+    let after: Option<ObjectId> = .None
+    let seen: u64 = 0
+    loop {
+        let page = events_of(server, after)?
+        assert !page.entries.is_empty() && page.entries.len() < 7
+        seen += page.entries.len()
+        after = .Some(page.entries[page.entries.len() - 1].object)
+        if !page.more_events { break }
+    }
+    assert seen == 7
+}
+
+test "an acknowledgement of the event that was listed is taken and told, a wrong one changes nothing" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let id = ObjectId.new(2, 1)?
+    server.set_value(id, .Real(31.0))?
+    let _ = events_at(server, 0)
+    let listed = events_of(server, .None)?.entries[0].clone()
+    let good = acknowledge_parameters(listed, .ToOffNormal, .None, "Ann", .None)?
+    let stale = listed.clone()
+    stale.time_stamps = .Some(TransitionTimes { to_off_normal: .Sequence(9), to_fault: .Sequence(0), to_normal: .Sequence(0) })
+    assert ack_answer(server, acknowledge_parameters(stale, .ToOffNormal, .None, "Ann", .None)?.view_of())? == .Some((5, 14))
+    assert ack_answer(server, acknowledge_parameters(listed, .ToOffNormal, .Some(.LowLimit), "Ann", .None)?.view_of())? == .Some((5, 73))
+    let unknown = listed.clone()
+    unknown.object = ObjectId.new(2, 9)?
+    assert ack_answer(server, acknowledge_parameters(unknown, .ToOffNormal, .None, "Ann", .None)?.view_of())? == .Some((1, 31))
+    let silent = listed.clone()
+    silent.object = ObjectId.new(15, 1)?
+    assert ack_answer(server, acknowledge_parameters(silent, .ToOffNormal, .None, "Ann", .None)?.view_of())? == .Some((1, 74))
+    assert !server.acknowledged(id)?.to_off_normal && events_at(server, NANOS_PER_SECOND).is_empty()
+    assert ack_answer(server, good.view_of())? == .None
+    assert server.acknowledged(id)?.to_off_normal
+    let told = event_in(events_at(server, 2 * NANOS_PER_SECOND)[0].clone())?
+    assert told.notify_type == .AckNotification && told.to_state == .HighLimit && told.from_state == .None && told.ack_required == .None
+    // again, after a lost SimpleACK: accepted, and nobody is told twice
+    assert ack_answer(server, good.view_of())? == .None
+    assert events_at(server, 3 * NANOS_PER_SECOND).is_empty()
+}
+
+test "an alarm that went is acknowledged by the state it went to" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let id = ObjectId.new(2, 1)?
+    server.set_value(id, .Real(31.0))?
+    server.set_value(id, .Real(20.0))?
+    let listed = events_of(server, .None)?.entries[0].clone()
+    assert listed.state == .Normal
+    assert ack_answer(server, acknowledge_parameters(listed, .ToOffNormal, .Some(.HighLimit), "Ann", .None)?.view_of())? == .None
+    assert events_of(server, .None)?.entries.is_empty()
+}
+
+test "a request that cannot be read is rejected and nothing changes" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let id = ObjectId.new(2, 1)?
+    server.set_value(id, .Real(31.0))?
+    let good = acknowledge_parameters(events_of(server, .None)?.entries[0].clone(), .ToOffNormal, .None, "Ann", .None)?
+    let longer = good.clone()
+    longer.push(0)
+    let broken: Vec<Vec<u8>> = [good[0..good.len() - 1].to_vec(), longer, [], b"\x09\x00".to_vec()]
+    for parameters in broken {
+        let .Some(sent) = ask(server, service_frame(0, parameters.view_of()).view_of()) else { fail BadMessage { why: "no answer" } }
+        assert parse(sent.frame.view_of())?.answer is .Reject { .. }
+    }
+    let .Some(sent) = ask(server, service_frame(29, b"\x0c\x00\x80\x00\x01\x00").view_of()) else { fail BadMessage { why: "no answer" } }
+    assert parse(sent.frame.view_of())?.answer is .Reject { .. }
+    assert !server.acknowledged(id)?.to_off_normal
+}

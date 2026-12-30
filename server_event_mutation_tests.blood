@@ -1,0 +1,30 @@
+/// Changed GetEventInformation and AcknowledgeAlarm requests to a server: nothing traps, every answer is a frame within
+/// its size, and nobody but the recipients is told. The seeds are fixed.
+namespace bacnet
+
+priv const EVENT_MUTATION_SEEDS: u64 = 4000
+
+test "changed event requests to a server never trap and change nothing they do not name" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    server.set_value(ObjectId.new(2, 1)?, .Real(31.0))?
+    let listed = events_of(server, .None)?.entries[0].clone()
+    let requests: Vec<Vec<u8>> = [
+        service_frame(0, acknowledge_parameters(listed, .ToOffNormal, .None, "Ann", .None)?.view_of())
+        service_frame(29, event_information_parameters(.None).view_of())
+        service_frame(29, event_information_parameters(.Some(ObjectId.new(2, 1)?)).view_of())
+        server_frame(0x0a, 0, b"\x20\x00\x02")
+    ]
+    let answered: u64 = 0
+    for seed in 0..EVENT_MUTATION_SEEDS {
+        let rng = std.rand.seeded(seed)
+        let changed = mutated(requests[rng.below(requests.len())].view_of(), mut rng)
+        let now = seed * NANOS_PER_SECOND
+        for datagram in events_at(server, now) { assert datagram.to == address_of(10) && datagram.frame.len() <= 1500 }
+        let .Some(sent) = ask_at(server, address_of(10), changed.view_of(), now) else { continue }
+        answered += 1
+        assert sent.frame.len() <= 1500 && sent.to == address_of(10)
+        let _ = parse(sent.frame.view_of())?
+    }
+    assert answered > 100 && server.event_state(ObjectId.new(2, 1)?)? == .HighLimit
+}

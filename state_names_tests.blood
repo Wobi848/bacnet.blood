@@ -1,7 +1,5 @@
 namespace bacnet
 
-priv const PROPERTY_NOTIFY_TYPE: u32 = 72
-priv const PROPERTY_ALARM_VALUE: u32 = 6
 priv const PROPERTY_EVENT_TYPE: u32 = 37
 
 test "the states of the standard are named by the property that holds them" {

@@ -1,0 +1,28 @@
+/// The requests about events as a device reads them.
+namespace bacnet
+
+fn asked_by(frame: Vec<u8>) -> Asked {
+    let .Some(request) = read_served_request(frame.view_of()) else { return .Other }
+    request.asked.clone()
+}
+
+test "a query for events is empty or names the last object of the page before" {
+    assert asked_by(server_frame(0x0a, 4, b"\x00\x05\x01\x1d")) is .EventQuery { after } && after is .None
+    assert asked_by(server_frame(0x0a, 4, b"\x00\x05\x01\x1d\x0c\x00\x80\x00\x01")) is .EventQuery { after } && after == .Some(ObjectId.new(2, 1)?)
+    assert asked_by(server_frame(0x0a, 4, b"\x00\x05\x01\x1d\x0c\x00\x80")) is .Unreadable
+}
+
+test "an acknowledgement gives the object, the state and the time stamp, and needs every parameter" {
+    let parameters: Vec<u8> = [0x00, 0x05, 0x01, 0x00, 0x09, 0x00, 0x1c, 0x00, 0x80, 0x00, 0x01, 0x29, 0x03, 0x3e, 0x19, 0x04, 0x3f, 0x4a, 0x00, 0x41, 0x5e, 0x19, 0x05, 0x5f]
+    let read = asked_by(server_frame(0x0a, 4, parameters.view_of()))
+    assert read is .Acknowledge(asked) && asked.object == ObjectId.new(2, 1)? && asked.state == 3 && asked.stamp == .Sequence(4)
+    for length in 4..parameters.len() {
+        assert asked_by(server_frame(0x0a, 4, parameters[0..length])) is .Unreadable
+    }
+}
+
+test "a SimpleACK and an Error of an event notification answer it" {
+    assert asked_by(server_frame(0x0a, 0, b"\x20\x09\x02")) is .NotificationAcknowledged
+    assert asked_by(server_frame(0x0a, 0, b"\x50\x09\x02\x91\x05\x91\x00")) is .NotificationRefused
+    assert asked_by(server_frame(0x0a, 0, b"\x20\x09\x03")) is .Other
+}

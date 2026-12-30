@@ -96,14 +96,15 @@ priv fn device_value(state: ServerState, property: u32) -> Option<Vec<Value>> {
         PROPERTY_APPLICATION_SOFTWARE_VERSION => [Value.Text(options.application_software_version.clone())]
         PROPERTY_PROTOCOL_VERSION => [Value.Unsigned(1)]
         PROPERTY_PROTOCOL_REVISION => [Value.Unsigned(PROTOCOL_REVISION)]
-        // bits 5 subscribeCOV, 12 readProperty, 14 readPropertyMultiple, 15 writeProperty, 16 writePropertyMultiple,
-        // 33 who-Has, 34 who-Is, 38 subscribeCOVProperty, of 41
-        PROPERTY_SERVICES_SUPPORTED => [Value.BitString { unused: 7, octets: [0x04, 0x0b, 0x80, 0x00, 0x62, 0x00] }]
-        // bits 0 to 5, 8, 13, 14 and 19, of 55
-        PROPERTY_OBJECT_TYPES_SUPPORTED => [Value.BitString { unused: 1, octets: [0xfc, 0x86, 0x10, 0, 0, 0, 0] }]
+        // bits 0 acknowledgeAlarm, 5 subscribeCOV, 12 readProperty, 14 readPropertyMultiple, 15 writeProperty,
+        // 16 writePropertyMultiple, 33 who-Has, 34 who-Is, 38 subscribeCOVProperty, 39 getEventInformation, of 41
+        PROPERTY_SERVICES_SUPPORTED => [Value.BitString { unused: 7, octets: [0x84, 0x0b, 0x80, 0x00, 0x63, 0x00] }]
+        // bits 0 to 5, 8, 13, 14, 15 and 19, of 55
+        PROPERTY_OBJECT_TYPES_SUPPORTED => [Value.BitString { unused: 1, octets: [0xfc, 0x87, 0x10, 0, 0, 0, 0] }]
         PROPERTY_OBJECT_LIST => {
             let listed: Vec<Value> = [Value.Object(device_id(options))]
             for object in state.objects { listed.push(Value.Object(object.id)) }
+            for class in state.classes { listed.push(Value.Object(class_id(class.instance))) }
             listed
         }
         PROPERTY_MAX_APDU_LENGTH_ACCEPTED => [Value.Unsigned(options.max_apdu)]
@@ -125,6 +126,7 @@ priv fn device_value(state: ServerState, property: u32) -> Option<Vec<Value>> {
 /// The properties of the object `id`, or `.None` when the server has no such object.
 priv fn numbers_of(state: ServerState, id: ObjectId) -> Option<PropertyNumbers> {
     if id == device_id(state.options) { return .Some(device_property_numbers(state.options)) }
+    if class_of(state, id) is .Some(_) { return .Some(class_property_numbers()) }
     let .Some(place) = server_place(state, id) else { return .None }
     .Some(object_property_numbers(state.objects[place].clone()))
 }
@@ -137,12 +139,21 @@ priv fn server_reading(state: ServerState, asked: ObjectId, property: u32, index
         if index is .Some(_) { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_NOT_AN_ARRAY_OF_SERVER } }
         return .Encoded(active_subscriptions(state))
     }
+    if class_of(state, id) is .Some(at) && property == PROPERTY_RECIPIENT_LIST {
+        if index is .Some(_) { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_NOT_AN_ARRAY_OF_SERVER } }
+        return .Encoded(recipient_list(state.classes[at].recipients))
+    }
+    if server_place(state, id) is .Some(place) && property == PROPERTY_EVENT_TIME_STAMPS && numbers.optional.contains(property) {
+        return stamps_reading(time_stamp_elements(state.events[place].times), index)
+    }
     let found: Option<Vec<Value>> = if property == PROPERTY_PROPERTY_LIST {
         .Some(listed_properties(numbers))
     } else if id == device_id(state.options) {
         device_value(state, property)
+    } else if class_of(state, id) is .Some(at) {
+        class_value(state.classes[at], property)
     } else if server_place(state, id) is .Some(place) {
-        object_value(state.objects[place].clone(), state.commands[place].clone(), property)
+        reporting_value(state, place, numbers, property)
     } else {
         .None
     }
@@ -154,8 +165,28 @@ priv fn server_reading(state: ServerState, asked: ObjectId, property: u32, index
     .Values([values[element.to_u64() - 1].clone()])
 }
 
+/// The Event_Time_Stamps, an array of three: whole, an element or its length.
+priv fn stamps_reading(elements: Vec<Vec<u8>>, index: Option<u32>) -> ServerReading {
+    let .Some(element) = index else {
+        let whole: Vec<u8> = []
+        for stamp in elements { whole.push_bytes(stamp.view_of()) }
+        return .Encoded(whole)
+    }
+    if element == 0 { return .Values([Value.Unsigned(elements.len())]) }
+    if element.to_u64() > elements.len() { return .Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_INDEX_OF_SERVER } }
+    .Encoded(elements[element.to_u64() - 1].clone())
+}
+
+/// A property of the object at `place`, as its events say it or else as the object does.
+priv fn reporting_value(state: ServerState, place: u64, numbers: PropertyNumbers, property: u32) -> Option<Vec<Value>> {
+    if !numbers.required.contains(property) && !numbers.optional.contains(property) { return .None }
+    let reported = alarm_value_of(state.objects[place].clone(), state.events[place].clone(), property)
+    if reported is .Some(_) { return reported }
+    object_value(state.objects[place].clone(), state.commands[place].clone(), property)
+}
+
 priv fn is_array_property(property: u32) -> bool {
-    property == PROPERTY_OBJECT_LIST || property == PROPERTY_PRIORITY_ARRAY || property == PROPERTY_PROPERTY_LIST || property == PROPERTY_STATE_TEXT
+    property == PROPERTY_OBJECT_LIST || property == PROPERTY_PRIORITY_ARRAY || property == PROPERTY_PROPERTY_LIST || property == PROPERTY_STATE_TEXT || property == PROPERTY_PRIORITY || property == PROPERTY_EVENT_TIME_STAMPS
 }
 
 /// The octets of APDU the answer to `request` may have: what the requester takes, and no more than the server.

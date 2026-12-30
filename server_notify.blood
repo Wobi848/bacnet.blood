@@ -21,20 +21,22 @@ priv fn has_changed(step: f32, reported: Option<Value>, value: Value) -> bool {
     }
 }
 
-/// The Status_Flags of every object: all false.
-priv fn server_status_flags() -> Value {
-    Value.BitString { unused: 4, octets: [0] }
+/// The Status_Flags of an object: only in-alarm can be true.
+priv fn server_status_flags(in_alarm: bool) -> Value {
+    Value.BitString { unused: 4, octets: [if in_alarm { 0x80 } else { 0 }] }
 }
 
 /// The value a subscription to the object at `held` follows, and whether it has to be told.
 priv fn followed_value(state: ServerState, held: u64, subscription: Subscription) -> (Value, bool) {
     let object = state.objects[held].clone()
-    let value = if followed_property(subscription) == PROPERTY_STATUS_FLAGS { server_status_flags() } else { commanded_value(object.present_value, state.commands[held].clone()) }
-    let changed = has_changed(subscription.increment ?? object.cov_increment, subscription.reported, value)
+    let in_alarm = !(state.events[held].state is .Normal)
+    let value = if followed_property(subscription) == PROPERTY_STATUS_FLAGS { server_status_flags(in_alarm) } else { commanded_value(object.present_value, state.commands[held].clone()) }
+    // a change of the flags is told with the value as it is
+    let changed = has_changed(subscription.increment ?? object.cov_increment, subscription.reported, value) || subscription.reported_alarm != in_alarm
     (value, changed)
 }
 
-/// An invoke ID that no notification waits for. There are fewer subscriptions than IDs.
+/// An invoke ID that no notification waits for. There are fewer subscriptions and queued events than IDs.
 priv fn free_invoke(mut state: ServerState) -> u8 {
     loop {
         let id = state.next_invoke
@@ -43,13 +45,16 @@ priv fn free_invoke(mut state: ServerState) -> u8 {
         for known in state.subscriptions {
             if known.waiting is .Some(waiting) && waiting.invoke == id { used = true }
         }
+        for notice in state.notices {
+            if notice.waiting is .Some(waiting) && waiting.invoke == id { used = true }
+        }
         if !used { return id }
     }
 }
 
 /// What a notification lists: the property that is followed and, beside the Present_Value, the Status_Flags.
-priv fn server_notified_values(property: u32, value: Value) -> Vec<CovValue> {
-    let flags = CovValue { property: PROPERTY_STATUS_FLAGS, index: .None, values: [server_status_flags()], priority: .None }
+priv fn server_notified_values(property: u32, value: Value, in_alarm: bool) -> Vec<CovValue> {
+    let flags = CovValue { property: PROPERTY_STATUS_FLAGS, index: .None, values: [server_status_flags(in_alarm)], priority: .None }
     if property == PROPERTY_STATUS_FLAGS { return [flags] }
     [CovValue { property, index: .None, values: [value.clone()], priority: .None }, flags]
 }
@@ -83,13 +88,14 @@ priv fn due_notifications(mut state: ServerState, now: u64) -> Vec<Outgoing> {
         let notification = CovNotification {
             process: subscription.process, device: device_id(state.options), object: object.id,
             time_remaining_s: seconds_left(subscription, now), confirmed: subscription.confirmed,
-            values: server_notified_values(followed_property(subscription), value),
+            values: server_notified_values(followed_property(subscription), value, !(state.events[held].state is .Normal)),
         }
         let frame = cov_notification_frame(subscription.station, invoke, notification)
         if invoke is .Some(id) {
             state.subscriptions[place].waiting = .Some(CovWaiting { invoke: id, frame: frame.clone(), retry_at: now + NOTIFY_TIMEOUT_NS, retries_left: state.options.apdu_retries })
         }
         state.subscriptions[place].reported = .Some(value)
+        state.subscriptions[place].reported_alarm = !(state.events[held].state is .Normal)
         state.subscriptions[place].last_sent = .Some(now)
         due.push(Outgoing { to: subscription.from, frame })
     }

@@ -193,7 +193,7 @@ test "the device says it serves WriteProperty and SubscribeCOV" {
         let client = Client.new()
         let device = client.identify(address_of(5))?
         let services = client.read(device, device.id, 97, .None)?
-        assert services.len() == 1 && services[0] is .BitString { octets, .. } && octets[0] == 0x04 && octets[1] == 0x0b
+        assert services.len() == 1 && services[0] is .BitString { octets, .. } && octets[0] == 0x84 && octets[1] == 0x0b
     }
 }
 

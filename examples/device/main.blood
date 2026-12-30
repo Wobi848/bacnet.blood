@@ -1,11 +1,14 @@
 /// A small device that others can find, read, write and follow: a few points of an air handling unit on a `bacnet.Server`.
 ///
-/// Usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT] [--max-apdu N]
+/// Usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT] [--max-apdu N] [--notify IP] [--notify-unconfirmed IP]
 ///   --bind        the own address the device is at
 ///   --broadcast   the broadcast address of the subnet, where it hears Who-Is and sends its I-Am
 ///   --vendor      the vendor identifier ASHRAE assigned to you
 ///   --max-apdu    the largest APDU the device takes and sends (50, 128, 206, 480, 1024, 1476); a longer answer goes
 ///                 in segments to a requester that takes them
+///   --notify      turns the alarms on and tells them to this address (the port of --port, process 7), confirmed;
+///   --notify-unconfirmed   the same without asking for an answer. Alarms: a setpoint outside 11 to 29 degrees, the
+///                 pump disabled, the operating mode Manual. Off-normal and normal wait for an acknowledgement.
 /// It runs until it is stopped. The setpoint, the heating valve, the pump, the fan, its stage and the operating mode
 /// can be written by anyone who reaches the port; every write is printed.
 namespace bacnet_device
@@ -13,7 +16,9 @@ namespace bacnet_device
 priv const DEFAULT_PORT: u16 = 47808
 priv const DEFAULT_INSTANCE: u32 = 4321
 priv const ONE_SECOND_NS: u64 = 1_000_000_000
-priv const USAGE: str = "usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT] [--max-apdu N]"
+priv const USAGE: str = "usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT] [--max-apdu N] [--notify IP] [--notify-unconfirmed IP]"
+priv const NOTIFIED_PROCESS: u32 = 7
+priv const ALARM_CLASS: u32 = 1
 
 priv struct Settings {
     priv own: std.sys.Ipv4Addr
@@ -23,6 +28,8 @@ priv struct Settings {
     priv instance: u32
     priv name: str
     priv max_apdu: u64
+    /// Who is told the alarms, and whether it has to answer; without one there are no alarms.
+    priv notify: Option<(std.sys.Ipv4Addr, bool)>
 }
 
 /// The options of the command line, or `.None` when one is missing, unknown or not a number.
@@ -34,6 +41,7 @@ priv fn settings(args: Vec<str>) -> Option<Settings> fails { std.Malformed, std.
     let instance: u64 = DEFAULT_INSTANCE.to_u64()
     let name = "bacnet.blood device"
     let max_apdu: u64 = 1476
+    let notify: Option<(std.sys.Ipv4Addr, bool)> = .None
     if args.len() % 2 != 0 { return .None }
     for place in 0..args.len() / 2 {
         let value = args[place * 2 + 1].clone()
@@ -45,6 +53,8 @@ priv fn settings(args: Vec<str>) -> Option<Settings> fails { std.Malformed, std.
             "--instance" => instance = std.num.parse_u64(value)?
             "--name" => name = value
             "--max-apdu" => max_apdu = std.num.parse_u64(value)?
+            "--notify" => notify = .Some((std.sys.Ipv4Addr.parse(value)?, true))
+            "--notify-unconfirmed" => notify = .Some((std.sys.Ipv4Addr.parse(value)?, false))
             _ => return .None
         }
     }
@@ -52,7 +62,7 @@ priv fn settings(args: Vec<str>) -> Option<Settings> fails { std.Malformed, std.
     let .Some(everyone) = broadcast else { return .None }
     let .Some(number) = vendor else { return .None }
     if number > std.u16.MAX.to_u64() || port > std.u16.MAX.to_u64() || instance > bacnet.MAX_OBJECT_INSTANCE.to_u64() { return .None }
-    .Some(Settings { own: address, broadcast: everyone, vendor: number.to_u16(), port: port.to_u16(), instance: instance.to_u32(), name, max_apdu })
+    .Some(Settings { own: address, broadcast: everyone, vendor: number.to_u16(), port: port.to_u16(), instance: instance.to_u32(), name, max_apdu, notify })
 }
 
 priv fn point(kind: u32, instance: u32, name: str, present_value: bacnet.Value, units: u64, description: str) -> bacnet.ServerObject fails { bacnet.ObjectIdError } {
@@ -70,15 +80,23 @@ priv fn choice(kind: u32, instance: u32, name: str, present: u64, texts: Vec<str
 }
 
 /// The points of the unit. The units are the numbers of the standard: 62 degrees Celsius, 98 percent, 95 none.
-priv fn add_points(server: bacnet.Server) fails { bacnet.Error, bacnet.ObjectIdError } {
+priv fn add_points(server: bacnet.Server, alarms: bool) fails { bacnet.Error, bacnet.ObjectIdError } {
     server.add(bacnet.ServerObject { id: bacnet.ObjectId.new(0, 1)?, name: "Supply air temperature", present_value: .Real(21.5), units: 62, description: "after the heating coil", cov_increment: 0.5 })?
-    server.add(writable(2, 1, "Supply air setpoint", .Real(22.0), 62, .Some(10.0), .Some(30.0))?)?
+    let setpoint = writable(2, 1, "Supply air setpoint", .Real(22.0), 62, .Some(10.0), .Some(30.0))?
+    let pump = writable(5, 1, "Pump enable", .Enumerated(1), 95, .None, .None)?
+    let mode = choice(19, 1, "Operating mode", 2, ["Off", "Auto", "Manual"])?
+    if alarms {
+        setpoint.alarm = .Some(bacnet.ServerAlarm { notification_class: ALARM_CLASS, high_limit: .Some(29.0), low_limit: .Some(11.0), deadband: 0.5 })
+        pump.alarm = .Some(bacnet.ServerAlarm { notification_class: ALARM_CLASS, alarm_values: [0] })
+        mode.alarm = .Some(bacnet.ServerAlarm { notification_class: ALARM_CLASS, alarm_values: [3] })
+    }
+    server.add(setpoint)?
     server.add(writable(1, 1, "Heating valve", .Real(0.0), 98, .Some(0.0), .Some(100.0))?)?
     server.add(point(3, 1, "Filter alarm", .Enumerated(0), 95, "")?)?
-    server.add(writable(5, 1, "Pump enable", .Enumerated(1), 95, .None, .None)?)?
+    server.add(pump)?
     server.add(writable(4, 1, "Fan", .Enumerated(0), 95, .None, .None)?)?
     server.add(choice(14, 1, "Fan stage", 1, ["Off", "Low", "High"])?)?
-    server.add(choice(19, 1, "Operating mode", 2, ["Off", "Auto", "Manual"])?)?
+    server.add(mode)?
 }
 
 /// A value as the example prints it.
@@ -135,7 +153,12 @@ priv fn start(given: Settings) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll,
         max_apdu: given.max_apdu, address: std.sys.SocketAddr.v4(given.own, given.port), broadcast: std.sys.SocketAddr.v4(given.broadcast, given.port),
     })?
     defer bacnet.Server.close(move server)
-    add_points(server)?
+    if given.notify is .Some(to) {
+        let recipient = bacnet.ServerRecipient { address: std.sys.SocketAddr.v4(to.0, given.port), process: NOTIFIED_PROCESS, confirmed: to.1 }
+        let ack_required = bacnet.TransitionFlags { to_off_normal: true, to_fault: false, to_normal: true }
+        server.add_notification_class(bacnet.ServerNotificationClass { instance: ALARM_CLASS, name: "Alarms", ack_required, recipients: [recipient] })?
+    }
+    add_points(server, given.notify is .Some(_))?
     provide { bacnet.Wire.Udp(given.own, given.port, .Subnet(given.broadcast)) } {
         std.sys.Stdio.eprintln("bacnet_device: device ${given.instance} at ${given.own.text()}:${given.port}")
         run(server)?
