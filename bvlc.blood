@@ -69,12 +69,17 @@ priv fn read_foreign_table() -> std.bytes.Bytes {
     framed(READ_FOREIGN_TABLE, b"")
 }
 
-/// Delete-Foreign-Device-Table-Entry (annex J.2.9) for the entry of `address`. It fails with
-/// `Error.OutOfRange` for an address that is not IPv4.
-priv fn delete_foreign_entry(address: std.sys.SocketAddr) -> std.bytes.Bytes fails { Error } {
+/// Delete-Foreign-Device-Table-Entry (annex J.2.9) for the entry of `address`. An IPv6 address takes 16 octets
+/// (annex U), which `Wire.Udp6` passes on; `Wire.Udp` sends to no IPv6 address.
+priv fn delete_foreign_entry(address: std.sys.SocketAddr) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
-    let .V4(ip) = address.ip() else { fail Error.OutOfRange }
-    body.push_u32_be(ip.bits())
+    match address.ip() {
+        .V4(ip) => body.push_u32_be(ip.bits())
+        .V6(ip) => {
+            body.push_u64_be(ip.hi)
+            body.push_u64_be(ip.lo)
+        }
+    }
     body.push_u16_be(address.port())
     framed(DELETE_FOREIGN_ENTRY, body.view_of())
 }

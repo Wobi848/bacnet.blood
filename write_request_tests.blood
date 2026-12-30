@@ -83,3 +83,27 @@ test "a SimpleACK is read, with its invoke ID and its service" {
 test "a SimpleACK that stops after the invoke ID is garbled, with its invoke ID known" {
     assert parse(b"\x81\x0a\x00\x08\x01\x00\x20\x09")?.answer is .Garbled { invoke, .. } && invoke == 9
 }
+
+fn device_at_v6(hi: u64, lo: u64) -> Device {
+    device_at(std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi, lo }, 47808), .None)
+}
+
+test "a write goes to one host of IPv6, also a link-local one" {
+    assert (try check_write_target(device_at_v6(0xfd00_0000_0000_0000, 1), object_of(2, 5))).is_ok()
+    assert (try check_write_target(device_at_v6(0xfe80_0000_0000_0000, 1), object_of(2, 5))).is_ok()
+    assert (try check_write_target(device_at_v6(0, 1), object_of(2, 5))).is_ok()
+}
+
+test "a write is refused for a group, the unspecified and an IPv4-mapped address of IPv6" {
+    let refused: Vec<Device> = [
+        device_at_v6(0xff02_0000_0000_0000, 0xbac0)
+        device_at_v6(0xff05_0000_0000_0000, 0xbac0)
+        device_at_v6(0xff0e_0000_0000_0000, 1)
+        device_at_v6(0, 0)
+        device_at_v6(0, 0x0000_ffff_0a00_0001)
+        device_at_v6(0, 0x0000_ffff_ffff_ffff)
+    ]
+    for device in refused {
+        assert (try check_write_target(device, object_of(2, 5))) is .Err(Error.OutOfRange)
+    }
+}

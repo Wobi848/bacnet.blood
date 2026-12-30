@@ -24,11 +24,12 @@ test "the requests for the two tables have no body" {
 }
 
 test "Delete-Foreign-Device-Table-Entry names the entry by address and port" {
-    assert delete_foreign_entry(ten(9))?.view_of().eq(b"\x81\x08\x00\x0a\x0a\x00\x00\x09\xba\xc0")
+    assert delete_foreign_entry(ten(9)).view_of().eq(b"\x81\x08\x00\x0a\x0a\x00\x00\x09\xba\xc0")
 }
 
-test "an entry that is not an IPv4 address cannot be named" {
-    assert (try delete_foreign_entry(std.sys.SocketAddr.localhost_v6(47808))) is .Err(Error.OutOfRange)
+test "an entry of IPv6 is named by 16 octets of address and the port" {
+    let own = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0xfd00_0000_0000_0000, lo: 9 }, 47808)
+    assert delete_foreign_entry(own).view_of().eq(b"\x81\x08\x00\x16\xfd\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x09\xba\xc0")
 }
 
 test "Distribute-Broadcast-To-Network carries the NPDU of a Who-Is" {
