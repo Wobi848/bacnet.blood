@@ -20,8 +20,8 @@ The `github:` line was tried with `v0.1.0` in an empty folder: `blood pkg add`, 
 the program in the README work. The package is found at the repository root. With a local clone the capabilities
 were also seen to be enforced: an app whose own `caps` lack `.Clock` is refused with "cannot grant 'bacnet'
 capability .Clock: exceeds own caps ceiling".
-The dependant needs `.Net` and `.Clock`; `std.sys.Poll` is not a capability. The compiler pin (`toolchain: "0.0.26"`)
+The dependant needs `.Net` and `.Clock`; `std.sys.Poll` is not a capability. The compiler pin (`toolchain: "0.0.28"`)
 is in this repository's `workspace.blood`, which only applies when you work in this repository: a dependant
-chooses its own compiler, and nothing makes it use 0.0.26. Only 0.0.26 was tried, so on another version the
-library may not compile. The workspace's example `bacnet_reader` is not built by the dependant; whether it
+chooses its own compiler, and nothing makes it use 0.0.28. The released versions up to 0.7.0 were tried with
+0.0.26, the repository is now checked with 0.0.28; on another version the library may not compile. The workspace's example `bacnet_reader` is not built by the dependant; whether it
 is fetched along with the dependency was not looked at.
