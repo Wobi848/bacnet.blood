@@ -5,7 +5,7 @@ fn split(args: Vec<str>) -> str {
     try {
         let split = split_trunk(args)?
         let trunk = if split.trunk is .Some(t) { "${t.path} ${t.baud} ${t.station} ${t.echo}" } else { "ip" }
-        "$trunk | ${std.text.join(split.rest.clone(), " ")}"
+        "$trunk | ${std.text.join(split.rest, " ")}"
     } catch {
         Refusal { reason } => reason
     }

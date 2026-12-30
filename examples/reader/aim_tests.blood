@@ -44,7 +44,7 @@ fn asked(args: Vec<str>) -> Option<u8> {
         asks_about(command)
     } catch {
         // a line that is no command: never what a test expects
-        _ => .Some(255)
+        usage => .Some(if usage.code == 0 { 254 } else { 255 })
     }
 }
 
