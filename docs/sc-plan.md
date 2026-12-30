@@ -76,7 +76,7 @@ differ from the address connected to (`ClientConfig.server_name`).
 **The price of `http`.** A package that depends on it has to grant `.Clock, .Fs, .Net, .Process, .Random, .Scheduler`,
 all it declares, even to use only the frame codec **[seen with 0.0.26]**. The other way is an own WebSocket client of
 binary messages, ping and close (some hundred lines, another parser of untrusted octets), with `tls` alone. The
-recommendation is `http.WsClient`; the owner of the project decides before task 5.
+decision (2026-12-30) is `http.WsClient`.
 
 **Missing in Blood:** client certificates; a way to pass them to `http`; a check of the certificate chain without the
 host name, should BACnet/SC want that ([open](#what-cannot-be-known-without-the-standard)). Revocation is not checked.
