@@ -1,14 +1,13 @@
 /// What a server answers to reads of its Schedule and Calendar objects (clauses 12.9 and 12.24). Pure.
 namespace bacnet
 
-priv const PROPERTY_RELIABILITY_OF_SERVER: u32 = 103
 
 priv fn timed_property_numbers(state: ServerState, id: ObjectId) -> Option<PropertyNumbers> {
     let common: Vec<u32> = [PROPERTY_OBJECT_IDENTIFIER, PROPERTY_OBJECT_NAME, PROPERTY_OBJECT_TYPE, PROPERTY_PRESENT_VALUE]
     let description: str = ""
     let optional: Vec<u32> = []
     if schedule_place(state, id) is .Some(place) {
-        for property in [PROPERTY_EFFECTIVE_PERIOD, PROPERTY_SCHEDULE_DEFAULT, PROPERTY_LIST_OF_OBJECT_PROPERTY_REFERENCES, PROPERTY_PRIORITY_FOR_WRITING, PROPERTY_STATUS_FLAGS, PROPERTY_RELIABILITY_OF_SERVER, PROPERTY_OUT_OF_SERVICE] { common.push(property) }
+        for property in [PROPERTY_EFFECTIVE_PERIOD, PROPERTY_SCHEDULE_DEFAULT, PROPERTY_LIST_OF_OBJECT_PROPERTY_REFERENCES, PROPERTY_PRIORITY_FOR_WRITING, PROPERTY_STATUS_FLAGS, PROPERTY_RELIABILITY, PROPERTY_OUT_OF_SERVICE] { common.push(property) }
         optional = [PROPERTY_WEEKLY_SCHEDULE, PROPERTY_EXCEPTION_SCHEDULE]
         description = state.schedules[place].given.description.clone()
     } else {
@@ -47,7 +46,7 @@ priv fn timed_reading(state: ServerState, id: ObjectId, property: u32, index: Op
         PROPERTY_PRIORITY_FOR_WRITING => .Values([Value.Unsigned(given.priority_for_writing.to_u64())])
         PROPERTY_STATUS_FLAGS => .Values([server_status_flags(false)])
         // no fault detected
-        PROPERTY_RELIABILITY_OF_SERVER => .Values([Value.Enumerated(0)])
+        PROPERTY_RELIABILITY => .Values([Value.Enumerated(0)])
         PROPERTY_OUT_OF_SERVICE => .Values([Value.Boolean(false)])
         PROPERTY_EFFECTIVE_PERIOD => .Encoded(period_octets(given.effective_period))
         _ => .Encoded(control_octets(given.controls))
