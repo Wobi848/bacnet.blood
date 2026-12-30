@@ -99,10 +99,13 @@ priv fn list_by_index(mut client: bacnet.Client, mut run: Run, mut lines: Vec<st
     let length = client.count_objects(run.device)?
     lines.push("length: $length")
     if run.objects.len() == 0 {
-        let list = client.list_objects(run.device)?
-        run.objects = list.objects.clone()
+        let first = std.num.min(length, run.most_objects)
+        for index in 1..=first {
+            let values = client.read(run.device, run.device.id, bacnet.PROPERTY_OBJECT_LIST, .Some(index.to_u32()))?
+            for object in objects_of(values)? { run.objects.push(object) }
+        }
         count_by_type(run.objects, mut lines)
-        if list.problems.len() > 0 { lines.push("${list.problems.len()} entries not given") }
+        if first < length { lines.push("only the first $first were read (--objects)") }
         return .Done
     }
     if length != run.objects.len() { return .Failed("the length is $length, the whole list has ${run.objects.len()} objects") }

@@ -6,6 +6,9 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ### New
 
+- `bacnet_reader report ADDRESS` checks one device and writes a text report, over IPv4, IPv6 and MS/TP. It only reads, and without
+  `--with-names` the report holds no address, instance, name or text of the device
+  ([trying a device on a test bench](docs/device-test.md)).
 - `bacnet_mstp` can be added from a repository of its own, [bacnet-mstp.blood](https://github.com/Wobi848/bacnet-mstp.blood), without a clone of this one
   ([page](docs/mstp.md#using-it)).
 

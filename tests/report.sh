@@ -135,6 +135,16 @@ done
 for secret in Stack-Server 3001 "$relay_ip" "$device_ip"; do lacks stack "$secret"; done
 echo "ok: report of the server of bacnet-stack: only reads on the wire (${counts% *} datagrams), nothing that names it"
 
+for many in 10.78.0.255 255.255.255.255 224.0.0.1; do
+    if timeout 10 "$reader" report "$many" --bind "$own_ip" >"$work/many.txt" 2>"$work/many.err"; then fail "report took $many"; fi
+    grep -q "report asks one device" "$work/many.err" || fail "report $many said: $(cat "$work/many.err")"
+done
+if timeout 60 "$reader" report "$device_ip" --bind "$own_ip" --port 47808 --objects 1 --output "$work/no-folder/report.txt" >"$work/kept.txt" 2>"$work/kept.err"; then
+    fail "a report that could not be written ended with 0"
+fi
+has kept "identify: ok"
+echo "ok: a broadcast address is refused, and a report that cannot be written to its file is shown"
+
 status=0
 timeout 60 "$reader" report "$device_ip" --bind "$own_ip" --port 47850 >"$work/silent.txt" 2>"$work/silent.err" || status=$?
 [ "$status" -eq 1 ] || fail "a silent device ended with $status"

@@ -122,6 +122,7 @@ priv fn report_device(link: Link, wanted: Wanted, output: Option<str>, overwrite
     // before anything is asked of the device
     if output is .Some(path) && !overwrite && is_there(path) { return complain("$path is there already; --overwrite replaces it") }
     let target = address_of(link.address, link.port)?
+    if !is_one_host(target) { return complain("report asks one device: ${link.address} is a broadcast, a group or no address (an IPv4 address that ends in 255 is taken for a broadcast)") }
     let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer std.sys.Signals.close(move signals)?
     let deadline = std.sys.Clock.now().saturating_add(wanted.limit_s * NANOS_PER_SECOND)
@@ -132,7 +133,11 @@ priv fn report_device(link: Link, wanted: Wanted, output: Option<str>, overwrite
     report.text.push("\n${summary_line(report)}\n")
     match output {
         .Some(path) => {
-            if save(path, std.bytes.of_str(report.text).view_of(), overwrite) != 0 { return 1 }
+            if save(path, std.bytes.of_str(report.text).view_of(), overwrite) != 0 {
+                // the run is not lost: it cannot be repeated for free on a real device
+                let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(report.text).view_of())?
+                return 1
+            }
             std.sys.Stdio.eprintln("bacnet_reader: ${summary_line(report)}")
         }
         .None => { let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(report.text).view_of())? }

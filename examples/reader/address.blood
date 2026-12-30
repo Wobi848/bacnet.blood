@@ -25,6 +25,15 @@ priv fn is_station_address(address: std.sys.SocketAddr) -> bool {
     ip.addr <= 255
 }
 
+/// Whether a request to `address` goes to one host: no broadcast, group or empty address. The mask of the network is not
+/// known, so every IPv4 address that ends in 255 is taken for a broadcast.
+priv fn is_one_host(address: std.sys.SocketAddr) -> bool {
+    match address {
+        .V4 { ip, .. } => is_station_address(address) && ip.addr != 0 || ip.addr >> 24 > 0 && ip.addr >> 24 < 224 && ip.addr & 255 != 255
+        .V6 { ip, .. } => ip.hi >> 56 != 0xff && (ip.hi != 0 || ip.lo != 0)
+    }
+}
+
 /// An address of a device as a line of the output shows it: a station by its number.
 priv fn device_text(address: std.sys.SocketAddr) -> str {
     if is_station_address(address) { return "${bacnet_mstp.station_of(address)}" }

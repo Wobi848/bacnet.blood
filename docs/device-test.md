@@ -34,11 +34,12 @@ device until you know what it does there.
 
 Confirmed reads only: ReadProperty, ReadPropertyMultiple, ReadRange and GetEventInformation, with the acknowledgements
 of segmented answers. No write, subscription, acknowledgement, time, restart, create, file access or broadcast: a layer
-under the report refuses to send anything else. Over IPv6 the two sides first tell each other their virtual addresses
+under the report refuses to send anything else, and an ADDRESS that is a broadcast or a group is refused. Over IPv6 the two sides first tell each other their virtual addresses
 ([IPv6](ipv6.md)), and over MS/TP the program passes the token and polls for other masters, as every station does.
 
 One request at a time, with a pause before each (`--pause`, milliseconds, default 50, at least 20). The whole run ends
-after `--limit` seconds (default 300), or at Ctrl-C; the report then holds what is known so far. A device that does not
+after `--limit` seconds (default 300), or at Ctrl-C; the report then holds what is known so far (Ctrl-C is looked at before each request, over MS/TP after the
+wait for the ring). A report that cannot be written to its `--output` is shown instead. A device that does not
 answer ends it after the first step.
 
 ## What is in the report
