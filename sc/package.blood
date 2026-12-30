@@ -1,5 +1,5 @@
-// BACnet/SC, being built after docs/sc-plan.md: so far the frames and the connections of a node, pure code. No client can connect to a
-// real hub with this yet. The layer will need more caps (docs/sc-plan.md); they come with the code that uses them.
+// BACnet/SC, being built after docs/sc-plan.md: the layer `Sc` (docs/sc.md). It can NOT connect to a real hub: the
+// TLS of Blood has no client certificate to give, and only a stand-in hub on loopback is taken.
 Package {
     name: "bacnet_sc"
     version: "0.7.0"

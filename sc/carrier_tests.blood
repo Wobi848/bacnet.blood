@@ -1,0 +1,24 @@
+namespace bacnet_sc
+
+priv fn loopback_port(port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port) }
+
+test "a port nobody listens on is unreachable" {
+    provide { std.sys.Net.Live } {
+        let roots: Result<tls.TrustStore, tls.Error> = try tls.TrustStore.from_pem(std.bytes.of_str(TEST_CA).view_of())
+        let trusted: tls.TrustStore = match move roots { .Ok(one) => move one
+            .Err(_) => missing() }
+        // port 1 of loopback: nothing of a test listens there
+        let got: Result<Carrier, ScError> = try dial(loopback_port(1), move trusted, secrets_of(b"0123456789012345678901234567890123456789012345678901234567"), 1_000_000_000, std.time.Timestamp { ns: 1_830_000_000_000_000_000 })
+        match move got {
+            .Ok(carrier) => { release_carrier(move carrier)
+                assert false }
+            .Err(why) => assert why == .Unreachable
+        }
+    }
+}
+
+test "the random octets of a connection are cut into its secrets" {
+    let secrets = secrets_of(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    assert secrets.seed[0] == b"a"[0] && secrets.seed[31] == b"F"[0]
+    assert secrets.nonce[0] == b"G"[0] && secrets.nonce[15] == b"V"[0]
+}

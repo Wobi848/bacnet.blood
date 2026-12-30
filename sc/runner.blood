@@ -1,0 +1,133 @@
+/// The body of the thread of a hub connection: it drives the connector with the sockets, so the node answers the
+/// hub and keeps its place while the program does anything else. It ends when the layer closes the outgoing
+/// queue, or when the first round of connecting fails. It never waits for the program.
+namespace bacnet_sc
+
+/// The NPDUs that may wait for the thread; more are dropped, the newest first (a client asks again).
+priv const OUTGOING_CAPACITY: u64 = 16
+/// The longest wait for the hub: how late a datagram of the program can be seen.
+priv const LONGEST_WAIT_NS: u64 = 10_000_000
+/// How long a node that leaves may take.
+priv const LEAVE_WAIT_NS: u64 = 1_000_000_000
+/// With so many octets waiting for the socket, the program's NPDUs wait and no more is read.
+priv const MOST_PENDING: u64 = 65_536
+
+/// What the thread knows, for the calls of the layer.
+@derive(Copy)
+priv struct Status {
+    priv connected: bool
+    /// Why the last connection failed or ended.
+    priv why: Option<ScError>
+}
+
+/// What the thread is started with. It releases all of it when it ends.
+priv linear struct Job {
+    priv plan: Plan
+    priv seed: u64
+    priv outgoing: std.sync.Channel<ToHub>
+    priv delivery: Delivery
+    /// Says once how the start went.
+    priv ready: std.sync.Sink<Option<ScError>>
+    priv status: std.sync.Shared<std.sync.Mutex<Status>>
+}
+
+priv fn release_job(move job: Job) {
+    let Job { plan, seed, outgoing, delivery, ready, status } = move job
+    std.sync.Channel.release(move outgoing)
+    std.sync.Sink.release(move ready)
+    std.sync.Shared.release_mutex<Status>(move status)
+    // Last: its release closes the inbox, and the layer then looks at the status.
+    release_delivery(move delivery)
+}
+
+priv fn reason_of(end: End) -> Option<ScError> {
+    match end {
+        .Refused { class, code } => .Some(.HubRefused { class, code })
+        .DuplicateVmac => .Some(.HubRefused { class: ERROR_CLASS_COMMUNICATION, code: ERROR_NODE_DUPLICATE_VMAC })
+        .ConnectTimeout | .HeartbeatTimeout | .Disconnected | .DisconnectedByHub | .TooLong | .TextMessage => .Some(.NoAnswer)
+        .LinkLost => .None
+    }
+}
+
+priv fn note(job_status: std.sync.Shared<std.sync.Mutex<Status>>, connected: bool, why: Option<ScError>) {
+    std.sync.Shared.with_mutex<Status, ()>(job_status) { mut status =>
+        status.connected = connected
+        if why is .Some(found) { status.why = .Some(found) }
+    }
+}
+
+priv fn status_of(status: std.sync.Shared<std.sync.Mutex<Status>>) -> Status {
+    std.sync.Shared.with_mutex<Status, Status>(status) { mut kept => kept }
+}
+
+/// Random octets for masks, seeds and IDs; `.None` when the system gives none.
+priv fn random_octets(count: u64) -> Option<Vec<u8>> needs { std.sys.Random } {
+    let got: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(count)
+    match got {
+        .Ok(octets) => if octets.len() == count { .Some(octets.clone()) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+priv fn run_node(move job: Job) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let settings = ConnectorSettings { uuid: job.plan.settings.uuid, max_bvlc: job.plan.settings.max_bvlc, max_npdu: job.plan.settings.max_npdu, has_failover: job.plan.settings.has_failover, times: job.plan.settings.times }
+    let made: Result<Connector, BadSettings> = try new_connector(move settings, job.seed, std.sys.Clock.now())
+    match move made {
+        .Ok(node) => {
+            let connector = move node
+            let sockets = Sockets { primary: .Empty, failover: .Empty, aliases: new_aliases() }
+            serve_node(job, mut connector, mut sockets)
+            release_sockets(move sockets)
+        }
+        .Err(_) => {
+            let _ = job.ready.try_send(.Some(.BadTimes))
+        }
+    }
+    release_job(move job)
+}
+
+priv fn serve_node(job: Job, mut connector: Connector, mut sockets: Sockets) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let ready_said = false
+    let leave_at: Option<u64> = .None
+    loop {
+        let now = std.sys.Clock.now()
+        let step = connector_wake(mut connector, now)
+        carry_out(job, mut connector, mut sockets, step)
+        send_waiting(job, mut connector, mut sockets)
+        let connected = connected_hub(connector).is_some()
+        note(job.status, connected, .None)
+        if !ready_said && connected {
+            ready_said = true
+            let _ = job.ready.try_send(.None)
+        }
+        // no hub in the first round: the start fails
+        if !ready_said && connector.links.is_empty() {
+            let _ = job.ready.try_send(.Some(status_of(job.status).why ?? .NoAnswer))
+            return
+        }
+        if job.outgoing.is_closed() {
+            if leave_at.is_none() {
+                leave_at = .Some(now + LEAVE_WAIT_NS)
+                let stopped = connector_stop(mut connector, now)
+                carry_out(job, mut connector, mut sockets, stopped)
+            }
+            if is_stopped(connector) || (leave_at is .Some(limit) && now >= limit) { return }
+        }
+        let wake = next_wake(connector) ?? now + LONGEST_WAIT_NS
+        wait_for_hub(mut sockets, std.num.min(wake.saturating_sub(now), LONGEST_WAIT_NS))
+        for hub in [Hub.Primary, Hub.Failover] { listen(job, mut connector, mut sockets, hub) }
+    }
+}
+
+/// Takes the datagrams of the program while the hub takes them.
+priv fn send_waiting(job: Job, mut connector: Connector, mut sockets: Sockets) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    for _ in 0..OUTGOING_CAPACITY {
+        let .Some(hub) = connected_hub(connector) else { return }
+        if pending_octets(mut sockets, hub) > MOST_PENDING { return }
+        let .Ok(next) = move job.outgoing.try_recv() else { return }
+        let .Some(destination) = alias_out(sockets.aliases, next.destination) else { continue }
+        let made: Result<Step, SendRefused> = try connector_send(mut connector, destination, next.npdu.view_of())
+        // what the hub does not take is dropped, as on any network
+        if move made is .Ok(step) { carry_out(job, mut connector, mut sockets, move step) }
+    }
+}

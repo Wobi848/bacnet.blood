@@ -1,0 +1,114 @@
+/// `bacnet.Wire` over a connection to a hub: the client's datagrams travel as messages of BACnet/SC, and a
+/// thread of its own keeps the connection while the program does anything else. `send` hands the thread the
+/// NPDU, `receive` waits for what it delivers. After ASHRAE 135, annex AB, written without its text. No client
+/// certificate can be given to the TLS of Blood yet, so only a stand-in hub on loopback is connected to
+/// (docs/sc.md).
+namespace bacnet_sc
+
+/// The datagrams that may wait for the program; more drops the oldest.
+priv const INCOMING_CAPACITY: u64 = 64
+/// How long the start waits beyond the connect waits of both hubs.
+priv const START_SLACK_NS: u64 = 5_000_000_000
+
+/// The program's ends of the thread's queues.
+priv linear struct Running {
+    priv thread: std.sys.Thread<()>
+    priv outgoing: std.sync.Sink<ToHub>
+    priv inbox: Inbox
+    priv status: std.sync.Shared<std.sync.Mutex<Status>>
+}
+
+/// A connection to the hub of `options`, or to its failover hub. It fails when the options are refused (only a
+/// hub on loopback is taken) and when no hub answers in the first round. Later the thread connects again by
+/// itself; while it has no hub, `send` and `receive` fail. The end of the layer sends what waits and leaves the
+/// hub, within a second.
+///
+/// An address of this layer is the virtual address of a node: the one a datagram came from. A broadcast goes to
+/// every node of the hub.
+pub layer Sc(options: ScOptions): bacnet.Wire needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads } fails { ScError } {
+    let running: Running = start(options)?
+    defer stop(move running)
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let .Some(outbound) = outbound_of(to, frame) else {
+            fail std.sys.IoError { path: "not a datagram for a hub", kind: .Invalid }
+        }
+        if !status_of(running.status).connected { fail no_hub() }
+        match running.outgoing.try_send(move outbound) {
+            .Ok(_) => {}
+            .Err(.Full { .. }) => {}
+            .Err(.Closed { .. }) => fail no_hub()
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<bacnet.Datagram> fails { std.sys.IoError } {
+        let received: Option<bacnet.Datagram> = .None
+        match next_datagram(running.inbox, timeout_ns) {
+            .Datagram(datagram) => received = .Some(datagram.clone())
+            .Nothing => {
+                if !status_of(running.status).connected { fail no_hub() }
+            }
+            .Closed => fail no_hub()
+        }
+        received
+    }
+    fn now() -> u64 {
+        std.sys.Clock.now()
+    }
+}
+
+priv fn no_hub() -> std.sys.IoError {
+    std.sys.IoError { path: "no connection to a hub", kind: .Other { code: std.os.ENOTCONN } }
+}
+
+/// What a frame of the client is on the hub; `.None` for one that cannot go there.
+priv fn outbound_of(to: std.sys.SocketAddr, frame: [u8]) -> Option<ToHub> {
+    let made = to_hub(to, frame)
+    let .Some(outbound) = made else { return .None }
+    if outbound.npdu.len() > OWN_MAX_NPDU.to_u64() { return .None }
+    .Some(ToHub { destination: outbound.destination, npdu: outbound.npdu.clone() })
+}
+
+/// Starts the thread and waits until it is connected or has given up.
+priv fn start(options: ScOptions) -> Running needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads } fails { ScError } {
+    let plan = plan_of(options)?
+    let .Some(random) = random_octets(8) else { fail ScError.NoRandom }
+    let seed: u64 = 0
+    for i in 0..8 { seed = seed << 8 | random[i].to_u64() }
+    let wait = plan.settings.times.connect_wait_ns.saturating_mul(2).saturating_add(START_SLACK_NS)
+    let outgoing: std.sync.Channel<ToHub> = std.sync.Channel.new(OUTGOING_CAPACITY)
+    let InboxEnds { inbox, delivery } = new_inbox(INCOMING_CAPACITY)
+    let ready: std.sync.Channel<Option<ScError>> = std.sync.Channel.new(1)
+    let status = std.sync.Shared.new_mutex<Status>(Status { connected: false, why: .None })
+    let sink = outgoing.sink()
+    let job = Job { plan: move plan, seed, outgoing: move outgoing, delivery: move delivery, ready: ready.sink(), status: status.share() }
+    let thread: std.sys.Thread<()> = match std.sys.Thread.spawn(move job, { move j => run_node(move j) }) {
+        .Ok(started) => move started
+        .Err(refused) => {
+            release_job(move refused.arg)
+            std.sync.Sink.release(move sink)
+            release_inbox(move inbox)
+            std.sync.Shared.release_mutex<Status>(move status)
+            std.sync.Channel.release(move ready)
+            fail ScError.Thread
+        }
+    }
+    let running = Running { thread: move thread, outgoing: move sink, inbox: move inbox, status: move status }
+    let answer: Option<ScError> = match ready.recv_timeout(wait) {
+        .Ok(tried) => tried
+        .Err(_) => .Some(.NoAnswer)
+    }
+    std.sync.Channel.release(move ready)
+    if answer is .Some(why) {
+        stop(move running)
+        fail why
+    }
+    running
+}
+
+priv fn stop(move running: Running) {
+    let Running { thread, outgoing, inbox, status } = move running
+    // The only sink: its release closes the queue, which tells the thread to leave.
+    std.sync.Sink.release(move outgoing)
+    std.sys.Thread.join(move thread)
+    release_inbox(move inbox)
+    std.sync.Shared.release_mutex<Status>(move status)
+}

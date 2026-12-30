@@ -1,0 +1,11 @@
+/// The pure parts of the thread; the thread itself runs against the stand-in hub in tests/sc.sh.
+namespace bacnet_sc
+
+test "why a connection ended is why the layer does not start" {
+    assert reason_of(.Refused { class: 7, code: 143 }) == .Some(.HubRefused { class: 7, code: 143 })
+    assert reason_of(.DuplicateVmac) == .Some(.HubRefused { class: 7, code: 151 })
+    assert reason_of(.ConnectTimeout) == .Some(.NoAnswer)
+    assert reason_of(.DisconnectedByHub) == .Some(.NoAnswer)
+    // the link said why when it failed
+    assert reason_of(.LinkLost) is .None
+}

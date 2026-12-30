@@ -1,0 +1,36 @@
+/// The layer without a hub: what it refuses. With a hub on loopback: tests/sc.sh.
+namespace bacnet_sc
+
+priv fn somebody() -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([2, 0, 0, 0]), 7) }
+
+priv fn frame_of(npdu_octets: u64) -> Vec<u8> {
+    let length = npdu_octets + 4
+    let frame: Vec<u8> = [0x81, 0x0a, (length >> 8).to_u8(), (length & 0xff).to_u8()]
+    for _ in 0..npdu_octets { frame.push(1) }
+    frame
+}
+
+test "an NPDU of at most 1497 octets goes to the hub" {
+    assert outbound_of(somebody(), frame_of(1497).view_of()) is .Some(_)
+    assert outbound_of(somebody(), frame_of(1498).view_of()) is .None
+    assert outbound_of(somebody(), [0x81, 0x05, 0, 6, 0, 60]) is .None
+}
+
+priv fn start_of(hub: str) -> Option<ScError> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads } {
+    let options = ScOptions { hub: hub.clone(), ca_pem: std.bytes.of_str(TEST_CA), uuid: [9; 16], connect_wait_ns: 2_000_000_000 }
+    let started: Result<Running, ScError> = try start(options)
+    match move started {
+        .Ok(running) => {
+            stop(move running)
+            .None
+        }
+        .Err(why) => .Some(why)
+    }
+}
+
+test "the layer does not start for a hub elsewhere, or for one that does not answer" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        assert start_of("wss://10.0.0.1:47900") == .Some(.NotALoopbackHub)
+        assert start_of("wss://127.0.0.1:1") == .Some(.Unreachable)
+    }
+}
