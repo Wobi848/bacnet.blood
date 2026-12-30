@@ -1,6 +1,6 @@
 # bacnet.blood: concept and roadmap
 
-Status: [0.6.0](#060-ipv6) is the newest version. What is left needs real equipment, or something Blood cannot do yet.
+Status: 0.7.0 is the newest version. What is left needs real equipment, or something Blood cannot do yet.
 
 ## Goal
 
@@ -51,6 +51,7 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | **0.4.0 MS/TP, files, managing a device** | devices on an RS-485 trunk; reading and writing files; restart, silencing, backup and restore, creating and deleting objects, single list elements | done; [open points](#040-mstp-files-managing-a-device) |
 | **0.5.0 Being a device** | offering values of one's own to the network: found, read, written where allowed, followed | done; [open points](#050-being-a-device) |
 | **0.6.0 IPv6** | BACnet/IPv6 (annex U); more of being a device | done but for hearing a group; [open points](#060-ipv6) |
+| **0.7.0 The example program over MS/TP** | `bacnet_reader --mstp` ([page](reader.md#over-mstp)); serial.blood 0.2.0 | done |
 | 1.0.0 | a stable public interface | a long way off: only when everything is finished and tested ([conditions](#before-100)) |
 
 A try with **real devices** does not wait for a version: it comes as soon as there is a test setup

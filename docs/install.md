@@ -3,7 +3,7 @@
 Part of the [README](../README.md).
 
 ```sh
-blood pkg add github:Wobi848/bacnet.blood@v0.6.0 --name bacnet --caps Net,Clock
+blood pkg add github:Wobi848/bacnet.blood@v0.7.0 --name bacnet --caps Net,Clock
 ```
 
 `--name bacnet` is needed: `blood pkg add` names the dependency after the repository, and the package is
@@ -11,7 +11,7 @@ called `bacnet` (its `package.blood` says so); there are no aliases. In `package
 capabilities of the UDP layer, and nothing else; there is no `ffi`:
 
 ```text
-Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.6.0" }, caps: [.Net, .Clock] }
+Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.7.0" }, caps: [.Net, .Clock] }
 ```
 
 `blood pkg add` prints the line to use. Code that only encodes and decodes needs no capability at all.

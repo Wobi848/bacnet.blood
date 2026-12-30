@@ -4,6 +4,13 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.7.0 - the example program over MS/TP
+
+The library `bacnet` is that of 0.6.0; what is new is in the example program and in `bacnet_mstp`. Pre-alpha: checked against
+simulators and bacnet-stack, never on real equipment. No public name of 0.6.0 was renamed or removed, and no signature changed.
+
 ### New
 
 - The example program `bacnet_reader` goes over MS/TP: every command except `bbmd`, with `--mstp PORT --station N`

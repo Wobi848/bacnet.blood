@@ -1,6 +1,6 @@
 Package {
     name: "bacnet_reader"
-    version: "0.6.0"
+    version: "0.7.0"
     entry: "bacnet_reader.main"
     caps: [.Net, .Clock, .Stdio, .Env, .Process, .Fs, .Scheduler]
     ffi: Ffi {}
