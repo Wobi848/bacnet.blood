@@ -23,6 +23,13 @@ in-memory network, the frames of BACnet/IPv6 written out from annex U, changed a
 `wire6_node_tests.blood`, `vmac_table_tests.blood`), and the code blocks of the README and of the other pages in this folder, which a test
 (`readme_tests.blood`) compares with the code there word for word.
 
+The tests of `Wire.Udp6` use fixed ports on loopback, so two runs of `blood test` at the same time on one machine can
+disturb each other (`IoError` in `wire6_tests.blood`). Give each run a network of its own then:
+
+```sh
+unshare -Urn sh -c 'ip link set lo up && exec blood test'
+```
+
 ## A network in memory, for your own tests
 
 `bacnet.Fake` is a network in memory with simulated devices, made for the tests of your own program: no device, no
