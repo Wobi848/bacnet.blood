@@ -109,6 +109,7 @@ priv fn serial_error(path: str, error: serial.Error) -> std.sys.IoError {
         .InUse => .Other { code: std.os.EBUSY }
         .NotSerial => .Other { code: std.os.ENOTTY }
         .Refused { .. } => .Invalid
+        .Unsupported => .Other { code: std.os.ENOTSUP }
         .Disconnected => .UnexpectedEof
         .WriteTimeout { .. } => .WouldBlock
         .System { code } => .Other { code }
