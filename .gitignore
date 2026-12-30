@@ -9,4 +9,5 @@
 /bacnet_reader
 /.scratch/
 /mstp_check
+/ipv6_check
 /bacnet_device

@@ -9,6 +9,8 @@
 simulators=${BACNET_SIMULATORS:-$HOME/.cache/bacnet-blood-simulators/debug}
 stack_server=${BACNET_STACK:-$HOME/.cache/bacnet-stack}/bin/bacserv
 # optional: the part that needs it says so and passes without it
+stack6_server=${BACNET_STACK6:-$HOME/.cache/bacnet-stack-bip6}/bin/bacserv
+# optional too
 router_program=${BACNET_ROUTER:-$HOME/.cache/bacnet-stack-router/bin/router}
 simulator_programs="examples/simulated_plant examples/simulated_controller bacnetio"
 # only tests/mstp.sh runs this one
