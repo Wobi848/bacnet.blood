@@ -1,0 +1,28 @@
+namespace bacnet_sc
+
+priv fn numbered(n: u8) -> bacnet.Datagram {
+    bacnet.Datagram { from: std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 1), frame: [n] }
+}
+
+test "a full inbox drops the oldest, and a closed one gives what is left" {
+    provide { std.sys.Clock.Live } {
+        let InboxEnds { inbox, delivery } = new_inbox(3)
+        for n in [1u8, 2, 3, 4, 5] { deliver(delivery, numbered(n)) }
+        release_delivery(move delivery)
+        for n in [3u8, 4, 5] {
+            let taken = next_datagram(inbox, 0)
+            assert taken is .Datagram(one) && one.frame[0] == n
+    }
+        assert next_datagram(inbox, 0) is .Closed
+        release_inbox(move inbox)
+    }
+}
+
+test "an empty inbox says nothing after the time" {
+    provide { std.sys.Clock.Live } {
+        let InboxEnds { inbox, delivery } = new_inbox(3)
+        assert next_datagram(inbox, 1_000_000) is .Nothing
+        release_delivery(move delivery)
+        release_inbox(move inbox)
+    }
+}

@@ -1,0 +1,10 @@
+// A workspace of its own: `http` and `tls` need capabilities, and Blood grants none in a workspace that the package in
+// its root folder does not have. The library `bacnet` there keeps `[.Net, .Clock]`.
+Workspace {
+    members: ["."]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] },
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] },
+    ]
+    toolchain: "0.0.28"
+}

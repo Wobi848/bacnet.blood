@@ -48,6 +48,7 @@ sc_layers=(
     "sc/frame.blood"
     "sc/connection.blood sc/connection_receive.blood"
     "sc/connector.blood"
+    "sc/bvlc.blood sc/hub_uri.blood sc/inbox.blood"
 )
 
 problems=0

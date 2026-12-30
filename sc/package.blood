@@ -3,8 +3,10 @@
 Package {
     name: "bacnet_sc"
     version: "0.7.0"
-    caps: [.Net, .Clock]
+    caps: [.Fs, .Net, .Clock, .Process, .Random, .Scheduler]
     deps: [
-        Dep { name: "bacnet", source: .Path { path: ".." }, caps: [.Net, .Clock] },
+        Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.7.0" }, caps: [.Net, .Clock] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
     ]
 }

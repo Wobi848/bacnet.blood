@@ -1,0 +1,21 @@
+namespace bacnet_sc
+
+priv fn loopback(d: u8, port: u16) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127, 0, 0, d]), port)
+}
+
+test "a hub on loopback is taken" {
+    assert loopback_hub("wss://127.0.0.1:47900") == .Some(loopback(1, 47900))
+    assert loopback_hub("wss://127.0.0.2:1/") == .Some(loopback(2, 1))
+}
+
+test "every other hub is refused" {
+    for uri in [
+        "wss://192.168.1.10:47900", "wss://10.0.0.1:443", "wss://128.0.0.1:1", "wss://0.0.0.0:1",
+        "wss://localhost:47900", "wss://hub.example:47900", "wss://[::1]:47900", "ws://127.0.0.1:47900",
+        "https://127.0.0.1:47900", "wss://127.0.0.1", "wss://127.0.0.1:0", "wss://127.0.0.1:65536",
+        "wss://127.0.0.1:1/path", "wss://127.0.0.1:1@10.0.0.1:2", "wss://10.0.0.1:1#127.0.0.1:2", "wss://127.0.0.1:x", "",
+    ] {
+        assert loopback_hub(uri) is .None
+    }
+}

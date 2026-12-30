@@ -1,0 +1,55 @@
+/// Between the frames of BACnet/IPv4 that the client and the server speak (`81`) and what goes to a hub and comes
+/// from it, after the table in docs/sc-plan.md. A virtual address of six octets is the four octets of an IPv4
+/// address and the two of a port, so nothing is lost and no table is kept. Pure.
+namespace bacnet_sc
+
+priv const BVLC_IP: u8 = 0x81
+priv const ORIGINAL_UNICAST: u8 = 0x0a
+priv const ORIGINAL_BROADCAST: u8 = 0x0b
+priv const BVLC_IP_HEADER_OCTETS: u64 = 4
+
+/// An NPDU on its way to the hub.
+priv struct ToHub {
+    priv destination: Vmac
+    priv npdu: Vec<u8>
+}
+
+/// The address the client knows the node `vmac` by.
+priv fn address_of(vmac: Vmac) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: (vmac.number >> 16).to_u32() }, (vmac.number & 0xffff).to_u16())
+}
+
+/// `.None` for an address that is no IPv4 address.
+priv fn vmac_of_address(address: std.sys.SocketAddr) -> Option<Vmac> {
+    match address {
+        .V4 { ip, port } => vmac_from((ip.addr.to_u64() << 16) | port.to_u64())
+        .V6 { .. } => .None
+    }
+}
+
+/// What `frame`, sent to `to`, is on the hub. `.None` for everything but a whole Original-Unicast or
+/// Original-Broadcast with an NPDU: a hub has no tables of a BBMD. A broadcast goes to every node of the hub,
+/// whatever address it was sent to.
+priv fn to_hub(to: std.sys.SocketAddr, frame: [u8]) -> Option<ToHub> {
+    if frame.len() <= BVLC_IP_HEADER_OCTETS || frame[0] != BVLC_IP { return .None }
+    if (frame[2].to_u64() << 8 | frame[3].to_u64()) != frame.len() { return .None }
+    let destination: Vmac = if frame[1] == ORIGINAL_BROADCAST {
+        broadcast_vmac()
+    } else if frame[1] == ORIGINAL_UNICAST {
+        let .Some(one) = vmac_of_address(to) else { return .None }
+        one
+    } else {
+        return .None
+    }
+    .Some(ToHub { destination, npdu: frame[BVLC_IP_HEADER_OCTETS..frame.len()].to_vec() })
+}
+
+/// What another node sent, as the datagram the client reads. `.None` for an NPDU no frame can carry.
+priv fn datagram_of(received: Received) -> Option<bacnet.Datagram> {
+    let length = received.npdu.len() + BVLC_IP_HEADER_OCTETS
+    if length > 0xffff { return .None }
+    let function: u8 = if received.broadcast { ORIGINAL_BROADCAST } else { ORIGINAL_UNICAST }
+    let frame: Vec<u8> = [BVLC_IP, function, (length >> 8).to_u8(), (length & 0xff).to_u8()]
+    for i in 0..received.npdu.len() { frame.push(received.npdu[i]) }
+    .Some(bacnet.Datagram { from: address_of(received.origin), frame })
+}
