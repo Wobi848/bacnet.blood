@@ -18,7 +18,7 @@ What the client sends (`bip6_of`):
 | Original-Unicast-NPDU `0A` | Original-Unicast-NPDU `01`: source VMAC, destination VMAC, NPDU |
 | Original-Broadcast-NPDU `0B` | Original-Broadcast-NPDU `02`: source VMAC, NPDU; the caller's target is a multicast group |
 | Register-Foreign-Device `05` | `09`: source VMAC, time to live |
-| Delete-Foreign-Device-Table-Entry `08` with 16 octets of address and port | `0A`: source VMAC, the same 18 octets |
+| Delete-Foreign-Device-Table-Entry `08` with 18 octets (16 of address, 2 of port); the 6 octets that the client writes today are not translated (task 5) | `0A`: source VMAC, the same 18 octets |
 | Distribute-Broadcast-To-Network `09` | `0C`: source VMAC, NPDU |
 
 The client sends no BVLC-Result and no Forwarded-NPDU, so neither is translated this way. The broadcast and foreign
@@ -31,13 +31,13 @@ What arrives (`parse_bip6`, `bip4_of`):
 |---|---|
 | `01` | `0A`; the layer drops one whose destination VMAC is not its own |
 | `02` | `0B` |
-| Forwarded-NPDU `08`: original VMAC, 18 octets of original address, NPDU | `0A`, from the original address |
+| Forwarded-NPDU `08`: original VMAC, 18 octets of original address, NPDU | `0B`, from the original address: a BBMD forwards only broadcasts, and as `0A` a confirmed request in one would pass for a direct one at a server |
 | BVLC-Result `00`: source VMAC, code | `00` with the code of IPv4: `0000` stays, `0090`, `00A0`, `00C0` become `0030`, `0050`, `0060`. Every other code is dropped: `0030` and `0060` (resolution refused), and a code annex U does not have, which IPv4 could read as something else |
 | `03` to `07`, the resolutions | nothing; the layer answers or learns from them |
 | `09`, `0A`, `0C` (only a BBMD receives them) and every other function | refused |
 
 The Forwarded-NPDU needs no IPv6 form of the 6-octet origin: the original address goes into `Datagram.from`. An
-original address that is a multicast group, unspecified or IPv4-mapped, or has port 0, is refused (in `04` too): no
+original address that is a multicast group, in `::/96` (unspecified, loopback) or IPv4-mapped, or has port 0, is refused (in `04` too): no
 device is there. A link-local one gets the scope id of the datagram's sender.
 
 ## Virtual addresses (VMAC)

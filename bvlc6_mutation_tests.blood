@@ -47,6 +47,8 @@ priv fn taken6(frame: [u8]) -> bool {
         let octets = got.frame.view_of()
         assert octets[2].to_u64() * 256 + octets[3].to_u64() == got.frame.len()
         assert got.from.port() != 0
+        // only a unicast is a direct message
+        assert heard.message is .Unicast { .. } || got.frame.view_of()[1] != UNICAST
         let _ = try parse(got.frame.view_of())
     }
     true

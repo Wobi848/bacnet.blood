@@ -50,13 +50,13 @@ test "a broadcast becomes an Original-Broadcast-NPDU" {
     assert got.frame.view_of().eq(b"\x81\x0b\x00\x06\x01\x00")
 }
 
-test "a Forwarded-NPDU becomes a unicast from the original source" {
+test "a Forwarded-NPDU becomes a broadcast from the original source, never a direct request" {
     let heard = parse_bip6(forwarded_frame(FAR_OCTETS).view_of())?
     assert heard.source == 0x010203
     assert bip6_sender(heard, router_side()) == far_side()
     let .Some(got) = bip4_of(heard, router_side()) else { return assert false }
     assert got.from == far_side()
-    assert got.frame.view_of().eq(b"\x81\x0a\x00\x06\x01\x00")
+    assert got.frame.view_of().eq(b"\x81\x0b\x00\x06\x01\x00")
 }
 
 test "a link-local original source is on the interface the frame came in on" {
@@ -69,7 +69,9 @@ test "an original source that no device can have is refused" {
     let unspecified = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xba\xc0"
     let mapped = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x0a\x00\x00\x01\xba\xc0"
     let no_port = b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x09\x00\x00"
-    for origin in [multicast.to_vec(), unspecified.to_vec(), mapped.to_vec(), no_port.to_vec()] {
+    let loopback = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\xba\xc0"
+    let compatible = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0a\x00\x00\x01\xba\xc0"
+    for origin in [multicast.to_vec(), unspecified.to_vec(), mapped.to_vec(), no_port.to_vec(), loopback.to_vec(), compatible.to_vec()] {
         assert (try parse_bip6(forwarded_frame(origin.view_of()).view_of())) is .Err(_)
     }
 }
@@ -195,4 +197,25 @@ test "a frame that would not fit the length field of BACnet/IPv6 is not translat
     frame.push_bytes(b"\x81\x0a\xff\xff")
     for _ in 0..65531 { frame.push_byte(0) }
     assert bip6_of(frame.view_of(), 1, 2) is .None
+}
+
+test "the largest frames the length field can name are translated and read" {
+    // the header and one virtual address of 7 octets, or two of 10
+    for (function, rest) in [(0x0bu8, 65_528u64), (0x0a, 65_525)] {
+        for more in 0..2 {
+            let frame = std.bytes.Bytes.new()
+            frame.push_bytes(b"\x81")
+            frame.push_byte(function)
+            frame.push_u16_be((rest + more + 4).to_u16())
+            for _ in 0..rest + more { frame.push_byte(0) }
+            let out = bip6_of(frame.view_of(), 1, 2)
+            if more == 1 {
+                assert out is .None
+            } else {
+                let .Some(largest) = out else { return assert false }
+                assert largest.len() == 65_535
+                assert (try parse_bip6(largest.view_of())) is .Ok(_)
+            }
+        }
+    }
 }

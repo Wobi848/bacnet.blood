@@ -81,16 +81,17 @@ priv fn take_rest(frame: [u8], mut at: u64) -> Vec<u8> {
     rest
 }
 
-/// The address and port of an original source. A multicast group, the unspecified address, an IPv4-mapped
-/// address and port 0 are refused: no device is there, and what answers it would go astray.
+/// The address and port of an original source. A multicast group, the unspecified and the loopback address, an
+/// IPv4-mapped or IPv4-compatible address and port 0 are refused: no device is there, and what answers it would go astray.
 priv fn take_bip6_address(frame: [u8], mut at: u64) -> std.sys.SocketAddr fails { BadMessage } {
     let hi = take_number(frame, mut at, 8)?
     let lo = take_number(frame, mut at, 8)?
     let port = take_number(frame, mut at, 2)?.to_u16()
     let multicast = hi >> 56 == 0xff
-    let unspecified = hi == 0 && lo == 0
+    // ::/96: unspecified, loopback and the old IPv4-compatible addresses
+    let special = hi == 0 && lo >> 32 == 0
     let mapped = hi == 0 && lo >> 32 == 0xffff
-    if multicast || unspecified || mapped || port == 0 { fail BadMessage { why: "an original source that no device can have" } }
+    if multicast || special || mapped || port == 0 { fail BadMessage { why: "an original source that no device can have" } }
     std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi, lo }, port)
 }
 
@@ -118,7 +119,8 @@ priv fn bip4_of(heard: Bip6, heard_from: std.sys.SocketAddr) -> Option<Bip4> {
     let from = bip6_sender(heard, heard_from)
     let frame: std.bytes.Bytes = match heard.message {
         .Unicast { npdu, .. } => framed(UNICAST, npdu.view_of())
-        .Forwarded { npdu, .. } => framed(UNICAST, npdu.view_of())
+        // a BBMD forwards broadcasts: as a unicast, a confirmed request in one would pass for a direct one
+        .Forwarded { npdu, .. } => framed(BROADCAST, npdu.view_of())
         .Broadcast { npdu } => framed(BROADCAST, npdu.view_of())
         .Result { code } => {
             let .Some(known) = bip4_result(code) else { return .None }
