@@ -52,6 +52,9 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | **0.5.0 Being a device** | offering values of one's own to the network: found, read, written where allowed, followed | done; [open points](#050-being-a-device) |
 | **0.6.0 IPv6** | BACnet/IPv6 (annex U); more of being a device | done but for hearing a group; [open points](#060-ipv6) |
 | **0.7.0 The example program over MS/TP** | `bacnet_reader --mstp` ([page](reader.md#over-mstp)); serial.blood 0.2.0 | done |
+| 0.8.0 First real devices | `bacnet_reader report`, a read-only check of one device with a page on how to try one on a test bench; Blood 0.0.28 | next |
+| 0.9.0 A fuller device | long answers in segments, alarms, schedules and calendars, trend logs of a device of one's own | planned |
+| 0.10.0 BACnet/SC, prepared | a plan, the frames, the connection to a hub, the network layer on loopback; no real hub before Blood has client certificates | planned |
 | 1.0.0 | a stable public interface | a long way off: only when everything is finished and tested ([conditions](#before-100)) |
 
 A try with **real devices** does not wait for a version: it comes as soon as there is a test setup
@@ -152,7 +155,8 @@ Where only one answers, the page of the feature says so.
   and Priority_For_Writing of a schedule, SubscribeCOVPropertyMultiple, GetEnrollmentSummary, the Audit Log.
 - **Open: BACnet/SC.** Every hub demands a client certificate, and the TLS of Blood 0.0.26 names it as not supported (it
   answers with an empty certificate). Blood's pull request [#4854](https://github.com/anomalyco/blood/pull/4854) adds it for client and
-  server (open on 2026-12-29). BACnet/SC gets a version when Blood has it; the library stays plain Blood, without C.
+  server (open on 2026-12-29). What does not need it is prepared in 0.10.0; a real hub
+  can be used when Blood has it. The library stays plain Blood, without C.
 - **Left out on purpose**: setting the time of many devices at once ([time](time.md)), and a fallback of `write_many` to single writes (the caller decides).
 
 ## Tests
