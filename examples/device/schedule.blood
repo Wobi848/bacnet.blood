@@ -1,0 +1,46 @@
+/// The calendar and the schedule of the example device, and the clock they run by.
+namespace bacnet_device
+
+priv const SECONDS_OF_A_DAY: u64 = 86_400
+
+/// A local date and time the program was given, as seconds since 1970-01-01.
+priv fn moment_of(text: str) -> Option<i64> {
+    let parts = std.text.split(text, "T")
+    if parts.len() != 2 { return .None }
+    let clock = std.text.split(parts[1], ":")
+    if clock.len() != 3 { return .None }
+    let date: Option<std.time.Date> = try std.time.parse_date(parts[0])
+    let .Some(day) = date else { return .None }
+    if day.year < 1970 || day.year > 2154 { return .None }
+    let seconds: i64 = 0
+    for place in 0..3u64 {
+        let number: Option<u64> = try std.num.parse_u64(clock[place])
+        let .Some(found) = number else { return .None }
+        if found > (if place == 0 { 23 } else { 59 }) { return .None }
+        seconds = seconds * 60 + found.to_i64()
+    }
+    .Some(std.time.days_from_civil(day) * SECONDS_OF_A_DAY.to_i64() + seconds)
+}
+
+/// The moment `elapsed` seconds after `start`, as the server takes it.
+priv fn date_time(start: i64, elapsed: u64) -> bacnet.DateTime {
+    let now = start + elapsed.to_i64()
+    let seconds = (now % SECONDS_OF_A_DAY.to_i64()).to_u64()
+    let day = std.time.civil_from_days(now / SECONDS_OF_A_DAY.to_i64())
+    let month: u8 = day.month
+    let day_of_month: u8 = day.day
+    bacnet.DateTime { year: (day.year - 1900).to_u8(), month: month, day: day_of_month, weekday: bacnet.UNSPECIFIED, hour: (seconds / 3600).to_u8(), minute: (seconds / 60 % 60).to_u8(), second: (seconds % 60).to_u8(), hundredth: 0 }
+}
+
+/// "Holidays" (1 January 2027) and "Fan hours", which runs the fan from 6 to 18 o'clock but not on holidays. Both may
+/// be written by anyone who reaches the port.
+priv fn add_schedule(server: bacnet.Server) fails { bacnet.Error, bacnet.ObjectIdError } {
+    let new_year = bacnet.CalendarEntry.Date(bacnet.CalendarDate { year: 127, month: 1, day: 1, weekday: bacnet.UNSPECIFIED })
+    server.add_calendar(bacnet.ServerCalendar { instance: 1, name: "Holidays", dates: [new_year], writable: true })?
+    let six = bacnet.TimeOfDay { hour: 6, minute: 0, second: 0, hundredth: 0 }
+    let evening = bacnet.TimeOfDay { hour: 18, minute: 0, second: 0, hundredth: 0 }
+    let midnight = bacnet.TimeOfDay { hour: 0, minute: 0, second: 0, hundredth: 0 }
+    let working_day: Vec<bacnet.TimeValue> = [bacnet.TimeValue { time: six, value: .Enumerated(1) }, bacnet.TimeValue { time: evening, value: .Enumerated(0) }]
+    let holiday = bacnet.SpecialEvent { period: .Calendar(bacnet.ObjectId.new(6, 1)?), changes: [bacnet.TimeValue { time: midnight, value: .Enumerated(0) }], priority: 8 }
+    server.add_schedule(bacnet.ServerSchedule { instance: 1, name: "Fan hours", weekly: [working_day.clone() for _ in 0..7], exceptions: [holiday], default_value: .Enumerated(0), controls: [bacnet.ObjectId.new(4, 1)?], writable: true })?
+}

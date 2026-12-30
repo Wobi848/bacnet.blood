@@ -1,0 +1,95 @@
+/// The time of a server's schedules: the program gives it, the schedules take their value from it and write it to the
+/// objects the program named. Pure: no `Wire`, no clock.
+namespace bacnet
+
+/// A Present_Value that a schedule wrote into an object of its server, as `Server.set_time` hands it to the program.
+pub struct ServerScheduleWrite {
+    pub schedule: ObjectId
+    pub object: ObjectId
+    /// What the schedule has; `Value.Null` releases the priority of an output.
+    pub value: Value
+    /// The priority an output was written at; `.None` for a value object.
+    pub priority: Option<u8>
+    /// The Present_Value of the object after the write.
+    pub present_value: Value
+}
+
+/// Gives the server the local date and time (every field but the weekday, which is worked out). Each schedule takes
+/// the value it has then (`Schedule.value_at`) and, when that differs from what it wrote last, writes it to the objects
+/// it controls: an output at the Priority_For_Writing, a value object directly (a Null does nothing there). Outside the
+/// effective period, and where the rules do not decide, the Present_Value stays and nothing is written. The library has
+/// no clock: what a schedule or a calendar says changes only here, so call it at least as often as changes should take
+/// effect. It returns what was written, in the order of the schedules. It fails with `Error.OutOfRange` for a moment
+/// that is not one date and time.
+pub fn Server.set_time(server: Server, moment: DateTime) -> Vec<ServerScheduleWrite> fails { Error } {
+    if date_of_moment(moment) is .None { fail Error.OutOfRange }
+    std.sync.Shared.with_mutex<ServerState, Vec<ServerScheduleWrite>>(server.state) { mut state =>
+        state.clock = .Some(moment)
+        run_schedules(mut state, moment)
+    }
+}
+
+priv fn run_schedules(mut state: ServerState, moment: DateTime) -> Vec<ServerScheduleWrite> {
+    let calendars: Vec<Calendar> = [Calendar { object: calendar_id(calendar.instance), dates: calendar.dates.clone(), present_value: .None, complete: true } for calendar in state.calendars]
+    let done: Vec<ServerScheduleWrite> = []
+    for place in 0..state.schedules.len() {
+        let given = state.schedules[place].given.clone()
+        match as_schedule(given).value_at(calendars, moment) {
+            .Value { value, source } => {
+                state.schedules[place].present = value.clone()
+                if state.schedules[place].written is .Some(before) && is_same_written(before, value) { continue }
+                state.schedules[place].written = .Some(value.clone())
+                for controlled in given.controls {
+                    if schedule_write(mut state, given, controlled, value) is .Some(write) { done.push(write.clone()) }
+                }
+            }
+            .NotActive => state.schedules[place].written = .None
+            .Unclear(_) => {}
+        }
+    }
+    done
+}
+
+priv fn is_same_written(first: Value, second: Value) -> bool {
+    value_octets([first.clone()]).view_of() == value_octets([second.clone()]).view_of()
+}
+
+/// Writes what the schedule has into one of its objects; `.None` for a Null to an object without a priority array.
+priv fn schedule_write(mut state: ServerState, given: ServerSchedule, controlled: ObjectId, value: Value) -> Option<ServerScheduleWrite> {
+    let .Some(place) = server_place(state, controlled) else { return .None }
+    let priority: Option<u8> = .None
+    if is_output_type(controlled.kind()) {
+        priority = .Some(given.priority_for_writing)
+        state.commands[place][(given.priority_for_writing - 1).to_u64()] = value.clone()
+    } else {
+        if value is .Null { return .None }
+        state.objects[place].present_value = value.clone()
+    }
+    let present_value = commanded_value(state.objects[place].present_value.clone(), state.commands[place].clone())
+    evaluate_object(mut state, place, .None)
+    .Some(ServerScheduleWrite { schedule: schedule_id(given.instance), object: controlled, value: value.clone(), priority, present_value })
+}
+
+/// The device's Local_Date or Local_Time: the moment last given, which stands until the next one.
+priv fn local_clock_value(state: ServerState, property: u32) -> Option<Vec<Value>> {
+    let .Some(moment) = state.clock else { return .None }
+    if property == PROPERTY_LOCAL_TIME { return .Some([Value.Time { hour: moment.hour, minute: moment.minute, second: moment.second, hundredth: moment.hundredth }]) }
+    let .Some(today) = date_of_moment(moment) else { return .None }
+    .Some([Value.Date { year: today.year, month: today.month, day: today.day, weekday: today.weekday }])
+}
+
+/// The Present_Value of a calendar: whether the day of the last time given is in its dates.
+priv fn calendar_is_on(state: ServerState, place: u64) -> bool {
+    let .Some(moment) = state.clock else { return false }
+    let .Some(today) = date_of_moment(moment) else { return false }
+    let calendar = state.calendars[place].clone()
+    let id = calendar_id(calendar.instance)
+    calendar_applies(id, [Calendar { object: id, dates: calendar.dates.clone(), present_value: .None, complete: true }], today) is .Yes
+}
+
+/// The Present_Value of the schedule or calendar `id`.
+priv fn timed_present_value(state: ServerState, id: ObjectId) -> Option<Value> {
+    if schedule_place(state, id) is .Some(place) { return .Some(state.schedules[place].present.clone()) }
+    let .Some(place) = calendar_place(state, id) else { return .None }
+    .Some(.Boolean(calendar_is_on(state, place)))
+}
