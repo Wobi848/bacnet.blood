@@ -119,3 +119,17 @@ test "serve wakes for a time delay and sends the notification then" {
         assert server.event_state(ObjectId.new(2, 1)?)? == .HighLimit
     }
 }
+
+test "an alarm goes before a change of value when there is room for one notification" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let id = ObjectId.new(2, 1)?
+    assert subscribe_as(server, address_of(11), 3, id, minutes(false), 0)? is .None
+    assert due_at(server, 0).len() == 1
+    server.set_value(id, .Real(35.0))?
+    let sent = std.sync.Shared.with_mutex<ServerState, Vec<Outgoing>>(server.state) { mut state =>
+        for _ in 0..MAX_NOTIFICATIONS_A_SECOND - 1 { let _ = rate_allows(mut state.notifications, 2 * NANOS_PER_SECOND) }
+        due_datagrams(mut state, 2 * NANOS_PER_SECOND)
+    }
+    assert sent.len() == 1 && event_in(sent[0].clone())?.to_state == .HighLimit
+}

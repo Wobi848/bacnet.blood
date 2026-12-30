@@ -129,8 +129,9 @@ Alarm_Values; a class has Notification_Class, Priority, Ack_Required and Recipie
   it has to name the state and the time stamp of the last such event (an off-normal state also as offnormal). The
   recipients are then sent an ack-notification. Who acknowledged, and when, is not kept. A wrong one is refused
   (invalid-time-stamp, invalid-event-state, no-alarm-configured, unknown-object) and changes nothing.
-- At most 64 notifications wait, one for each recipient; then the oldest is dropped. They share the 32 a second with
-  the COV notifications, and a confirmed one is sent again as those are, then given up.
+- At most 64 notifications wait, one for each recipient; then the oldest is dropped, even a confirmed one
+  that is being sent again: a value that changes all the time, or that somebody keeps writing, can push out the alarms of other objects. They share the 32 a second with
+  the COV notifications and go before them, and a confirmed one is sent again as those are, then given up.
 - There is no fault detection (no Reliability), no Time_Delay_Normal and no message text. The standard reports a binary
   or multi-state **output** by comparing it with a feedback value (COMMAND_FAILURE), which the server does not have: here
   an output with `alarm_values` is reported like a value object, and clients may not expect that.

@@ -100,7 +100,7 @@ Shown as such (never guessed), or ignored:
   are `Value.Unsupported`, and so is an application tag number this library does not know.
 - **Naming the properties of a structure**: a value with context tags is a `Tagged` or `Constructed`
   value that says its tag number, not what the standard calls the field.
-- SubscribeCOVPropertyMultiple, and setting up a trend log or an event log. Alarms are read, received and acknowledged; **never configured** (no recipient list, no limits, no Event Enrollment).
+- SubscribeCOVPropertyMultiple, and setting up a trend log or an event log. Alarms are read, received and acknowledged; **never configured** in another device (a [device of one's own](device.md#alarms) reports its own) (no recipient list, no limits, no Event Enrollment).
 - **Being a BBMD, and writing a BBMD's tables.** A BBMD's Broadcast Distribution Table is only read, never
   written; there is no Write-Broadcast-Distribution-Table. Distribute-Broadcast-To-Network is sent for a search
   only. A Forwarded-NPDU is understood (the device's address is the original source, not the BBMD), from any

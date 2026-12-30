@@ -196,15 +196,21 @@ priv fn deadline(start: u64, timeout_ns: u64) -> u64 {
 priv fn send_due(server: Server) -> Option<u64> needs { Wire } {
     let now = Wire.now()
     let (due, wake) = std.sync.Shared.with_mutex<ServerState, (Vec<Outgoing>, Option<u64>)>(server.state) { mut state =>
-        evaluate_all(mut state, now)
-        let due = due_notifications(mut state, now)
-        for event in due_events(mut state, now) { due.push(event.clone()) }
-        for segment in due_segments(mut state, now) { due.push(segment.clone()) }
+        let due = due_datagrams(mut state, now)
         let wake = earlier(next_wake(state, now), next_segment_time(state, now))
         (due, earlier(wake, earlier(next_event_time(state), next_notice_time(state, now))))
     }
     for datagram in due { send_quietly(datagram) }
     wake
+}
+
+/// What is due at `now`. The alarms and events come first: they share the bound on notifications with COV.
+priv fn due_datagrams(mut state: ServerState, now: u64) -> Vec<Outgoing> {
+    evaluate_all(mut state, now)
+    let due = due_events(mut state, now)
+    for change in due_notifications(mut state, now) { due.push(change.clone()) }
+    for segment in due_segments(mut state, now) { due.push(segment.clone()) }
+    due
 }
 
 priv fn earlier(first: Option<u64>, second: Option<u64>) -> Option<u64> {
