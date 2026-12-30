@@ -1,0 +1,84 @@
+/// Which virtual address (VMAC, ASHRAE 135, annex U) the node at a BACnet/IPv6 address has, as far as the layer
+/// has heard. Whoever is on the link can claim any of them, so the table is bounded and is no proof of anything.
+namespace bacnet
+
+/// The most nodes that are remembered; one more, and the one not heard for the longest goes.
+priv const MAX_VMACS: u64 = 1024
+/// What was not heard for this long is asked again: a node that restarted may have another virtual address, and
+/// what is sent to its old one it drops without a word.
+priv const VMAC_LIFETIME_NS: u64 = 60_000_000_000
+
+@derive(Copy)
+priv struct VmacEntry {
+    priv address: std.sys.SocketAddr
+    priv vmac: u32
+    priv heard_ns: u64
+    /// Whether a relay said so (a forwarded frame), not the node itself.
+    priv relayed: bool
+}
+
+/// The entries, the one heard longest ago first.
+priv struct VmacTable {
+    priv entries: Vec<VmacEntry>
+}
+
+priv fn new_vmac_table() -> VmacTable {
+    VmacTable { entries: [] }
+}
+
+/// Notes what the node at `address` said of itself. When the table is full, what a relay said goes first.
+priv fn learn_vmac(mut table: VmacTable, address: std.sys.SocketAddr, vmac: u32, now: u64) {
+    let key = table_key(address)
+    if vmac_position(table, key) is .Some(at) {
+        let _ = table.entries.try_remove(at)
+    } else if table.entries.len() >= MAX_VMACS {
+        let _ = table.entries.try_remove(oldest_relayed(table) ?? 0)
+    }
+    table.entries.push(VmacEntry { address: key, vmac, heard_ns: now, relayed: false })
+}
+
+/// Notes what a forwarded frame says of the node at `address`. Anyone can write one about any address, so it never
+/// replaces what the node itself said within the lifetime, nor takes the place of another entry that still counts.
+priv fn learn_relayed_vmac(mut table: VmacTable, address: std.sys.SocketAddr, vmac: u32, now: u64) {
+    let key = table_key(address)
+    if vmac_position(table, key) is .Some(at) {
+        if !table.entries[at].relayed && !is_expired(table.entries[at], now) { return }
+        let _ = table.entries.try_remove(at)
+    } else if table.entries.len() >= MAX_VMACS {
+        if !is_expired(table.entries[0], now) { return }
+        let _ = table.entries.try_remove(0)
+    }
+    table.entries.push(VmacEntry { address: key, vmac, heard_ns: now, relayed: true })
+}
+
+priv fn is_expired(entry: VmacEntry, now: u64) -> bool {
+    now.saturating_sub(entry.heard_ns) >= VMAC_LIFETIME_NS
+}
+
+priv fn oldest_relayed(table: VmacTable) -> Option<u64> {
+    for at in 0..table.entries.len() {
+        if table.entries[at].relayed { return .Some(at) }
+    }
+    .None
+}
+
+priv fn vmac_of(table: VmacTable, address: std.sys.SocketAddr, now: u64) -> Option<u32> {
+    let .Some(at) = vmac_position(table, table_key(address)) else { return .None }
+    if is_expired(table.entries[at], now) { return .None }
+    .Some(table.entries[at].vmac)
+}
+
+priv fn vmac_position(table: VmacTable, key: std.sys.SocketAddr) -> Option<u64> {
+    for at in 0..table.entries.len() {
+        if table.entries[at].address == key { return .Some(at) }
+    }
+    .None
+}
+
+/// The scope id names the interface of a link-local address (fe80::/10); of any other address the kernel reports
+/// none, whatever the caller wrote.
+priv fn table_key(address: std.sys.SocketAddr) -> std.sys.SocketAddr {
+    let .V6 { ip, port, .. } = address else { return address }
+    if is_link_local(address) { return address }
+    std.sys.SocketAddr.v6(ip, port)
+}

@@ -1,0 +1,210 @@
+/// `Wire.Udp6` with real sockets on loopback (`::1`). Multicast is not on loopback: tests/ipv6.sh.
+namespace bacnet
+
+priv const LOOPBACK6: std.sys.Ipv6Addr = std.sys.Ipv6Addr { hi: 0, lo: 1 }
+// ports of their own: tests run at the same time
+priv const ASK_PORT: u16 = 47_951
+priv const UNANSWERED_PORT: u16 = 47_952
+priv const BUSY_PORT: u16 = 47_953
+priv const LONG_PORT: u16 = 47_954
+priv const FLOOD6_PORT: u16 = 47_955
+priv const REFUSED_PORT: u16 = 47_956
+priv const FOUR_PORT: u16 = 47_957
+/// Where the other side of the test at `port` is.
+priv const PEER_OFFSET: u16 = 100
+
+priv fn at_port(port: u16) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v6(LOOPBACK6, port)
+}
+
+priv fn peer6(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    open_socket6(at_port(port + PEER_OFFSET))?
+}
+
+priv fn put(peer: std.os.Fd, port: u16, frame: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    let _ = std.sys.Net.send_to(peer, at_port(port), frame)?
+}
+
+/// The next datagram of the peer, empty when there is none within 50 ms.
+priv fn at_peer(peer: std.os.Fd) -> Vec<u8> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let .Some(raw) = wait_raw(peer, 50 * MILLISECOND)? else { return [] }
+    raw.octets.view_of().to_vec()
+}
+
+/// What `receive` hands on within `timeout_ns`, empty for nothing.
+priv fn received(timeout_ns: u64) -> Vec<u8> needs { Wire } fails { std.sys.IoError } {
+    let .Some(datagram) = Wire.receive(timeout_ns)? else { return [] }
+    datagram.frame.clone()
+}
+
+/// How many frames of `size` octets the peer has, at most 16 are counted.
+priv fn count_at_peer(peer: std.os.Fd, frame: [u8]) -> u64 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let count: u64 = 0
+    for _ in 0..16 {
+        let next = at_peer(peer)?
+        if next.len() == 0 { break }
+        assert next.view_of().eq(frame)
+        count += 1
+    }
+    count
+}
+
+test "a unicast asks for the virtual address, goes out with it, and what came meanwhile waits" {
+    provide { std.sys.Host } {
+        let peer = peer6(ASK_PORT)?
+        defer std.sys.Net.close_quiet(move peer)
+        provide { Wire.Udp6(at_port(ASK_PORT), .Some(0x65)) } {
+            // both wait in the socket until the layer asks
+            put(peer, ASK_PORT, b"\x82\x02\x00\x09\x01\x02\x03\x01\x00")?
+            put(peer, ASK_PORT, b"\x82\x07\x00\x0a\x01\x02\x03\x00\x00\x65")?
+            let before = Wire.now()
+            Wire.send(at_port(ASK_PORT + PEER_OFFSET), b"\x81\x0a\x00\x06\x01\x04")?
+            assert Wire.now() - before < 500 * MILLISECOND
+            assert at_peer(peer)?.view_of().eq(b"\x82\x06\x00\x07\x00\x00\x65")
+            assert at_peer(peer)?.view_of().eq(b"\x82\x01\x00\x0c\x00\x00\x65\x01\x02\x03\x01\x04")
+            assert received(0)?.view_of().eq(b"\x81\x0b\x00\x06\x01\x00")
+            // known now: no second question
+            Wire.send(at_port(ASK_PORT + PEER_OFFSET), b"\x81\x0a\x00\x06\x01\x04")?
+            assert at_peer(peer)?.view_of().eq(b"\x82\x01\x00\x0c\x00\x00\x65\x01\x02\x03\x01\x04")
+        }
+    }
+}
+
+test "a resolution that nobody answers asks three times, sends nothing and ends" {
+    provide { std.sys.Host } {
+        let peer = peer6(UNANSWERED_PORT)?
+        defer std.sys.Net.close_quiet(move peer)
+        provide { Wire.Udp6(at_port(UNANSWERED_PORT), .Some(0x65)) } {
+            let before = Wire.now()
+            Wire.send(at_port(UNANSWERED_PORT + PEER_OFFSET), b"\x81\x0a\x00\x06\x01\x04")?
+            let took = Wire.now() - before
+            assert took >= 3000 * MILLISECOND && took < 3500 * MILLISECOND
+            assert count_at_peer(peer, b"\x82\x06\x00\x07\x00\x00\x65")? == 3
+        }
+    }
+}
+
+test "a Virtual-Address-Resolution is answered while receiving" {
+    provide { std.sys.Host } {
+        let peer = peer6(BUSY_PORT)?
+        defer std.sys.Net.close_quiet(move peer)
+        provide { Wire.Udp6(at_port(BUSY_PORT), .Some(0x65)) } {
+            put(peer, BUSY_PORT, b"\x82\x06\x00\x07\x01\x02\x03")?
+            assert received(100 * MILLISECOND)?.len() == 0
+            assert at_peer(peer)?.view_of().eq(b"\x82\x07\x00\x0a\x00\x00\x65\x01\x02\x03")
+        }
+    }
+}
+
+test "datagrams that are too long are skipped, and the one behind them arrives" {
+    provide { std.sys.Host } {
+        let peer = peer6(LONG_PORT)?
+        defer std.sys.Net.close_quiet(move peer)
+        provide { Wire.Udp6(at_port(LONG_PORT), .None) } {
+            for length in [1522u64, 9000, 65_527] {
+                let long: Vec<u8> = []
+                for _ in 0..length { long.push(0x82) }
+                put(peer, LONG_PORT, long.view_of())?
+            }
+            put(peer, LONG_PORT, b"\x82\x02\x00\x09\x01\x02\x03\x01\x00")?
+            assert received(500 * MILLISECOND)?.len() == 6
+        }
+    }
+}
+
+priv linear struct Flood6 {
+    priv socket: std.os.Fd
+}
+
+/// For 3.6 s: datagrams that are too long, and questions of a stranger that are answered.
+priv fn flood6(move job: Flood6) needs { std.sys.Net, std.sys.Clock } {
+    let Flood6 { socket } = move job
+    let long: Vec<u8> = []
+    for _ in 0..2000 { long.push(0x82) }
+    let end = std.sys.Clock.now() + 3600 * MILLISECOND
+    while std.sys.Clock.now() < end {
+        let _ = try std.sys.Net.send_to(socket, at_port(FLOOD6_PORT), long.view_of())
+        let _ = try std.sys.Net.send_to(socket, at_port(FLOOD6_PORT), b"\x82\x03\x00\x0a\x01\x02\x03\x00\x00\x65")
+    }
+    std.sys.Net.close_quiet(move socket)
+}
+
+test "a flood does not outlast the timeout, nor the resolution its three seconds" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        provide { Wire.Udp6(at_port(FLOOD6_PORT), .Some(0x65)) } {
+            let job = Flood6 { socket: peer6(FLOOD6_PORT)? }
+            let thread: std.sys.Thread<()> = match std.sys.Thread.spawn(move job, { move j => flood6(move j) }) {
+                .Ok(started) => move started
+                .Err(refused) => {
+                    let Flood6 { socket } = move refused.arg
+                    std.sys.Net.close_quiet(move socket)
+                    fail refused.error.clone()
+                }
+            }
+            let before = Wire.now()
+            let first = try { received(100 * MILLISECOND)?.len() } catch { std.sys.IoError { .. } => 1 }
+            let waited = Wire.now() - before
+            // nobody is at this port, so nobody answers
+            let asked = Wire.now()
+            let sent = try { Wire.send(at_port(FLOOD6_PORT + 200), b"\x81\x0a\x00\x06\x01\x04")?; true } catch { std.sys.IoError { .. } => false }
+            let resolved = Wire.now() - asked
+            std.sys.Thread.join(move thread)
+            assert first == 0 && waited < 400 * MILLISECOND
+            assert sent && resolved < 3500 * MILLISECOND
+        }
+    }
+}
+
+test "IPv4 targets and unicasts to a group are refused, and a too large virtual address" {
+    provide { std.sys.Host } {
+        provide { Wire.Udp6(at_port(REFUSED_PORT), .None) } {
+            let four = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f00_0001 }, REFUSED_PORT)
+            assert send_refused(four, b"\x81\x0b\x00\x06\x01\x00")?
+            assert send_refused(std.sys.SocketAddr.v6(SITE_LOCAL_GROUP, REFUSED_PORT), b"\x81\x0a\x00\x06\x01\x04")?
+        }
+        assert open_refused(at_port(REFUSED_PORT + PEER_OFFSET), 0x400000)?
+        assert open_refused(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f00_0001 }, REFUSED_PORT + PEER_OFFSET), 1)?
+    }
+}
+
+priv fn send_refused(to: std.sys.SocketAddr, frame: [u8]) -> bool needs { Wire } fails { std.sys.IoError } {
+    try {
+        Wire.send(to, frame)?
+        false
+    } catch {
+        std.sys.IoError { kind: .Invalid, .. } => true
+        _ => ?
+    }
+}
+
+priv fn open_refused(bind: std.sys.SocketAddr, vmac: u32) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    try {
+        open_with(bind, vmac)?
+        false
+    } catch {
+        std.sys.IoError { kind: .Invalid, .. } => true
+        _ => ?
+    }
+}
+
+priv fn open_with(bind: std.sys.SocketAddr, vmac: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    provide { Wire.Udp6(bind, .Some(vmac)) } { let _ = Wire.now() }
+}
+
+test "the socket takes no IPv4" {
+    provide { std.sys.Host } {
+        let four = std.sys.Net.socket(.V4, .Datagram)?
+        defer std.sys.Net.close_quiet(move four)
+        provide { Wire.Udp6(std.sys.SocketAddr.v6(std.sys.Ipv6Addr.UNSPECIFIED, FOUR_PORT), .None) } {
+            let to = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f00_0001 }, FOUR_PORT)
+            // refused by the host with no socket there, or lost: never received
+            let _ = try std.sys.Net.send_to(four, to, b"\x82\x02\x00\x09\x01\x02\x03\x01\x00")
+            assert received(50 * MILLISECOND)?.len() == 0
+        }
+    }
+}
+
+test "the groups are those of annex U" {
+    assert LINK_LOCAL_GROUP.text() == "ff02::bac0"
+    assert SITE_LOCAL_GROUP.text() == "ff05::bac0"
+}

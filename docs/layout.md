@@ -54,10 +54,13 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `property_text.blood` | `Value.show_property`, `Value.show_property_list`: a value in words, given the object type and the property |
 | | `query.blood` | `Query`, `InstanceRange`, `RemoteNetwork`: what a search asks |
 | | `bvlc.blood` | the BACnet/IP functions of a BBMD and a foreign device, as bytes |
-| | `bvlc6.blood` | the frames of BACnet/IPv6 and their translation to and from those of BACnet/IPv4, pure; no layer uses it yet ([plan](ipv6-plan.md)) |
+| | `bvlc6.blood` | the frames of BACnet/IPv6 and their translation to and from those of BACnet/IPv4, pure ([IPv6](ipv6.md)) |
 | | `segment.blood` | putting the segments of an answer together |
 | | `device.blood` | `Device`, `Problem` |
 | network | `wire.blood` | the `Wire` service and its UDP layer `Wire.Udp`; the receive loop |
+| | `vmac_table.blood` | which virtual address the node at a BACnet/IPv6 address has: bounded, forgotten after a minute |
+| | `wire6_node.blood` | what a BACnet/IPv6 node does with a datagram and with a frame of the client: resolutions, the datagrams that wait (no socket) |
+| | `wire6.blood` | `Wire.Udp6`, the groups `LINK_LOCAL_GROUP` and `SITE_LOCAL_GROUP`; the socket and the waiting |
 | network (a device) | `server.blood` | `Server`, `ServerOptions`: `add`, `set_value`, `present_value`, `announce`, `serve` ([being a device](device.md)); the client does not use it, nor it the client |
 | | `server_dispatch.blood` | which datagrams a server drops, which service answers, the bounds on the way |
 | | `server_object.blood` | `ServerObject` and the properties each type has (pure) |
@@ -113,9 +116,9 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `schedule_fault.blood` | `ScheduleFault`, the reason inside `Error.InvalidSchedule` |
 | | `schedules.blood` | `Client.read_schedule`, `Client.read_calendar`, `Client.read_local_time`: by index and by position when a device cannot send a property whole |
 
-`examples/reader` is the command line, `examples/device` a [device](device.md), `examples/get_started` the program of the README, `examples/mstp_check` the program that `tests/mstp.sh` runs as a station of an [MS/TP](mstp.md) trunk. Tests sit beside the file they test as `*_tests.blood`; the in-memory
+`examples/reader` is the command line, `examples/device` a [device](device.md), `examples/get_started` the program of the README, `examples/mstp_check` the program that `tests/mstp.sh` runs as a station of an [MS/TP](mstp.md) trunk, `examples/ipv6_check` the one of `tests/ipv6.sh`. Tests sit beside the file they test as `*_tests.blood`; the in-memory
 networks and their devices are in `memory/` and `simulated/` (`fake_tests.blood`, `fake_writes_tests.blood`, `fake_faults_tests.blood`, `fake_write_many_tests.blood`, `fake_frames_tests.blood`, `fake_cov_tests.blood` and `fake_mutation_tests.blood` test `Fake`, which is part of the library; `served_mutation_tests.blood` changes the requests a device reads), the tests of the client's faults in `client/`.
-`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`, `readme_cov_tests.blood`, `readme_files_tests.blood`, `readme_managing_tests.blood`, `readme_backup_tests.blood`, `readme_server_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `cov_property_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood`, `managing_mutation_tests.blood`, `backup_mutation_tests.blood`, `create_object_mutation_tests.blood`, `list_element_mutation_tests.blood` and `schedule_mutation_tests.blood` and `file_mutation_tests.blood` and `server_mutation_tests.blood` and `server_cov_mutation_tests.blood` and `bvlc6_mutation_tests.blood` the changed frames,
+`readme_tests.blood` (and `readme_names_tests.blood`, `readme_schedules_tests.blood`, `readme_writing_tests.blood`, `readme_time_tests.blood`, `readme_event_log_tests.blood`, `readme_cov_tests.blood`, `readme_files_tests.blood`, `readme_managing_tests.blood`, `readme_backup_tests.blood`, `readme_server_tests.blood`, `readme_ipv6_tests.blood`) holds the code of the README and of the other pages, `mutation_tests.blood`, `log_mutation_tests.blood`, `cov_mutation_tests.blood`, `cov_property_mutation_tests.blood`, `alarm_mutation_tests.blood`, `write_many_mutation_tests.blood`, `managing_mutation_tests.blood`, `backup_mutation_tests.blood`, `create_object_mutation_tests.blood`, `list_element_mutation_tests.blood` and `schedule_mutation_tests.blood` and `file_mutation_tests.blood` and `server_mutation_tests.blood` and `server_cov_mutation_tests.blood` and `bvlc6_mutation_tests.blood` the changed frames,
 `tests/` the shell scripts.
 
 The protocol files know no sockets and no output. The client knows only the `Wire` service.

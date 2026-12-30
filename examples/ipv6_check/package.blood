@@ -1,0 +1,7 @@
+Package {
+    name: "ipv6_check"
+    version: "0.5.0"
+    entry: "ipv6_check.main"
+    caps: [.Net, .Clock, .Stdio, .Env]
+    deps: [Dep { name: "bacnet", source: .Path { path: "../.." }, caps: [.Net, .Clock] }]
+}

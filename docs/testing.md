@@ -19,7 +19,8 @@ The unit tests cover tags, values, frames (byte sequences written out from ASHRA
 hostile lengths and random frames, valid frames that are cut, repeated, flipped or set to telling octets
 (with a fixed seed, fed to every parser and to a running client), the client's search and read over an
 in-memory network, the frames of BACnet/IPv6 written out from annex U, changed and random (`bvlc6_tests.blood`,
-`bvlc6_mutation_tests.blood`; nothing sends or receives them yet), and the code blocks of the README and of the other pages in this folder, which a test
+`bvlc6_mutation_tests.blood`), the layer `Wire.Udp6` over loopback and its virtual addresses (`wire6_tests.blood`,
+`wire6_node_tests.blood`, `vmac_table_tests.blood`), and the code blocks of the README and of the other pages in this folder, which a test
 (`readme_tests.blood`) compares with the code there word for word.
 
 ## A network in memory, for your own tests
@@ -66,8 +67,8 @@ does not use it.
 tests/simulators.sh
 ```
 
-builds the examples `bacnet_reader`, `mstp_check` and `bacnet_device`, then runs fourteen parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh` and `tests/mstp.sh`. `tests/serving.sh` turns it round: the
+builds the examples `bacnet_reader`, `mstp_check`, `ipv6_check` and `bacnet_device`, then runs fifteen parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/mstp.sh` and `tests/ipv6.sh`. `tests/serving.sh` turns it round: the
 device of `examples/device` is found, read, written and followed by bacnetio (which has no COV on its command line), by
 `bacnet_reader` and by the client programs of bacnet-stack. It takes
 about two minutes (one silencing is left to run out). It first lists everything this machine lacks, then stops.
@@ -81,6 +82,7 @@ What it needs:
 | [bacnet-stack](https://github.com/bacnet-stack/bacnet-stack) 1.8.0, its server `bacserv` built | a third device (and, in `tests/subnets.sh`, a BBMD) written by someone else | check out the tag `bacnet-stack-1.8.0` and build the server there (`make -C apps server`); the folder to give is the repository folder, which then holds `bin/bacserv` |
 | optional: the client programs `bin/bacwi`, `bin/bacwh`, `bin/bacrp`, `bin/bacrpm`, `bin/bacwp`, `bin/bacscov` of the same bacnet-stack | the second half of `tests/serving.sh`; without them it says that it is skipped | `make -C apps whois readprop readpropm scov` in its folder or a copy of it (without `-j`); 1.8.0 has no such rule for `whohas` (`bacwh`) and `writeprop` (`bacwp`), add one for each like that of `whois` |
 | optional: the MS/TP programs `bin/mstpcap` and `bin/router-mstp` of the same bacnet-stack | the last part of `tests/mstp.sh`; without them it says that it is skipped | `make mstpcap` and `make router-mstp` in the bacnet-stack folder (or a copy of it) |
+| optional: the server of the same bacnet-stack built for BACnet/IPv6 | `tests/ipv6.sh` ([IPv6](ipv6.md)); without it that part says that it is skipped | in a **copy** of its folder: `make clean`, then `make BACDL=bip6 server` |
 | optional: the router program of the same bacnet-stack, and `nft` (nftables) | `tests/routers.sh`, a router written by someone else; without them that part says that it is skipped | see [The router program](#the-router-program) |
 
 bacnet-stack is under the GPL. This repository only **runs** it as a program, and its sources are not read or
@@ -95,12 +97,13 @@ no other machine:
 |---|---|---|
 | `BACNET_SIMULATORS` | `~/.cache/bacnet-blood-simulators/debug` | the folder that holds `bacnetio` and `examples/simulated_plant` and `examples/simulated_controller` |
 | `BACNET_STACK` | `~/.cache/bacnet-stack` | the folder of bacnet-stack, which holds `bin/bacserv` |
+| `BACNET_STACK6` | `~/.cache/bacnet-stack-bip6` | the copy of bacnet-stack built for BACnet/IPv6 (optional) |
 | `BACNET_ROUTER` | `~/.cache/bacnet-stack-router/bin/router` | the router program of bacnet-stack (optional) |
 | `BACNET_MSTP_CHECK` | `mstp_check` in the repository | the built example of `tests/mstp.sh` |
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`; `tests/mstp.sh` once `mstp_check` is built).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`; `tests/mstp.sh` once `mstp_check` is built, `tests/ipv6.sh` once `ipv6_check` is built too).
 
 ### The router program
 
@@ -119,6 +122,10 @@ The router also leaves System V message queues behind when it is stopped; `tests
 of its own.
 
 ## What the parts check
+
+`tests/ipv6.sh` searches the group of the site and reads the server of bacnet-stack over BACnet/IPv6, by its global and
+its link-local address, with `examples/ipv6_check` (the reader takes no IPv6 address yet), and compares the objects with
+what `bacnet_reader` reads from the same server over IPv4; an address without a device must end ([IPv6](ipv6.md)).
 
 `tests/routers.sh` puts the router program of bacnet-stack 1.8.0 between `bacnet_reader` (network 1) and the server of
 bacnet-stack (device 3005, network 2), with no IP route between the two. It checks that `routers` lists the router with

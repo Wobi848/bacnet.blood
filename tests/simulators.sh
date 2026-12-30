@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds bacnet_reader, mstp_check and bacnet_device and runs the checks against the simulated devices and the reference
+# Builds bacnet_reader, mstp_check, ipv6_check and bacnet_device and runs the checks against the simulated devices and the reference
 # implementations, in parts that run at the same time, each in a network namespace of its own:
 #
 #   tests/devices.sh   bacnetio's plant and controller and the server of bacnet-stack: scan and read,
@@ -34,6 +34,8 @@
 #   tests/mstp.sh      MS/TP over pseudo-terminals: bacnetio's simulated_mstp, and the programs of bacnet-stack when
 #                      they are built (optional)
 #
+#   tests/ipv6.sh      BACnet/IPv6 against the server of bacnet-stack built for IPv6 (optional)
+#
 # Each part writes a log of its own, shown in order when all are done; the run fails when a part does.
 # It takes about two minutes.
 #
@@ -41,6 +43,7 @@
 #   BACNET_SIMULATORS=DIR   the folder with the built bacnetio simulators (default: the maintainer's, see tests/lib.sh)
 #   BACNET_STACK=DIR        the folder of the built bacnet-stack 1.8.0 (its bin/bacserv is used; same default)
 #   BACNET_ROUTER=FILE      its router program (optional; same default)
+#   BACNET_STACK6=DIR       a copy of bacnet-stack built for IPv6 (optional; same default)
 #
 # It first lists what the machine lacks (programs, simulators, namespaces); docs/testing.md says how to get it.
 set -eu
@@ -55,10 +58,12 @@ missing=$(missing_requirements)
 $missing"
 (cd "$root" && blood build bacnet_reader.main -o bacnet_reader >/dev/null) || fail "blood build failed"
 (cd "$root" && blood build mstp_check.main -o mstp_check >/dev/null) || fail "blood build failed"
+(cd "$root" && blood build ipv6_check.main -o ipv6_check >/dev/null) || fail "blood build failed"
 (cd "$root" && blood build bacnet_device.main -o bacnet_device >/dev/null) || fail "blood build failed"
 export BACNET_READER=$root/bacnet_reader
 export BACNET_MSTP_CHECK=$root/mstp_check
 export BACNET_DEVICE=$root/bacnet_device
+export BACNET_IPV6_CHECK=$root/ipv6_check
 
 log_dir=$(mktemp -d "${TMPDIR:-/tmp}/bacnet-blood-parts.XXXXXX")
 part_pids=()
@@ -69,7 +74,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets routers writes logs cov alarms schedules clock files managing backup serving mstp)
+parts=(devices subnets routers writes logs cov alarms schedules clock files managing backup serving mstp ipv6)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

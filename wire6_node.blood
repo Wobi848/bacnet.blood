@@ -1,0 +1,121 @@
+/// What a node of BACnet/IPv6 that is no BBMD does with a datagram that arrives and with a frame that the client
+/// sends: the virtual addresses, the resolutions, and the datagrams that wait. It knows no socket; `Wire.Udp6`
+/// (`wire6.blood`) does the sending and the waiting.
+namespace bacnet
+
+/// The most datagrams that are kept while a send waits for a virtual address; what arrives beyond is dropped.
+priv const MAX_KEPT: u64 = 64
+/// The most resolutions that are answered in a second: the address an answer goes to can be forged.
+priv const MAX_RESOLUTIONS_A_SECOND: u64 = 100
+/// The largest virtual address a caller can give: 22 bits, as a device instance.
+priv const MAX_GIVEN_VMAC: u32 = 0x3f_ffff
+/// The bit that sets a random virtual address apart from a device instance (clause H.7.2).
+priv const RANDOM_VMAC: u32 = 0x40_0000
+
+priv struct Node6 {
+    priv own: u32
+    priv table: VmacTable
+    priv answers: Rate
+    /// What arrived and was not yet asked for, the oldest first.
+    priv kept: Vec<Datagram>
+}
+
+/// A frame of BACnet/IPv6 that answers one that arrived.
+priv struct Answer6 {
+    priv to: std.sys.SocketAddr
+    priv frame: std.bytes.Bytes
+}
+
+/// What one datagram that arrived comes to: an answer to send, a datagram for the client, both or neither.
+priv struct Taken {
+    priv reply: Option<Answer6>
+    priv datagram: Option<Datagram>
+}
+
+/// What becomes of a frame of the client.
+priv enum Outbound6 {
+    /// It goes out as these octets.
+    Frame(std.bytes.Bytes)
+    /// The virtual address of the destination is not known: send this Virtual-Address-Resolution and wait.
+    Ask(std.bytes.Bytes)
+    /// BACnet/IPv6 has no frame for it.
+    Nothing
+    /// No datagram of this node can go there.
+    Refused
+}
+
+/// `given`, or without one a random address made of the clock. `.None` for one that is too large.
+priv fn own_vmac(given: Option<u32>, now: u64) -> Option<u32> {
+    if given is .Some(vmac) {
+        if vmac > MAX_GIVEN_VMAC { return .None }
+        return .Some(vmac)
+    }
+    // the middle bits of the product depend on every bit of the time below them
+    let mixed = now.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32
+    .Some(RANDOM_VMAC | (mixed & MAX_GIVEN_VMAC.to_u64()).to_u32())
+}
+
+priv fn new_node6(own: u32) -> Node6 {
+    Node6 { own, table: new_vmac_table(), answers: new_rate(MAX_RESOLUTIONS_A_SECOND), kept: [] }
+}
+
+/// Reads a datagram of `from`, learns the virtual address in it and says what it comes to.
+priv fn take_datagram(mut node: Node6, datagram: [u8], from: std.sys.SocketAddr, now: u64) -> Taken {
+    let nothing = Taken { reply: .None, datagram: .None }
+    // a Forwarded-NPDU has the longest header: what is longer than this cannot become a frame the client takes
+    if datagram.len() > MAX_FRAME + BIP6_ADDRESS_OCTETS + 3 { return nothing }
+    let .Ok(heard) = try parse_bip6(datagram) else { return nothing }
+    // our own multicasts come back to us
+    if heard.source == node.own { return nothing }
+    let sender = bip6_sender(heard, from)
+    if heard.message is .Forwarded { .. } || heard.message is .ForwardedResolution { .. } {
+        // from a relay that is not on the link itself: on which interface the node is, nobody says
+        if is_link_local(sender) && sender.scope_id() == 0 { return nothing }
+        learn_relayed_vmac(mut node.table, sender, heard.source, now)
+    } else {
+        learn_vmac(mut node.table, sender, heard.source, now)
+    }
+    match heard.message {
+        .VirtualResolution => answered(mut node, now, from, virtual_address_resolution_ack(node.own, heard.source))
+        .Resolution { target } if target == node.own => answered(mut node, now, from, address_resolution_ack(node.own, heard.source))
+        .ForwardedResolution { target, .. } if target == node.own => answered(mut node, now, sender, address_resolution_ack(node.own, heard.source))
+        .Unicast { destination, .. } if destination != node.own => nothing
+        _ => Taken { reply: .None, datagram: datagram_of(heard, from) }
+    }
+}
+
+priv fn answered(mut node: Node6, now: u64, to: std.sys.SocketAddr, move frame: std.bytes.Bytes) -> Taken {
+    if !rate_allows(mut node.answers, now) { return Taken { reply: .None, datagram: .None } }
+    Taken { reply: .Some(Answer6 { to, frame }), datagram: .None }
+}
+
+priv fn datagram_of(heard: Bip6, from: std.sys.SocketAddr) -> Option<Datagram> {
+    let .Some(translated) = bip4_of(heard, from) else { return .None }
+    if translated.frame.len() > MAX_FRAME { return .None }
+    .Some(Datagram { from: translated.from, frame: translated.frame.view_of().to_vec() })
+}
+
+priv fn outbound6(node: Node6, to: std.sys.SocketAddr, frame: [u8], now: u64) -> Outbound6 {
+    let .V6 { ip, .. } = to else { return .Refused }
+    let destination: u32 = 0
+    if bip6_needs_destination(frame) {
+        // ff00::/8: a group has no virtual address
+        if ip.hi >> 56 == 0xff { return .Refused }
+        let .Some(known) = vmac_of(node.table, to, now) else {
+            // what cannot go out is not asked for
+            if bip6_of(frame, node.own, 0) is .None { return .Nothing }
+            return .Ask(virtual_address_resolution(node.own))
+        }
+        destination = known
+    }
+    let .Some(translated) = bip6_of(frame, node.own, destination) else { return .Nothing }
+    .Frame(translated)
+}
+
+priv fn keep_datagram(mut node: Node6, move datagram: Datagram) {
+    if node.kept.len() < MAX_KEPT { node.kept.push(datagram) }
+}
+
+priv fn next_kept(mut node: Node6) -> Option<Datagram> {
+    node.kept.try_remove(0)
+}

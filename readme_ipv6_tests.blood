@@ -1,0 +1,14 @@
+/// The code of docs/ipv6.md. It is compiled and not run: it sends to a group of the network.
+namespace bacnet
+
+// The page writes `bacnet.` before the names, as a user does.
+
+fn find_over_ipv6() -> Vec<bacnet.Device> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let everyone = std.sys.SocketAddr.v6(bacnet.SITE_LOCAL_GROUP, 47808)
+    let found: Vec<bacnet.Device> = []
+    let here = std.sys.SocketAddr.v6(std.sys.Ipv6Addr.UNSPECIFIED, 47808)
+    provide { bacnet.Wire.Udp6(here, .None) } {
+        found = bacnet.search(everyone, .Broadcast, 3_000_000_000)?
+    }
+    found
+}
