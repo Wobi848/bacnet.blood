@@ -91,6 +91,7 @@ priv fn apply_server_write(mut state: ServerState, from: std.sys.SocketAddr, wri
         state.objects[place].present_value = value.clone()
     }
     let present_value = commanded_value(state.objects[place].present_value.clone(), state.commands[place].clone())
+    evaluate_object(mut state, place, .None)
     queue_write(mut state, ServerWrite { object: state.objects[place].id, value, priority, present_value, from })
     .Ok(())
 }

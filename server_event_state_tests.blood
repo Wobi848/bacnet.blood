@@ -1,0 +1,114 @@
+/// Intrinsic reporting of a server: the states, the deadband, the time delay and what a read says of them.
+namespace bacnet
+
+fn reporting_class() -> ServerNotificationClass {
+    ServerNotificationClass { instance: 1, name: "Alarms", priority: TransitionPriorities { to_off_normal: 40, to_fault: 50, to_normal: 200 }, ack_required: TransitionFlags { to_off_normal: true, to_fault: true, to_normal: false }, recipients: [ServerRecipient { address: address_of(10), process: 7, confirmed: false }] }
+}
+
+/// A server with class 1, an analog value with limits 10 and 30 and a deadband of 2, a binary value whose alarm is
+/// active and a multi-state value of three states whose alarm is the third.
+fn alarmed_server(delay: u32) -> Server fails { Error, ObjectIdError } {
+    let server = Server.new(server_options())?
+    errdefer Server.close(move server)
+    server.add_notification_class(reporting_class())?
+    server.add(ServerObject { id: ObjectId.new(2, 1)?, name: "Temperature", present_value: .Real(20.0), writable: true, alarm: .Some(ServerAlarm { notification_class: 1, high_limit: .Some(30.0), low_limit: .Some(10.0), deadband: 2.0, time_delay_s: delay }) })?
+    server.add(ServerObject { id: ObjectId.new(5, 1)?, name: "Pump fault", present_value: .Enumerated(0), alarm: .Some(ServerAlarm { notification_class: 1, alarm_values: [1], time_delay_s: delay }) })?
+    server.add(ServerObject { id: ObjectId.new(19, 1)?, name: "Mode", present_value: .Unsigned(1), number_of_states: 3, alarm: .Some(ServerAlarm { notification_class: 1, alarm_values: [3], time_delay_s: delay }) })?
+    server
+}
+
+/// Looks at the objects at `now`, as `serve` does.
+fn look_at(server: Server, now: u64) {
+    std.sync.Shared.with_mutex<ServerState, ()>(server.state) { mut state => evaluate_all(mut state, now) }
+}
+
+fn state_of(server: Server, kind: u32) -> EventState fails { Error, ObjectIdError } {
+    server.event_state(ObjectId.new(kind, 1)?)?
+}
+
+/// The octets of a property between the tags 3 of the answer, for what `Value` cannot say.
+fn raw_of(server: Server, object: ObjectId, property: u32, index: Option<u32>) -> Result<Vec<u8>, (u64, u64)> fails { BadMessage } {
+    let .Some(sent) = ask(server, read_property(.None, 7, object, property, index).view_of()) else { return .Err((0, 0)) }
+    if sent.frame[6] == 0x50 {
+        let .Error { class, code, .. } = parse(sent.frame.view_of())?.answer else { return .Err((0, 0)) }
+        return .Err((class, code))
+    }
+    let from: u64 = 0
+    for place in 9..sent.frame.len() {
+        if sent.frame[place] == 0x3e && from == 0 { from = place + 1 }
+    }
+    .Ok(sent.frame[from..sent.frame.len() - 1].to_vec())
+}
+
+test "an analog value goes beyond its limits and comes back only by the deadband" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let id = ObjectId.new(2, 1)?
+    let steps: Vec<(f32, EventState)> = [(30.0, .Normal), (30.5, .HighLimit), (29.0, .HighLimit), (28.0, .HighLimit), (27.9, .Normal), (9.9, .LowLimit), (12.0, .LowLimit), (12.1, .Normal), (31.0, .HighLimit), (5.0, .LowLimit), (40.0, .HighLimit)]
+    for step in steps {
+        server.set_value(id, .Real(step.0))?
+        assert state_of(server, 2)? == step.1
+    }
+}
+
+test "a binary and a multi-state value are off-normal at their alarm values" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    server.set_value(ObjectId.new(5, 1)?, .Enumerated(1))?
+    server.set_value(ObjectId.new(19, 1)?, .Unsigned(2))?
+    assert state_of(server, 5)? == .OffNormal && state_of(server, 19)? == .Normal
+    server.set_value(ObjectId.new(19, 1)?, .Unsigned(3))?
+    server.set_value(ObjectId.new(5, 1)?, .Enumerated(0))?
+    assert state_of(server, 19)? == .OffNormal && state_of(server, 5)? == .Normal
+}
+
+test "a transition waits the time delay, from the look that saw it first, and a value that goes back starts again" {
+    let server = alarmed_server(10)?
+    defer Server.close(move server)
+    let id = ObjectId.new(2, 1)?
+    server.set_value(id, .Real(40.0))?
+    assert state_of(server, 2)? == .Normal
+    look_at(server, 100 * NANOS_PER_SECOND)
+    look_at(server, 109 * NANOS_PER_SECOND)
+    assert state_of(server, 2)? == .Normal
+    assert std.sync.Shared.with_mutex<ServerState, Option<u64>>(server.state) { mut state => next_event_time(state) } == .Some(110 * NANOS_PER_SECOND)
+    server.set_value(id, .Real(20.0))?
+    server.set_value(id, .Real(40.0))?
+    look_at(server, 111 * NANOS_PER_SECOND)
+    look_at(server, 120 * NANOS_PER_SECOND)
+    assert state_of(server, 2)? == .Normal
+    look_at(server, 121 * NANOS_PER_SECOND)
+    assert state_of(server, 2)? == .HighLimit
+}
+
+test "the acknowledged transitions say which wait, and the time stamps count the events" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let id = ObjectId.new(2, 1)?
+    let all = TransitionFlags { to_off_normal: true, to_fault: true, to_normal: true }
+    assert server.acknowledged(id)? == all
+    server.set_value(id, .Real(31.0))?
+    server.set_value(id, .Real(20.0))?
+    assert server.acknowledged(id)? == (TransitionFlags { to_off_normal: false, to_fault: true, to_normal: true })
+    assert raw_of(server, id, PROPERTY_EVENT_TIME_STAMPS, .Some(1))? == .Ok([0x19, 1])
+    assert raw_of(server, id, PROPERTY_EVENT_TIME_STAMPS, .Some(3))? == .Ok([0x19, 2])
+    assert raw_of(server, id, PROPERTY_EVENT_TIME_STAMPS, .None)? == .Ok([0x19, 1, 0x19, 0, 0x19, 2])
+    assert raw_of(server, id, PROPERTY_EVENT_TIME_STAMPS, .Some(0))? == .Ok(value_octets([Value.Unsigned(3)]))
+    assert raw_of(server, id, PROPERTY_EVENT_TIME_STAMPS, .Some(4))? == .Err((2, 42))
+}
+
+test "a read says the event state, the alarm flag and how the object reports" {
+    let server = alarmed_server(0)?
+    defer Server.close(move server)
+    let id = ObjectId.new(2, 1)?
+    server.set_value(id, .Real(31.0))?
+    assert server_read_of(server, id, PROPERTY_EVENT_STATE, .None)? == .Ok(value_octets([Value.Enumerated(3)]))
+    assert server_read_of(server, id, PROPERTY_STATUS_FLAGS, .None)? == .Ok(value_octets([Value.BitString { unused: 4, octets: [0x80] }]))
+    assert server_read_of(server, id, PROPERTY_HIGH_LIMIT, .None)? == .Ok(value_octets([Value.Real(30.0)]))
+    assert server_read_of(server, id, PROPERTY_DEADBAND, .None)? == .Ok(value_octets([Value.Real(2.0)]))
+    assert server_read_of(server, id, PROPERTY_LIMIT_ENABLE, .None)? == .Ok(value_octets([Value.BitString { unused: 6, octets: [0xc0] }]))
+    assert server_read_of(server, id, PROPERTY_NOTIFICATION_CLASS, .None)? == .Ok(value_octets([Value.Unsigned(1)]))
+    assert server_read_of(server, id, PROPERTY_EVENT_ENABLE, .None)? == .Ok(value_octets([Value.BitString { unused: 5, octets: [0xe0] }]))
+    assert server_read_of(server, ObjectId.new(5, 1)?, PROPERTY_ALARM_VALUE, .None)? == .Ok(value_octets([Value.Enumerated(1)]))
+    assert server_read_of(server, ObjectId.new(19, 1)?, PROPERTY_ALARM_VALUES, .None)? == .Ok(value_octets([Value.Unsigned(3)]))
+}

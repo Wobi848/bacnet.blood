@@ -108,7 +108,7 @@ test "a multi-state object has Number_Of_States, State_Text when it has one, and
     for absent in [PROPERTY_UNITS, 84, 25] { assert read_of_states(server, input, absent, .None) == [2, 32] }
     assert read_of_states(server, ObjectId.new(19, 1)?, PROPERTY_STATE_TEXT, .None) == [2, 32]
     assert read_of_states(server, ObjectId.new(14, 1)?, PROPERTY_PRIORITY_ARRAY, .Some(0)) == value_octets([Value.Unsigned(16)])
-    assert read_of_states(server, ObjectId.new(8, 1001)?, 96, .None) == value_octets([Value.BitString { unused: 1, octets: [0xfc, 0x86, 0x10, 0, 0, 0, 0] }])
+    assert read_of_states(server, ObjectId.new(8, 1001)?, 96, .None) == value_octets([Value.BitString { unused: 1, octets: [0xfc, 0x87, 0x10, 0, 0, 0, 0] }])
     assert write_of(server, input, .Unsigned(2), .None)? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
 }
 
