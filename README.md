@@ -79,7 +79,7 @@ Package {
     name: "app"
     entry: "app.main"
     caps: [.Net, .Clock, .Stdio]
-    deps: [Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.5.0" }, caps: [.Net, .Clock] }]
+    deps: [Dep { name: "bacnet", source: .Git { url: "https://github.com/Wobi848/bacnet.blood.git", tag: "v0.6.0" }, caps: [.Net, .Clock] }]
 }
 ```
 

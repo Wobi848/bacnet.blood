@@ -9,7 +9,7 @@
 // `serial` opens and sets the port. It declares system calls, so every `Dep` on the way to it says `allow_ffi: true`.
 Package {
     name: "bacnet_mstp"
-    version: "0.5.0"
+    version: "0.6.0"
     caps: [.Fs, .Net, .Clock, .Scheduler]
     ffi: Ffi {}
     deps: [

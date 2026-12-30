@@ -4,6 +4,13 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.6.0 - IPv6
+
+The client works over BACnet/IPv6, and a program as a device can do more. Pre-alpha: checked against simulators and bacnet-stack,
+never on real equipment. No public name of 0.5.0 was renamed or removed, and no signature changed.
+
 ### New
 
 - **BACnet/IPv6** ([page](docs/ipv6.md)): under the layer `Wire.Udp6` the client searches, reads, writes and subscribes as over IPv4;
