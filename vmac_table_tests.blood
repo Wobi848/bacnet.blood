@@ -1,0 +1,51 @@
+namespace bacnet
+
+
+fn global_at(lo: u64) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0x20010db800000000, lo }, 47808)
+}
+
+fn link_at(scope: u32) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v6_scoped(std.sys.Ipv6Addr { hi: 0xfe80000000000000, lo: 7 }, 47808, scope)
+}
+
+test "what was learned is found, and the last learned counts" {
+    let table = new_vmac_table()
+    assert vmac_of(table, global_at(1), 0) == .None
+    learn_vmac(mut table, global_at(1), 3001, 0)
+    assert vmac_of(table, global_at(1), 0) == .Some(3001)
+    learn_vmac(mut table, global_at(1), 3002, 1)
+    assert vmac_of(table, global_at(1), 1) == .Some(3002)
+    assert table.entries.len() == 1
+    assert vmac_of(table, global_at(2), 1) == .None
+}
+
+test "the table is bounded and the oldest goes" {
+    let table = new_vmac_table()
+    for i in 0u64..1024 { learn_vmac(mut table, global_at(i), i.to_u32(), 0) }
+    // heard again, so it is no longer the oldest
+    learn_vmac(mut table, global_at(0), 0, 1)
+    learn_vmac(mut table, global_at(5000), 5000, 1)
+    assert table.entries.len() == 1024
+    assert vmac_of(table, global_at(1), 1) == .None
+    assert vmac_of(table, global_at(0), 1) == .Some(0)
+    assert vmac_of(table, global_at(2), 1) == .Some(2)
+    assert vmac_of(table, global_at(5000), 1) == .Some(5000)
+}
+
+test "what was not heard for a minute is asked again" {
+    let table = new_vmac_table()
+    learn_vmac(mut table, global_at(1), 9, 5 * SECOND)
+    assert vmac_of(table, global_at(1), 64 * SECOND) == .Some(9)
+    assert vmac_of(table, global_at(1), 66 * SECOND) == .None
+}
+
+test "a scope id tells link-local addresses apart and no others" {
+    let table = new_vmac_table()
+    learn_vmac(mut table, link_at(3), 9, 0)
+    assert vmac_of(table, link_at(3), 0) == .Some(9)
+    assert vmac_of(table, link_at(4), 0) == .None
+    learn_vmac(mut table, global_at(1), 10, 0)
+    let ip = std.sys.Ipv6Addr { hi: 0x20010db800000000, lo: 1 }
+    assert vmac_of(table, std.sys.SocketAddr.v6_scoped(ip, 47808, 2), 0) == .Some(10)
+}

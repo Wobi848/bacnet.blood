@@ -1,6 +1,6 @@
 /// The frames of BACnet/IPv6 (ASHRAE 135, annex U) as bytes, and their translation to and from the frames of
-/// BACnet/IPv4 that the rest of the library writes and reads. It knows no network. The layer that will use
-/// it keeps the virtual addresses (VMAC, 3 octets) and resolves them.
+/// BACnet/IPv4 that the rest of the library writes and reads. It knows no network. The layer `Wire.Udp6` uses
+/// it, and keeps the virtual addresses (VMAC, 3 octets) and resolves them (`wire6_node.blood`).
 namespace bacnet
 
 priv const BACNET_IP6: u8 = 0x82

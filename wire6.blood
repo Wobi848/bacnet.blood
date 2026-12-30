@@ -1,0 +1,133 @@
+/// `Wire.Udp6`: BACnet/IPv6 (ASHRAE 135, annex U) on a UDP socket. To the client it is a `Wire` like any other:
+/// the frames of BACnet/IPv4 go in and come out, and the layer translates them (`bvlc6.blood`) and keeps the
+/// virtual addresses (`wire6_node.blood`). docs/ipv6.md says what it hears and what it does not.
+namespace bacnet
+
+/// FF02::BAC0, the group of BACnet/IPv6 on the link. A target in it needs the interface as its scope id.
+pub const LINK_LOCAL_GROUP: std.sys.Ipv6Addr = std.sys.Ipv6Addr { hi: 0xff02_0000_0000_0000, lo: 0xbac0 }
+/// FF05::BAC0, the group of BACnet/IPv6 of the site.
+pub const SITE_LOCAL_GROUP: std.sys.Ipv6Addr = std.sys.Ipv6Addr { hi: 0xff05_0000_0000_0000, lo: 0xbac0 }
+
+/// The largest payload of UDP over IPv6 is 65,527: with room for it, no datagram makes `recv_from` fail.
+priv const MAX_DATAGRAM6: u64 = 65_535
+priv const RESOLUTION_ATTEMPTS: u64 = 3
+priv const RESOLUTION_WAIT_NS: u64 = 1_000_000_000
+
+/// A datagram as it came from the socket.
+priv struct Raw6 {
+    priv from: std.sys.SocketAddr
+    priv octets: std.bytes.Bytes
+}
+
+/// BACnet/IPv6 on UDP, on `bind`:`port`, not shared with IPv4 or with another program. `bind` is an address of
+/// this host or `std.sys.Ipv6Addr.UNSPECIFIED`, which is what a host with link-local addresses only takes, and
+/// what it takes to hear a group (docs/ipv6.md: no group is joined).
+///
+/// `vmac` is the virtual address of this node, at most 0x3FFFFF as a device instance, and unique on the network:
+/// a node with the same one is not heard. With `.None` it is a random one. A larger one fails with an
+/// `std.sys.IoError` of the kind `.Invalid`.
+///
+/// Targets are IPv6 addresses; a link-local one, a group too, has the interface as its scope id. To a unicast
+/// address whose virtual address is not known `send` asks for it first and waits for the answer, three times one
+/// second; without an answer nothing is sent, and the caller hears nothing. What arrives meanwhile is kept, at
+/// most 64 datagrams, for `receive`. `send` fails with the kind `.Invalid`, and sends nothing, for a target that
+/// is not IPv6 and for a unicast to a group.
+pub layer Wire.Udp6(bind: std.sys.Ipv6Addr, port: u16, vmac: Option<u32>): Wire needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let own: u32 = chosen_vmac(vmac)?
+    let socket: std.os.Fd = open_socket6(bind, port)?
+    defer std.sys.Net.close_quiet(move socket)
+    let node: std.sync.Shared<std.sync.Mutex<Node6>> = shared_node(own)
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        match outbound_of(node, to, frame, std.sys.Clock.now()) {
+            .Frame(translated) => { let _ = std.sys.Net.send_to(socket, to, translated.view_of())? }
+            .Ask(question) => resolve_and_send(socket, node, to, frame, question.view_of())?
+            .Nothing => {}
+            .Refused => fail std.sys.IoError { path: "not a target of BACnet/IPv6", kind: .Invalid }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        receive6(socket, node, timeout_ns)?
+    }
+    fn now() -> u64 {
+        std.sys.Clock.now()
+    }
+}
+
+priv fn shared_node(own: u32) -> std.sync.Shared<std.sync.Mutex<Node6>> {
+    std.sync.Shared.new_mutex<Node6>(new_node6(own))
+}
+
+priv fn chosen_vmac(given: Option<u32>) -> u32 needs { std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(own) = own_vmac(given, std.sys.Clock.now()) else { fail std.sys.IoError { path: "a virtual address above 0x3FFFFF", kind: .Invalid } }
+    own
+}
+
+priv fn open_socket6(address: std.sys.Ipv6Addr, port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let socket = std.sys.Net.socket(.V6, .Datagram)?
+    errdefer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_v6_only(socket, true)?
+    std.sys.Net.bind(socket, std.sys.SocketAddr.v6(address, port))?
+    socket
+}
+
+priv fn outbound_of(node: std.sync.Shared<std.sync.Mutex<Node6>>, to: std.sys.SocketAddr, frame: [u8], now: u64) -> Outbound6 {
+    std.sync.Shared.with_mutex<Node6, Outbound6>(node) { mut kept => outbound6(kept, to, frame, now) }
+}
+
+/// Asks `to` for its virtual address and sends `frame` once it is known. Without an answer it gives up.
+priv fn resolve_and_send(socket: std.os.Fd, node: std.sync.Shared<std.sync.Mutex<Node6>>, to: std.sys.SocketAddr, frame: [u8], question: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    for _ in 0..RESOLUTION_ATTEMPTS {
+        let _ = std.sys.Net.send_to(socket, to, question)?
+        let end = std.sys.Clock.now().saturating_add(RESOLUTION_WAIT_NS)
+        loop {
+            let now = std.sys.Clock.now()
+            if now >= end { break }
+            let .Some(raw) = wait_raw(socket, end - now)? else { continue }
+            if take_raw(socket, node, raw) is .Some(datagram) {
+                std.sync.Shared.with_mutex<Node6, ()>(node) { mut kept => keep_datagram(mut kept, datagram.clone()) }
+            }
+            if outbound_of(node, to, frame, std.sys.Clock.now()) is .Frame(translated) {
+                let _ = std.sys.Net.send_to(socket, to, translated.view_of())?
+                return
+            }
+        }
+    }
+}
+
+priv fn receive6(socket: std.os.Fd, node: std.sync.Shared<std.sync.Mutex<Node6>>, timeout_ns: u64) -> Option<Datagram> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let waiting: Option<Datagram> = std.sync.Shared.with_mutex<Node6, Option<Datagram>>(node) { mut kept => next_kept(mut kept) }
+    if waiting is .Some(_) { return waiting }
+    // a flood of datagrams that are not for the client must not outlast the time that was asked for
+    let end = std.sys.Clock.now().saturating_add(timeout_ns)
+    let left = timeout_ns
+    loop {
+        let .Some(raw) = wait_raw(socket, left)? else { return .None }
+        if take_raw(socket, node, raw) is .Some(datagram) { return .Some(datagram.clone()) }
+        let now = std.sys.Clock.now()
+        if now >= end { return .None }
+        left = end - now
+    }
+}
+
+/// The next datagram of the socket, or `.None` when `timeout_ns` pass first.
+priv fn wait_raw(socket: std.os.Fd, timeout_ns: u64) -> Option<Raw6> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    std.sys.Poll.register_fd(mut poller, socket.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut poller, mut events, .Some(timeout_ns))? == 0 { return .None }
+    let octets = std.bytes.Bytes.with_capacity(MAX_DATAGRAM6)
+    let received = std.sys.Net.recv_from(socket, mut octets, MAX_DATAGRAM6)?
+    .Some(Raw6 { from: received.addr, octets })
+}
+
+/// Lets the node read a datagram, sends its answer and returns what is for the client. An answer that cannot be
+/// sent is left out: the address it goes to is one that a stranger wrote into a frame.
+priv fn take_raw(socket: std.os.Fd, node: std.sync.Shared<std.sync.Mutex<Node6>>, raw: Raw6) -> Option<Datagram> needs { std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let taken: Taken = std.sync.Shared.with_mutex<Node6, Taken>(node) { mut kept => take_datagram(mut kept, raw.octets.view_of(), raw.from, now) }
+    if taken.reply is .Some(reply) {
+        let _ = (try std.sys.Net.send_to(socket, reply.to, reply.frame.view_of())).ok()
+    }
+    taken.datagram.clone()
+}
