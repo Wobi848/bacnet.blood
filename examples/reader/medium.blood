@@ -1,6 +1,21 @@
 /// Which network a command goes over: BACnet/IPv4 (`Wire.Udp`) or BACnet/IPv6 (`Wire.Udp6`), by the family of the
-/// addresses it is given. `main` provides the one layer for the whole command.
+/// addresses it is given, or an MS/TP trunk (`trunk_run.blood`, with `--mstp`). `main` provides one layer for the whole command.
 namespace bacnet_reader
+
+/// The most that an APDU is in a frame of MS/TP.
+priv const STATION_APDU: u64 = 480
+
+/// The APDU to take from `address` when `asked` is wanted.
+priv fn most_apdu(address: std.sys.SocketAddr, asked: u64) -> u64 {
+    if is_station_address(address) { std.num.min(asked, STATION_APDU) } else { asked }
+}
+
+/// The client for a command that talks to `address`: over the trunk it takes no larger answers than a frame carries.
+priv fn client_for(address: std.sys.SocketAddr) -> bacnet.Client needs { bacnet.Wire } {
+    let client = bacnet.Client.new()
+    client.options.max_apdu = most_apdu(address, client.options.max_apdu)
+    client
+}
 
 /// The own address with its port, and what a `Wire.Udp` hears of broadcasts.
 @derive(Copy)
@@ -11,7 +26,7 @@ priv struct Medium {
 
 /// For a command that talks to the one device or BBMD at `address`.
 priv fn medium_to(address: str, bind: str, port: u16) -> Medium fails { std.Malformed, Refusal } {
-    Medium { own: own_of(bind, address_of(address, port)?, port)?, broadcasts: .Unheard }
+    Medium { own: own_of(bind, ip_address_of(address, port)?, port)?, broadcasts: .Unheard }
 }
 
 /// The same for a BBMD, which may be named with its port.
@@ -19,16 +34,18 @@ priv fn medium_to_bbmd(bbmd: str, bind: str, port: u16) -> Medium fails { std.Ma
     Medium { own: own_of(bind, address_and_port(bbmd, port)?, port)?, broadcasts: .Unheard }
 }
 
-priv fn medium_of_search(search: Search) -> Medium {
+priv fn medium_of_search(search: Search) -> Medium fails { std.Malformed } {
+    // a number is a station, which only `--mstp` knows
+    if is_station_address(search.target) { fail std.Malformed { at: 0 } }
     Medium { own: search.own, broadcasts: search.broadcasts }
 }
 
 priv fn medium_of(command: Command) -> Medium fails { std.Malformed, Refusal } {
     match command {
         .Scan { bbmd: .Some(bbmd), bind, port, .. } => medium_to_bbmd(bbmd, bind, port)?
-        .Scan { target, unicast, bind, broadcast, port, .. } => medium_of_search(search_setup(target, unicast, bind, broadcast, port)?)
-        .Routers { target, unicast, bind, broadcast, port, .. } => medium_of_search(search_setup(target, unicast, bind, broadcast, port)?)
-        .Find { target, unicast, bind, broadcast, port, .. } => medium_of_search(search_setup(target, unicast, bind, broadcast, port)?)
+        .Scan { target, unicast, bind, broadcast, port, .. } => medium_of_search(search_setup(target, unicast, bind, broadcast, port)?)?
+        .Routers { target, unicast, bind, broadcast, port, .. } => medium_of_search(search_setup(target, unicast, bind, broadcast, port)?)?
+        .Find { target, unicast, bind, broadcast, port, .. } => medium_of_search(search_setup(target, unicast, bind, broadcast, port)?)?
         .Bbmd { address, bind, port } => medium_to_bbmd(address, bind, port)?
         .Write { address, bind, port, .. } => medium_to(address, bind, port)?
         .WriteMany { address, bind, port, .. } => medium_to(address, bind, port)?

@@ -183,7 +183,7 @@ priv fn schedule_day(link: Link, object: str, day: str, typed: str, yes: bool) -
 
 priv fn carry_out_day(id: bacnet.ObjectId, weekday: u8, typed: str, link: Link, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
     let target = address_of(link.address, link.port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let schedule = schedule_read_whole(mut client, device, id)?
     let sample = sample_value(schedule) ?? bacnet.Value.Null
@@ -233,7 +233,7 @@ priv fn period_of(date: Option<str>, calendar: Option<str>) -> bacnet.ExceptionP
 
 priv fn carry_out_exception(id: bacnet.ObjectId, period: bacnet.ExceptionPeriod, typed: str, priority: u8, position: Option<u32>, link: Link, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
     let target = address_of(link.address, link.port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let schedule = schedule_read_whole(mut client, device, id)?
     let sample = sample_value(schedule) ?? bacnet.Value.Null
@@ -294,7 +294,7 @@ priv fn carry_out_dates(object: str, typed: str, link: Link, yes: bool) -> u8 ne
     if id.kind() != CALENDAR_OBJECT_TYPE { fail Refusal { reason: "this command writes a calendar (calendar,1 or 6,1)" } }
     let .Some(dates) = entries_of(typed) else { fail Refusal { reason: "the dates are separated by commas: 2026-12-25 or *-12-25 for a date, 2026-12-24..2027-01-02 for a range; - for none" } }
     let target = address_of(link.address, link.port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let reading = client.read_calendar(device, id)?
     if !reading.calendar.complete {

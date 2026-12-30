@@ -3,8 +3,8 @@ namespace bacnet_reader
 
 priv fn list_objects(address: str, port: u16, batch: Option<u64>, one_by_one: bool, max_apdu: Option<u64>) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let target = address_of(address, port)?
-    let client = bacnet.Client.new()
-    if max_apdu is .Some(octets) { client.options.max_apdu = octets }
+    let client = client_for(target)
+    if max_apdu is .Some(octets) { client.options.max_apdu = most_apdu(target, octets) }
     let device = client.identify(target)?
     let count = if one_by_one { list_one_by_one(mut client, device)? } else { list_in_few_requests(mut client, device, batch ?? bacnet.OBJECTS_PER_REQUEST)? }
     std.sys.Stdio.eprintln("$count object(s) in device ${device.id.instance()}")

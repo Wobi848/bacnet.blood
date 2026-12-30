@@ -1,12 +1,20 @@
 /// Carries out the command of the command line and says in words why one failed.
 namespace bacnet_reader
 
+priv const NANOS_PER_SECOND: u64 = 1_000_000_000
+
 /// A longer wait is certainly a typing mistake, and would overflow the clock arithmetic far above it.
 const MAX_WAIT_SECONDS: u64 = 3600
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Fs } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Fs, std.sys.Threads } {
     try {
-        let command = cli.parse<Command>(std.os.args())?
+        let arguments = split_trunk(std.os.args())?
+        let command = cli.parse<Command>(arguments.rest.clone())?
+        if arguments.trunk is .Some(trunk) {
+            let code: u8 = 0
+            provide { serial.System } { code = run_on_trunk(trunk, move command)? }
+            return code
+        }
         let medium = medium_of(command)?
         if medium.own is .V4 { ip, port } {
             provide { bacnet.Wire.Udp(ip, port, medium.broadcasts) } { run_command(move command)? }

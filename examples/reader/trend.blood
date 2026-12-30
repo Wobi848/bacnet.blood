@@ -60,7 +60,7 @@ priv const EVENT_LOG_OBJECT_TYPE: u32 = 25
 priv fn show_trend(address: str, object: str, last: Option<u64>, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let .Some(log) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example trend-log,1 or 20,1, or event-log,1") }
     let target = address_of(address, port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let cursor = if last is .Some(count) { bacnet.LogCursor.newest(log, count) } else { bacnet.LogCursor.new(log) }
     let shown: u64 = 0

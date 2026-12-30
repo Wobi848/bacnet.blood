@@ -43,7 +43,7 @@ priv fn write_several(address: str, items: Vec<str>, priority: Option<u8>, yes: 
 /// Reads every property, says what would be written, and writes it all in one go when `yes`; then reads again.
 priv fn carry_out_many(plans: Vec<Plan>, address: str, yes: bool, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
     let target = address_of(address, port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let writes: Vec<bacnet.PropertyWrite> = []
     let before: Vec<bacnet.Value> = []

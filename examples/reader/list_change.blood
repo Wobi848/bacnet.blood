@@ -37,7 +37,7 @@ priv fn change_list_command(link: Link, change: ListChange, yes: bool) -> u8 nee
     let .Some(elements) = elements_of(property, change.items) else { return complain("an element is KIND:VALUE, KIND one of real, double, unsigned, signed, enum, bool, text, or null; of date-list a date (*-12-25) or a range (2026-12-24..2027-01-02)") }
     let target = address_of(link.address, link.port)?
     let index = change.index
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let verb = if change.adding { "will add" } else { "will remove" }
     let place = if index is .Some(i) { "${change.property}[$i]" } else { change.property.clone() }

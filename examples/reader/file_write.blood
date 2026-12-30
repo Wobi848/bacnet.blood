@@ -51,7 +51,7 @@ priv fn records_of(content: [u8]) -> Vec<Vec<u8>> {
 /// Says what would be written, writes it when `yes`, and says how far it came.
 priv fn send_content(link: Link, file: bacnet.ObjectId, from: bacnet.FileStart, content: Vec<u8>, yes: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
     let target = address_of(link.address, link.port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let by_record = is_record_file(mut client, device, file)?
     let records: Vec<Vec<u8>> = if by_record { records_of(content.view_of()) } else { [] }

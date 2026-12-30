@@ -52,7 +52,7 @@ priv fn warn_unheard(search: Search) needs { std.sys.Stdio } {
 }
 
 priv fn scan(search: Search, wait: u64, query: bacnet.Query) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError } {
-    let client = bacnet.Client.new()
+    let client = client_for(search.target)
     let devices = bacnet.search_for(search.target, search.delivery, query, wait * NANOS_PER_SECOND)?
     report_devices(mut client, devices)?
 }
@@ -62,7 +62,7 @@ priv fn scan(search: Search, wait: u64, query: bacnet.Query) needs { std.sys.Std
 priv fn list_routers(search: Search, wait: u64, network: Option<u16>) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {
     let found = bacnet.search_routers(search.target, search.delivery, network, wait * NANOS_PER_SECOND)?
     for router in found.routers {
-        write_row([host_text(router.address), std.text.join(["$number" for number in router.networks], ",")])?
+        write_row([device_text(router.address), std.text.join(["$number" for number in router.networks], ",")])?
     }
     for rejection in found.rejections { std.sys.Stdio.eprintln("bacnet_reader: ${rejection.show()}") }
     std.sys.Stdio.eprintln("${found.routers.len()} router(s)")
@@ -81,7 +81,7 @@ priv fn find_object(search: Search, wait: u64, query: bacnet.Query, sought: bacn
     let holders = bacnet.find_object(search.target, search.delivery, query, sought, wait * NANOS_PER_SECOND)?
     for holder in holders {
         let network = if holder.device.station is .Some(station) { "${station.network}" } else { "" }
-        write_row(["${holder.device.id.instance()}", host_text(holder.device.address), network, holder.object.show(), (holder.name ?? "").clone()])?
+        write_row(["${holder.device.id.instance()}", device_text(holder.device.address), network, holder.object.show(), (holder.name ?? "").clone()])?
     }
     std.sys.Stdio.eprintln("${holders.len()} device(s)")
 }
@@ -90,7 +90,7 @@ priv fn report_devices(mut client: bacnet.Client, devices: Vec<bacnet.Device>) n
     for listed in client.name_devices(devices)? {
         report_problems(listed.problems)
         let network = if listed.device.station is .Some(station) { "${station.network}" } else { "" }
-        write_row(["${listed.device.id.instance()}", (listed.name ?? "").clone(), host_text(listed.device.address), network])?
+        write_row(["${listed.device.id.instance()}", (listed.name ?? "").clone(), device_text(listed.device.address), network])?
     }
     std.sys.Stdio.eprintln("${devices.len()} device(s)")
 }

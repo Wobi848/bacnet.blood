@@ -26,7 +26,7 @@ priv fn read_file(link: Link, object: str, output: Option<str>, overwrite: bool,
     // before anything is asked of the device
     if output is .Some(path) && !overwrite && is_there(path) { return complain("$path is there already; --overwrite replaces it") }
     let target = address_of(link.address, link.port)?
-    let client = bacnet.Client.new()
+    let client = client_for(target)
     let device = client.identify(target)?
     let by_record = false
     try {

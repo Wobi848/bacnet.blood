@@ -2,6 +2,11 @@ Package {
     name: "bacnet_reader"
     version: "0.6.0"
     entry: "bacnet_reader.main"
-    caps: [.Net, .Clock, .Stdio, .Env, .Process, .Fs]
-    deps: [Dep { name: "bacnet", source: .Path { path: "../.." }, caps: [.Net, .Clock] }]
+    caps: [.Net, .Clock, .Stdio, .Env, .Process, .Fs, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "bacnet", source: .Path { path: "../.." }, caps: [.Net, .Clock] },
+        Dep { name: "bacnet_mstp", source: .Path { path: "../../mstp" }, caps: [.Fs, .Net, .Clock, .Scheduler], allow_ffi: true },
+        Dep { name: "serial", source: .Git { url: "https://github.com/Wobi848/serial.blood.git", tag: "v0.1.0" }, caps: [.Fs], allow_ffi: true },
+    ]
 }
