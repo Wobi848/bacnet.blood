@@ -1,7 +1,7 @@
 # BACnet/IPv6: the plan for 0.6.0
 
-Part of the [roadmap](roadmap.md#060-ipv6). A design; of it, the frames are built (task 2, `bvlc6.blood`), and nothing
-uses them yet. BACnet/IPv6 is annex U of ASHRAE 135; what is said here about its frames is to be checked against the
+Part of the [roadmap](roadmap.md#060-ipv6). A design; of it, the frames (task 2, `bvlc6.blood`) and the layer
+`Wire.Udp6` (task 3, [IPv6](ipv6.md)) are built. BACnet/IPv6 is annex U of ASHRAE 135; what is said here about its frames is to be checked against the
 standard by whoever writes the code.
 
 ## The shape: a second layer, the same frames inside
@@ -45,10 +45,13 @@ device is there. A link-local one gets the scope id of the datagram's sender.
 Every node has a VMAC of 3 octets, and a unicast names the one it is for. The layer keeps this to itself:
 
 - **Its own** is the number the caller gives (22 bits, as a device instance) or, when there is none, `0x400000` plus 22
-  bits from the clock (the random form of clause H.7.2; the caps stay `[.Net, .Clock]`, there is no random source).
+  bits from the clock (the random form of clause H.7.2; Blood's random source `std.sys.Random` would be a capability
+  more, and the caps stay `[.Net, .Clock]`). A given number above 22 bits fails the layer (`.Invalid`).
   Datagrams with the own VMAC as their source are dropped: they are its own multicasts, looped back.
 - **Learned** from every frame that arrives and is read: VMAC and address, for `04` and `08` the original ones, not the
-  BBMD's (`bip6_sender`). The table is bounded (1024 entries, the oldest goes).
+  BBMD's (`bip6_sender`). The table is bounded (1024 entries, the one heard longest ago goes), and an entry that was
+  not heard for a minute is resolved again: a node that restarted with another random VMAC drops what names the old one
+  and says nothing.
 - **Unknown** when a unicast is to be sent: the layer sends Virtual-Address-Resolution `06` to the address and waits
   for the Ack `07` (three times, one second each). Datagrams that arrive meanwhile are kept, at most 64, for the next
   `receive`. No answer: the frame is not sent, and the client's own timeout says `NoAnswer`. It waits inside `send`
@@ -97,7 +100,7 @@ Not changed: `Datagram`, `Device`, `Station` (a VMAC behind a router fits its oc
 `Broadcasts` and `LIMITED_BROADCAST` (they belong to `Wire.Udp`; a new variant would break a user's `match`),
 `BroadcastEntry.mask` (never filled for IPv6). `bacnet.Fake` keeps IPv4 addresses.
 
-The new layer, to be settled when it is written, because it cannot change once published:
+The new layer. It cannot change once published:
 
 ```text
 Wire.Udp6(bind: std.sys.Ipv6Addr, port: u16, vmac: Option<u32>): Wire
@@ -136,7 +139,7 @@ In this order; 0 and 1 are done (0.4.1), 2 is done, 4 and 5 can run side by side
 | 0 | Done: skip a datagram that is too long, in `Wire.Udp` (not IPv6, a fault of 0.4.0) | `wire.blood` and a test; `foreign.blood` (its check for a cut-off table) |
 | 1 | Done: the MS/TP layer refuses to send to an address that is not a station | `mstp/bvlc.blood`, `mstp/wire.blood`, their tests |
 | 2 | Done: the frames of annex U and their translation both ways, pure; changed and random frames | new `bvlc6.blood`, `bvlc6_tests.blood`, `bvlc6_mutation_tests.blood`; `tests/structure.sh`, `docs/layout.md` |
-| 3 | `Wire.Udp6`: VMAC table, resolution, the groups' constants; a script against the server of bacnet-stack (search, read) | new `vmac_table.blood`, `wire6.blood` and tests; `tests/ipv6.sh`, `tests/simulators.sh`, `docs/testing.md`; new `docs/ipv6.md` |
+| 3 | Done: `Wire.Udp6`: VMAC table, resolution, the groups' constants; a script against the server of bacnet-stack (search, read) | `vmac_table.blood`, `wire6_node.blood`, `wire6.blood` and tests; `examples/ipv6_check`, `tests/ipv6.sh`, `tests/simulators.sh`, `docs/testing.md`, `docs/ipv6.md` |
 | 4 | Writing to IPv6 devices | `write_request.blood`, `write_request_tests.blood`, `tests/ipv6.sh`, `docs/writing.md` |
 | 5 | Foreign devices over IPv6, checked in memory only | `bvlc.blood`, `foreign.blood` and tests, `fake_service.blood`, `docs/other-subnets.md` |
 | 6 | The reader takes IPv6 addresses and an interface number | `examples/reader/`, `docs/reader.md` |
