@@ -1,0 +1,63 @@
+/// Reads of the Schedule and Calendar objects of a server, decoded by the library's own parsers.
+namespace bacnet
+
+fn parsed_read(server: Server, object: ObjectId, property: u32, index: Option<u32>) -> Vec<Value> fails { BadMessage } {
+    let apdu: Vec<u8> = [0x00, 0x05, 0x09, 0x0c]
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0x0c)
+    octets.push_u32_be(object.bits())
+    push_context_number(mut octets, 1, property)
+    if index is .Some(element) { push_context_number(mut octets, 2, element) }
+    apdu.push_bytes(std.bytes.Bytes.into_vec(move octets).view_of())
+    let reply = ask(server, server_frame(0x0a, 4, apdu.view_of()).view_of())
+    let sent = reply ?? Outgoing { to: address_of(0), frame: [] }
+    let answer = parse(sent.frame.view_of())?.answer
+    if answer is .Property { values, .. } { return values.clone() }
+    []
+}
+
+test "a schedule is read as the client of this library reads one" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    let id = ObjectId.new(17, 1)?
+    let week = parsed_read(server, id, 123, .None)?
+    assert week.len() == 7 && daily_schedule_of(week[0].clone())?.len() == 2
+    assert parsed_read(server, id, 123, .Some(3))?.len() == 1
+    assert value_octets(parsed_read(server, id, 123, .Some(0))?) == value_octets([Value.Unsigned(7)])
+    let exceptions = parsed_read(server, id, 38, .None)?
+    assert exceptions.len() == 3 && special_event_of(exceptions.view_of())?.priority == 8
+    assert value_octets(parsed_read(server, id, 38, .Some(0))?) == value_octets([Value.Unsigned(1)])
+    let period = effective_period_of(parsed_read(server, id, 32, .None)?)?
+    assert period == ALL_DATES
+    let problems: Vec<Problem> = []
+    let references = references_of(id, parsed_read(server, id, 54, .None)?, 1, mut problems)
+    assert problems.is_empty() && references.len() == 2 && references[1].object == ObjectId.new(2, 1)? && references[1].property == 85
+    assert value_octets(parsed_read(server, id, 174, .None)?) == value_octets([Value.Real(16.0)])
+    assert value_octets(parsed_read(server, id, 88, .None)?) == value_octets([Value.Unsigned(10)])
+    assert value_octets(parsed_read(server, id, 85, .None)?) == value_octets([Value.Real(16.0)])
+    let dates = parsed_read(server, calendar_6(), 23, .None)?
+    assert dates.len() == 1 && calendar_entry_of(dates[0].clone())? == date_of_january(5)
+}
+
+test "all properties of the two objects are read and they are listed and found" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    let schedule = ObjectId.new(17, 1)?
+    for object in [schedule, calendar_6()] {
+        let numbers = std.sync.Shared.with_mutex<ServerState, Option<PropertyNumbers>>(server.state) { mut state => numbers_of(state, object) }
+        assert numbers is .Some(_)
+        let both = numbers ?? PropertyNumbers { required: [], optional: [] }
+        for property in both.required { assert !parsed_read(server, object, property, .None)?.is_empty() }
+        for property in both.optional { assert !parsed_read(server, object, property, .None)?.is_empty() }
+        assert !parsed_read(server, object, 371, .None)?.is_empty()
+    }
+    let listed = parsed_read(server, ObjectId.new(8, 1001)?, 76, .None)?
+    let ids: Vec<ObjectId> = []
+    for value in listed {
+        if value is .Object(id) { ids.push(id) }
+    }
+    assert ids.contains(schedule) && ids.contains(calendar_6())
+    // Who-Has by name
+    let found = std.sync.Shared.with_mutex<ServerState, Option<(ObjectId, str)>>(server.state) { mut state => sought_object(state, .Name("Heating")) }
+    assert found is .Some(pair) && pair.0 == schedule
+}

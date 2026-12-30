@@ -1,0 +1,86 @@
+/// The time a program gives its server: what the schedules have then and what they write.
+namespace bacnet
+
+fn priority_10(server: Server) -> Value {
+    std.sync.Shared.with_mutex<ServerState, Value>(server.state) { mut state => state.commands[0][9].clone() }
+}
+
+test "a schedule takes its value at the time given and writes it into its objects once" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    let valve = ObjectId.new(1, 1)?
+    let setpoint = ObjectId.new(2, 1)?
+    let written = server.set_time(monday(4, 7))?
+    assert written.len() == 2
+    assert written[0].schedule == ObjectId.new(17, 1)? && written[0].object == valve && written[0].priority == .Some(10)
+    assert written[1].object == setpoint && written[1].priority is .None
+    assert is_now(server, ObjectId.new(17, 1)?, .Real(22.0))? && is_now(server, valve, .Real(22.0))? && is_now(server, setpoint, .Real(22.0))?
+    // what somebody else writes stays until the schedule changes
+    server.set_value(setpoint, .Real(25.0))?
+    assert server.set_time(monday(4, 8))?.is_empty()
+    assert is_now(server, setpoint, .Real(25.0))?
+    let evening = server.set_time(monday(4, 19))?
+    assert evening.len() == 2 && is_now(server, valve, .Real(16.0))? && is_now(server, setpoint, .Real(16.0))?
+}
+
+test "a calendar is on during its dates and its exception decides" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    assert server.set_time(monday(4, 7))?.len() == 2
+    assert is_now(server, calendar_6(), .Boolean(false))?
+    assert server.set_time(monday(5, 7))?.len() == 2
+    assert is_now(server, calendar_6(), .Boolean(true))?
+    assert is_now(server, ObjectId.new(1, 1)?, .Real(12.0))?
+}
+
+test "outside the effective period nothing is written and the value stays" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    server.add(ServerObject { id: ObjectId.new(4, 1)?, name: "Fan", present_value: .Enumerated(0) })?
+    let day = CalendarDate { year: 127, month: 1, day: 6, weekday: 255 }
+    server.add_schedule(ServerSchedule { instance: 2, name: "Fan hours", effective_period: DateRange { start: day, end: day }, default_value: .Enumerated(1), controls: [ObjectId.new(4, 1)?] })?
+    assert server.set_time(monday(4, 7))?.len() == 2
+    assert is_now(server, ObjectId.new(4, 1)?, .Enumerated(0))?
+    assert server.set_time(monday(6, 3))?.len() == 3
+    assert is_now(server, ObjectId.new(4, 1)?, .Enumerated(1))?
+    assert server.set_time(monday(7, 3))?.is_empty()
+    assert is_now(server, ObjectId.new(17, 2)?, .Enumerated(1))?
+}
+
+test "a Null releases the priority of an output and leaves a value object" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    server.add(ServerObject { id: ObjectId.new(2, 2)?, name: "Other", present_value: .Real(1.0) })?
+    server.add_schedule(ServerSchedule { instance: 2, name: "Release", weekly: served_week(.Real(3.0)), default_value: .Null, controls: [ObjectId.new(2, 2)?] })?
+    let _ = server.set_time(monday(4, 7))?
+    assert is_now(server, ObjectId.new(2, 2)?, .Real(3.0))?
+    let _ = server.set_time(monday(4, 19))?
+    assert is_now(server, ObjectId.new(2, 2)?, .Real(3.0))?
+    server.add_schedule(ServerSchedule { instance: 3, name: "Valve off", weekly: served_week(.Real(7.0)), default_value: .Null, controls: [ObjectId.new(1, 1)?], priority_for_writing: 10 })?
+    let _ = server.set_time(monday(4, 7))?
+    assert value_octets([priority_10(server)]) == value_octets([Value.Real(7.0)])
+    let _ = server.set_time(monday(4, 20))?
+    assert priority_10(server) is .Null || value_octets([priority_10(server)]) == value_octets([Value.Real(16.0)])
+}
+
+test "a moment that is none is refused" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    assert (try server.set_time(monday(32, 1))) is .Err(_)
+    assert (try server.set_time(monday(4, 24))) is .Err(_)
+}
+
+test "the device has the local date and time once it was given one" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    let device = ObjectId.new(8, 1001)?
+    assert parsed_read(server, device, 56, .None)?.is_empty()
+    let _ = server.set_time(monday(4, 7))?
+    assert value_octets(parsed_read(server, device, 56, .None)?) == value_octets([Value.Date { year: 127, month: 1, day: 4, weekday: 1 }])
+    assert value_octets(parsed_read(server, device, 57, .None)?) == value_octets([Value.Time { hour: 7, minute: 0, second: 0, hundredth: 0 }])
+    let listed: Vec<u64> = []
+    for value in parsed_read(server, device, 371, .None)? {
+        if value is .Enumerated(number) { listed.push(number) }
+    }
+    assert listed.contains(56) && listed.contains(57)
+}

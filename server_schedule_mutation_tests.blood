@@ -1,0 +1,58 @@
+/// Writes and reads of schedules and calendars that are cut, repeated, flipped or random, to a whole server: it does
+/// not trap, what it holds stays within its bounds and can be read and run. The seeds are fixed.
+namespace bacnet
+
+priv const SCHEDULE_WRITE_SEEDS: u64 = 6000
+
+fn schedule_requests() -> Vec<Vec<u8>> fails { ObjectIdError } {
+    let id = ObjectId.new(17, 1)?
+    let event = SpecialEvent { period: .Dates(date_of_january(4)), changes: [TimeValue { time: at_hour(0), value: .Real(11.0) }], priority: 1 }
+    let whole: Vec<(ObjectId, u32, Option<u32>, Vec<u8>)> = [
+        (id, 123, .None, office_octets(.Real(20.0)))
+        (id, 123, .Some(2), day_element(served_week(.Real(20.0))[0].clone()))
+        (id, 38, .None, event_element(event))
+        (id, 38, .Some(0), value_octets([Value.Unsigned(3)]))
+        (id, 38, .Some(1), event_element(heating(true)?.exceptions[0].clone()))
+        (id, 32, .None, period_octets(ALL_DATES))
+        (id, 174, .None, value_octets([Value.Real(17.0)]))
+        (calendar_6(), 23, .None, date_list_octets([date_of_january(4), .Range(ALL_DATES)]))
+    ]
+    let all: Vec<Vec<u8>> = []
+    for request in whole {
+        let octets = std.bytes.Bytes.new()
+        octets.push_byte(0x0c)
+        octets.push_u32_be(request.0.bits())
+        push_context_number(mut octets, 1, request.1)
+        if request.2 is .Some(element) { push_context_number(mut octets, 2, element) }
+        octets.push_byte(0x3e)
+        octets.push_bytes(request.3.view_of())
+        octets.push_byte(0x3f)
+        let apdu: Vec<u8> = [0x00, 0x05, 0x09, 0x0f]
+        apdu.push_bytes(std.bytes.Bytes.into_vec(move octets).view_of())
+        all.push(server_frame(0x0a, 4, apdu.view_of()))
+    }
+    all
+}
+
+test "changed writes of schedules and calendars never trap and keep what is held within its bounds" {
+    let server = scheduled_server(true)?
+    defer Server.close(move server)
+    let requests = schedule_requests()?
+    for request in requests { assert answered_with(server, request.view_of())? is .None }
+    let taken_writes: u64 = 0
+    for seed in 0..SCHEDULE_WRITE_SEEDS {
+        let rng = std.rand.seeded(seed)
+        let changed = mutated(requests[rng.below(requests.len())].view_of(), mut rng)
+        let now = seed * NANOS_PER_SECOND
+        let Some(sent) = ask_at(server, address_of(10), changed.view_of(), now) else { continue }
+        assert sent.frame.len() <= 1500
+        if parse(sent.frame.view_of())?.answer is .SimpleAck { .. } { taken_writes += 1 }
+        let schedule = server.schedule(1)?
+        assert schedule.weekly.len() == 7 && schedule.exceptions.len() <= 64 && server.calendar(1)?.dates.len() <= 64
+        for day in schedule.weekly { assert day.len() <= 32 }
+        for event in schedule.exceptions { assert event.changes.len() <= 32 }
+        let ran = try server.set_time(monday(4, rng.below(24).to_u8()))
+        assert ran is .Ok(_)
+    }
+    assert taken_writes > 100
+}

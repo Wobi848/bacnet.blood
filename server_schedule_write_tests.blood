@@ -1,0 +1,118 @@
+/// WriteProperty on a schedule and a calendar of a server: all or nothing, only where the program allows it.
+namespace bacnet
+
+priv const PROPERTY_WEEK: u32 = 123
+
+/// Writes `octets` as the value of `property`: `.None` for a SimpleACK, else the error.
+fn write_octets(server: Server, object: ObjectId, property: u32, index: Option<u32>, value: [u8]) -> Option<(u64, u64)> fails { BadMessage } {
+    let apdu: Vec<u8> = [0x00, 0x05, 0x09, 0x0f]
+    let octets = std.bytes.Bytes.new()
+    octets.push_byte(0x0c)
+    octets.push_u32_be(object.bits())
+    push_context_number(mut octets, 1, property)
+    if index is .Some(element) { push_context_number(mut octets, 2, element) }
+    octets.push_byte(0x3e)
+    octets.push_bytes(value)
+    octets.push_byte(0x3f)
+    apdu.push_bytes(std.bytes.Bytes.into_vec(move octets).view_of())
+    answered_with(server, server_frame(0x0a, 4, apdu.view_of()).view_of())?
+}
+
+fn office_octets(on: Value) -> Vec<u8> {
+    let all: Vec<u8> = []
+    for day in served_week(on) { all.append_cloned(day_element(day)) }
+    all
+}
+
+fn held(server: Server) -> Vec<u8> fails { Error } {
+    let schedule = server.schedule(1)?
+    let all: Vec<u8> = []
+    for day in schedule.weekly { all.append_cloned(day_element(day)) }
+    for event in schedule.exceptions { all.append_cloned(event_element(event)) }
+    all.append_cloned(period_octets(schedule.effective_period))
+    all.append_cloned(value_octets([schedule.default_value]))
+    all.append_cloned(date_list_octets(server.calendar(1)?.dates))
+    all
+}
+
+test "nothing is written where the program does not allow it" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    let id = ObjectId.new(17, 1)?
+    let before = held(server)?
+    assert write_octets(server, id, PROPERTY_WEEK, .None, office_octets(.Real(20.0)).view_of())? == .Some((2, 40))
+    assert write_octets(server, id, 174, .None, value_octets([Value.Real(20.0)]).view_of())? == .Some((2, 40))
+    assert write_octets(server, calendar_6(), 23, .None, [])? == .Some((2, 40))
+    assert held(server)? == before
+    assert taken(server) is .None
+}
+
+test "a written week, exception, period, default and date list are taken whole and take effect with the time" {
+    let server = scheduled_server(true)?
+    defer Server.close(move server)
+    let id = ObjectId.new(17, 1)?
+    let _ = server.set_time(monday(4, 7))?
+    assert write_octets(server, id, PROPERTY_WEEK, .None, office_octets(.Real(23.0)).view_of())? is .None
+    let told = taken(server)
+    assert told is .Some(write) && write.object == id && write.value is .Null && value_octets([write.present_value]) == value_octets([Value.Real(22.0)])
+    assert is_now(server, id, .Real(22.0))?
+    assert server.set_time(monday(4, 7))?.len() == 2
+    assert is_now(server, ObjectId.new(2, 1)?, .Real(23.0))?
+    assert write_octets(server, id, PROPERTY_WEEK, .Some(1), day_element([]).view_of())? is .None
+    assert server.schedule(1)?.weekly[0].is_empty() && server.schedule(1)?.weekly[1].len() == 2
+    // a longer array by index: the length first, then the new element
+    assert write_octets(server, id, 38, .Some(0), value_octets([Value.Unsigned(2)]).view_of())? is .None
+    assert server.schedule(1)?.exceptions.len() == 2
+    let event = SpecialEvent { period: .Dates(date_of_january(4)), changes: [TimeValue { time: at_hour(0), value: .Real(11.0) }], priority: 1 }
+    assert write_octets(server, id, 38, .Some(2), event_element(event).view_of())? is .None
+    let _ = server.set_time(monday(4, 7))?
+    assert is_now(server, id, .Real(11.0))?
+    assert write_octets(server, id, 38, .None, [])? is .None
+    assert server.schedule(1)?.exceptions.is_empty()
+    assert write_octets(server, id, 174, .None, value_octets([Value.Real(17.0)]).view_of())? is .None
+    assert write_octets(server, id, 32, .None, period_octets(DateRange { start: CalendarDate { year: 128, month: 1, day: 1, weekday: 255 }, end: EVERY_DATE }).view_of())? is .None
+    assert server.set_time(monday(4, 7))?.is_empty()
+    assert is_now(server, id, .Real(11.0))?
+    assert write_octets(server, calendar_6(), 23, .None, date_list_octets([date_of_january(4), date_of_january(6)]).view_of())? is .None
+    assert server.calendar(1)?.dates.len() == 2
+    assert is_now(server, calendar_6(), .Boolean(true))?
+}
+
+test "a write that does not fit is refused with the reason and nothing changes" {
+    let server = scheduled_server(true)?
+    defer Server.close(move server)
+    let id = ObjectId.new(17, 1)?
+    let before = held(server)?
+    // another type, outside the limits of an object it writes, a type that is not scheduled
+    assert write_octets(server, id, PROPERTY_WEEK, .None, office_octets(.Unsigned(2)).view_of())? == .Some((2, 9))
+    assert write_octets(server, id, PROPERTY_WEEK, .None, office_octets(.Real(31.0)).view_of())? == .Some((2, 37))
+    assert write_octets(server, id, 174, .None, value_octets([Value.Text("x")]).view_of())? == .Some((2, 9))
+    // the same type everywhere, but not the one the objects take
+    assert write_octets(server, id, 174, .None, value_octets([Value.Null]).view_of())? is .None
+    let nulled = held(server)?
+    // six days, a seventh that cannot be read, a time twice, no such element
+    let week = office_octets(.Real(20.0))
+    let day = day_element(served_week(.Real(20.0))[0].clone())
+    assert write_octets(server, id, PROPERTY_WEEK, .None, week[0..week.len() - day.len()])? == .Some((2, 9))
+    let torn = week[0..week.len() - day.len()].to_vec()
+    torn.push_bytes([0x0e, 0x21, 0x01, 0x0f])
+    assert write_octets(server, id, PROPERTY_WEEK, .None, torn.view_of())? == .Some((2, 9))
+    let twice: Vec<TimeValue> = [TimeValue { time: at_hour(6), value: .Real(20.0) }, TimeValue { time: at_hour(6), value: .Real(21.0) }]
+    assert write_octets(server, id, PROPERTY_WEEK, .Some(2), day_element(twice).view_of())? == .Some((2, 37))
+    assert write_octets(server, id, PROPERTY_WEEK, .Some(8), day.view_of())? == .Some((2, 42))
+    assert write_octets(server, id, PROPERTY_WEEK, .Some(0), value_octets([Value.Unsigned(7)]).view_of())? == .Some((2, 40))
+    assert write_octets(server, id, 38, .Some(2), event_element(heating(true)?.exceptions[0].clone()).view_of())? == .Some((2, 42))
+    assert write_octets(server, id, 38, .Some(0), value_octets([Value.Unsigned(65)]).view_of())? == .Some((3, 20))
+    let unknown = SpecialEvent { period: .Calendar(ObjectId.new(6, 9)?), changes: [], priority: 1 }
+    assert write_octets(server, id, 38, .None, event_element(unknown).view_of())? == .Some((2, 37))
+    assert write_octets(server, id, 32, .Some(1), [])? == .Some((2, 50))
+    assert write_octets(server, id, 54, .None, [])? == .Some((2, 40))
+    assert write_octets(server, id, 85, .None, value_octets([Value.Real(20.0)]).view_of())? == .Some((2, 40))
+    assert write_octets(server, id, 9999, .None, [])? == .Some((2, 32))
+    assert write_octets(server, ObjectId.new(17, 9)?, 85, .None, [])? == .Some((1, 31))
+    let dates = date_list_octets([date_of_january(1) for _ in 0..65])
+    assert write_octets(server, calendar_6(), 23, .None, dates.view_of())? == .Some((3, 20))
+    assert write_octets(server, calendar_6(), 23, .None, [0x21, 0x01])? == .Some((2, 9))
+    assert held(server)? == nulled
+    assert before != nulled
+}

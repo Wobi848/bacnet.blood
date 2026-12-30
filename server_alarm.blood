@@ -63,7 +63,7 @@ pub struct ServerNotificationClass {
 pub fn Server.add_notification_class(server: Server, class: ServerNotificationClass) fails { Error } {
     if class.instance >= MAX_OBJECT_INSTANCE || class.name.is_empty() || class.name.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
     std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
-        if state.objects.len() + state.classes.len() >= MAX_SERVER_OBJECTS || class_place(state, class.instance) is .Some(_) || is_name_taken(state, class.name) { return .Err(Error.OutOfRange) }
+        if object_count(state) >= MAX_SERVER_OBJECTS || class_place(state, class.instance) is .Some(_) || is_name_taken(state, class.name) { return .Err(Error.OutOfRange) }
         if !are_recipients(state.options, class.recipients) { return .Err(Error.OutOfRange) }
         state.classes.push(class.clone())
         state.revision += 1
@@ -126,6 +126,9 @@ priv fn is_name_taken(state: ServerState, name: str) -> bool {
     }
     for class in state.classes {
         if class.name == name { return true }
+    }
+    for id in timed_ids(state) {
+        if timed_name(state, id) is .Some(taken) && taken == name { return true }
     }
     false
 }

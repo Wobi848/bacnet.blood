@@ -1,0 +1,102 @@
+/// What a server answers to reads of its Schedule and Calendar objects (clauses 12.9 and 12.24). Pure.
+namespace bacnet
+
+priv const PROPERTY_RELIABILITY_OF_SERVER: u32 = 103
+
+priv fn timed_property_numbers(state: ServerState, id: ObjectId) -> Option<PropertyNumbers> {
+    let common: Vec<u32> = [PROPERTY_OBJECT_IDENTIFIER, PROPERTY_OBJECT_NAME, PROPERTY_OBJECT_TYPE, PROPERTY_PRESENT_VALUE]
+    let description: str = ""
+    let optional: Vec<u32> = []
+    if schedule_place(state, id) is .Some(place) {
+        for property in [PROPERTY_EFFECTIVE_PERIOD, PROPERTY_SCHEDULE_DEFAULT, PROPERTY_LIST_OF_OBJECT_PROPERTY_REFERENCES, PROPERTY_PRIORITY_FOR_WRITING, PROPERTY_STATUS_FLAGS, PROPERTY_RELIABILITY_OF_SERVER, PROPERTY_OUT_OF_SERVICE] { common.push(property) }
+        optional = [PROPERTY_WEEKLY_SCHEDULE, PROPERTY_EXCEPTION_SCHEDULE]
+        description = state.schedules[place].given.description.clone()
+    } else {
+        let .Some(place) = calendar_place(state, id) else { return .None }
+        common.push(PROPERTY_DATE_LIST)
+        description = state.calendars[place].description.clone()
+    }
+    if !description.is_empty() { optional.push(PROPERTY_DESCRIPTION) }
+    .Some(PropertyNumbers { required: common, optional })
+}
+
+/// A property of a schedule or calendar that has it; `.None` for the Property_List and for what neither has.
+priv fn timed_reading(state: ServerState, id: ObjectId, property: u32, index: Option<u32>) -> Option<ServerReading> {
+    let .Some(numbers) = timed_property_numbers(state, id) else { return .None }
+    if !numbers.required.contains(property) && !numbers.optional.contains(property) { return .None }
+    if schedule_place(state, id) is .Some(place) {
+        let given = state.schedules[place].given.clone()
+        if property == PROPERTY_WEEKLY_SCHEDULE { return .Some(stamps_reading([day_element(day) for day in given.weekly], index)) }
+        if property == PROPERTY_EXCEPTION_SCHEDULE { return .Some(stamps_reading([event_element(event) for event in given.exceptions], index)) }
+    }
+    if index is .Some(_) { return .Some(.Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_NOT_AN_ARRAY_OF_SERVER }) }
+    if property == PROPERTY_OBJECT_IDENTIFIER { return .Some(.Values([Value.Object(id)])) }
+    if property == PROPERTY_OBJECT_NAME { return .Some(.Values([Value.Text(timed_name(state, id) ?? "")])) }
+    if property == PROPERTY_OBJECT_TYPE { return .Some(.Values([Value.Enumerated(id.kind().to_u64())])) }
+    if property == PROPERTY_PRESENT_VALUE { return .Some(.Values([timed_present_value(state, id) ?? .Null])) }
+    if calendar_place(state, id) is .Some(place) {
+        let calendar = state.calendars[place].clone()
+        if property == PROPERTY_DESCRIPTION { return .Some(.Values([Value.Text(calendar.description.clone())])) }
+        return .Some(.Encoded(date_list_octets(calendar.dates)))
+    }
+    let .Some(place) = schedule_place(state, id) else { return .None }
+    let given = state.schedules[place].given.clone()
+    let reading: ServerReading = match property {
+        PROPERTY_DESCRIPTION => .Values([Value.Text(given.description.clone())])
+        PROPERTY_SCHEDULE_DEFAULT => .Values([given.default_value.clone()])
+        PROPERTY_PRIORITY_FOR_WRITING => .Values([Value.Unsigned(given.priority_for_writing.to_u64())])
+        PROPERTY_STATUS_FLAGS => .Values([server_status_flags(false)])
+        // no fault detected
+        PROPERTY_RELIABILITY_OF_SERVER => .Values([Value.Enumerated(0)])
+        PROPERTY_OUT_OF_SERVICE => .Values([Value.Boolean(false)])
+        PROPERTY_EFFECTIVE_PERIOD => .Encoded(period_octets(given.effective_period))
+        _ => .Encoded(control_octets(given.controls))
+    }
+    .Some(reading)
+}
+
+/// What is stored has been checked, so that encoding it does not fail.
+priv fn day_element(changes: Vec<TimeValue>) -> Vec<u8> {
+    match try daily_octets(changes) {
+        .Ok(octets) => octets.clone()
+        .Err(_) => []
+    }
+}
+
+priv fn event_element(event: SpecialEvent) -> Vec<u8> {
+    match try event_octets(event) {
+        .Ok(octets) => octets.clone()
+        .Err(_) => []
+    }
+}
+
+priv fn date_list_octets(dates: Vec<CalendarEntry>) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    for date in dates {
+        match try push_entry(mut octets, date) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+priv fn period_octets(range: DateRange) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    match try push_date_range(mut octets, range) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}
+
+/// The List_Of_Object_Property_References: the Present_Value of each object, in this device.
+priv fn control_octets(controls: Vec<ObjectId>) -> Vec<u8> {
+    let octets = std.bytes.Bytes.new()
+    for controlled in controls {
+        push_context_tag(mut octets, 0, 4)
+        octets.push_u32_be(controlled.bits())
+        push_context_number(mut octets, 1, PROPERTY_PRESENT_VALUE)
+    }
+    std.bytes.Bytes.into_vec(move octets)
+}

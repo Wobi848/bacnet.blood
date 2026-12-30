@@ -1,0 +1,107 @@
+/// Schedule and Calendar objects a program adds to its server: what is taken, what is refused and the bounds.
+namespace bacnet
+
+/// A time on the hour.
+fn at_hour(hour: u8) -> TimeOfDay {
+    TimeOfDay { hour, minute: 0, second: 0, hundredth: 0 }
+}
+
+/// A week in which every day changes to `on` at 6 and lets go at 18.
+fn served_week(on: Value) -> Vec<Vec<TimeValue>> {
+    [[TimeValue { time: at_hour(6), value: on.clone() }, TimeValue { time: at_hour(18), value: .Null }] for _ in 0..7]
+}
+
+/// 2027-01-04 is a Monday.
+fn monday(day: u8, hour: u8) -> DateTime {
+    DateTime { year: 127, month: 1, day, weekday: 255, hour, minute: 0, second: 0, hundredth: 0 }
+}
+
+fn date_of_january(day: u8) -> CalendarEntry {
+    .Date(CalendarDate { year: 127, month: 1, day, weekday: 255 })
+}
+
+fn calendar_6() -> ObjectId {
+    ObjectId.from_bits(6 << 22 | 1)
+}
+
+/// A server with an output (limits none), a writable analog value with limits 10 to 30, an input, a calendar "Holidays"
+/// (the 5th of January) and a schedule "Heating" that writes the output at priority 10 and the value.
+fn scheduled_server(writable: bool) -> Server fails { Error, ObjectIdError } {
+    let server = Server.new(server_options())?
+    errdefer Server.close(move server)
+    server.add(ServerObject { id: ObjectId.new(1, 1)?, name: "Valve", present_value: .Real(5.0) })?
+    server.add(ServerObject { id: ObjectId.new(2, 1)?, name: "Setpoint", present_value: .Real(21.0), writable: true, lowest: .Some(10.0), highest: .Some(30.0) })?
+    server.add(point(0, 1, "Sensor", .Real(2.0))?)?
+    server.add_calendar(ServerCalendar { instance: 1, name: "Holidays", dates: [date_of_january(5)], writable })?
+    server.add_schedule(heating(writable)?)?
+    server
+}
+
+fn heating(writable: bool) -> ServerSchedule fails { ObjectIdError } {
+    let holiday = SpecialEvent { period: .Calendar(calendar_6()), changes: [TimeValue { time: at_hour(0), value: .Real(12.0) }], priority: 8 }
+    ServerSchedule { instance: 1, name: "Heating", weekly: served_week(.Real(22.0)), exceptions: [holiday], default_value: .Real(16.0), controls: [ObjectId.new(1, 1)?, ObjectId.new(2, 1)?], priority_for_writing: 10, writable }
+}
+
+fn refused_schedule(server: Server, schedule: ServerSchedule) -> bool {
+    (try server.add_schedule(schedule)) is .Err(_)
+}
+
+test "a schedule and a calendar are kept as given and count as objects" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    let schedule = server.schedule(1)?
+    assert schedule.weekly.len() == 7 && schedule.exceptions.len() == 1 && schedule.controls.len() == 2
+    assert server.calendar(1)?.dates.len() == 1
+    assert (try server.schedule(2)) is .Err(_) && (try server.calendar(2)) is .Err(_)
+    assert is_now(server, ObjectId.new(17, 1)?, .Real(16.0))?
+    assert is_now(server, calendar_6(), .Boolean(false))?
+    // a week left out is seven days without changes
+    server.add_schedule(ServerSchedule { instance: 2, name: "Plain", default_value: .Unsigned(1) })?
+    assert server.schedule(2)?.weekly.len() == 7
+}
+
+test "what a schedule or calendar may not be is refused and nothing is added" {
+    let server = scheduled_server(false)?
+    defer Server.close(move server)
+    let good = ServerSchedule { instance: 2, name: "More", default_value: .Real(20.0), controls: [ObjectId.new(2, 1)?] }
+    let bad: Vec<ServerSchedule> = [good.clone() for _ in 0..14]
+    bad[0].instance = 1
+    bad[1].name = "Holidays"
+    bad[2].weekly = [[]]
+    bad[3].priority_for_writing = 6
+    bad[4].priority_for_writing = 17
+    // no input, no object that is not there, no value outside the limits or of another type than the object takes
+    bad[5].controls = [ObjectId.new(0, 1)?]
+    bad[6].controls = [ObjectId.new(2, 9)?]
+    bad[7].default_value = .Real(31.0)
+    bad[8].default_value = .Unsigned(20)
+    bad[9].weekly = served_week(.Unsigned(2))
+    bad[9].controls = []
+    bad[10].default_value = .Text("warm")
+    bad[10].controls = []
+    bad[11].exceptions = [SpecialEvent { period: .Calendar(ObjectId.new(6, 9)?), changes: [], priority: 1 }]
+    let many = [TimeValue { time: TimeOfDay { hour: 1, minute: minute.to_u8(), second: 0, hundredth: 0 }, value: .Real(20.0) } for minute in 0..33u64]
+    bad[12].weekly = [many.clone() for _ in 0..7]
+    bad[13].description = std.text.repeat("x", 256)
+    for place in 0..bad.len() { assert refused_schedule(server, bad[place]) }
+    let twice: Vec<TimeValue> = [TimeValue { time: at_hour(6), value: .Real(20.0) }, TimeValue { time: at_hour(6), value: .Real(21.0) }]
+    let same = good.clone()
+    same.weekly = [twice.clone() for _ in 0..7]
+    let faulty = try server.add_schedule(same)
+    assert faulty is .Err(Error.InvalidSchedule { fault: .SameTime, .. })
+    assert (try server.add_calendar(ServerCalendar { instance: 2, name: "Bad", dates: [.Date(CalendarDate { year: 127, month: 2, day: 30, weekday: 255 })] })) is .Err(_)
+    assert (try server.add_calendar(ServerCalendar { instance: 2, name: "Long", dates: [date_of_january(1) for _ in 0..65] })) is .Err(_)
+    assert (try server.schedule(2)) is .Err(_) && (try server.calendar(2)) is .Err(_)
+    server.add_schedule(good)?
+}
+
+test "a server holds 32 schedules and 32 calendars" {
+    let server = Server.new(server_options())?
+    defer Server.close(move server)
+    for number in 0..32u32 {
+        server.add_schedule(ServerSchedule { instance: number, name: "Schedule $number", default_value: .Null })?
+        server.add_calendar(ServerCalendar { instance: number, name: "Calendar $number" })?
+    }
+    assert refused_schedule(server, ServerSchedule { instance: 32, name: "One more", default_value: .Null })
+    assert (try server.add_calendar(ServerCalendar { instance: 32, name: "One more" })) is .Err(_)
+}

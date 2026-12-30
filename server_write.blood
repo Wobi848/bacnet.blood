@@ -9,7 +9,8 @@ priv const RESERVED_PRIORITY: u8 = 6
 /// A write that a `Server` accepted, as `Server.serve` hands it to the program. The object has the value already.
 pub struct ServerWrite {
     pub object: ObjectId
-    /// What was written; `Value.Null` releases a priority of an output.
+    /// What was written; `Value.Null` releases a priority of an output. For a schedule or a calendar it is
+    /// `Value.Null` too: read what holds now with `Server.schedule` or `Server.calendar`.
     pub value: Value
     /// The priority an output was written at, 1 to 16; `.None` for a value object, which has no priority array.
     pub priority: Option<u8>
@@ -80,6 +81,8 @@ priv fn is_within(least: Option<f32>, most: Option<f32>, number: f32) -> bool {
 
 /// Makes the write from `from` and notes it for the program, or says why not, as the class and code of the error.
 priv fn apply_server_write(mut state: ServerState, from: std.sys.SocketAddr, write: ServedWrite) -> Result<(), (u64, u64)> {
+    let id = server_object_asked(state, write.object)
+    if id.kind() == SCHEDULE_TYPE || id.kind() == CALENDAR_TYPE { return apply_timed_write(mut state, from, id, write) }
     let (place, priority) = match check_write(state, write) {
         .Ok(found) => found
         .Err(why) => return .Err(why)

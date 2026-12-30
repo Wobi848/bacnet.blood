@@ -1,0 +1,140 @@
+/// WriteProperty on a Schedule or Calendar of a server: a property or one element of an array is taken whole or not at
+/// all, and only where the program made the object writable. It takes effect at the next `Server.set_time`. A write
+/// comes from anyone who reaches the port. Pure.
+namespace bacnet
+
+priv const ERROR_CODE_NO_SPACE_TO_WRITE_PROPERTY: u64 = 20
+
+/// Makes the write from `from` and notes it for the program, or says why not, as the class and code of the error.
+priv fn apply_timed_write(mut state: ServerState, from: std.sys.SocketAddr, id: ObjectId, write: ServedWrite) -> Result<(), (u64, u64)> {
+    let .Some(numbers) = timed_property_numbers(state, id) else { return .Err((ERROR_CLASS_OBJECT, ERROR_CODE_UNKNOWN_OBJECT)) }
+    let property = write.property
+    if property != PROPERTY_PROPERTY_LIST && !numbers.required.contains(property) && !numbers.optional.contains(property) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_UNKNOWN_PROPERTY)) }
+    if write.index is .Some(_) && !is_array_property(property) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_NOT_AN_ARRAY)) }
+    let made: Result<(), (u64, u64)> = if schedule_place(state, id) is .Some(place) { write_schedule_property(mut state, place, write) } else if calendar_place(state, id) is .Some(place) { write_calendar_property(mut state, place, write) } else { .Err((ERROR_CLASS_OBJECT, ERROR_CODE_UNKNOWN_OBJECT)) }
+    if made is .Err(why) { return .Err(why) }
+    queue_write(mut state, ServerWrite { object: id, value: .Null, priority: .None, present_value: timed_present_value(state, id) ?? .Null, from })
+    .Ok(())
+}
+
+priv fn write_calendar_property(mut state: ServerState, place: u64, write: ServedWrite) -> Result<(), (u64, u64)> {
+    if !state.calendars[place].writable || write.property != PROPERTY_DATE_LIST { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED)) }
+    if write.values.len() > MAX_SERVER_DATES { return .Err((ERROR_CLASS_RESOURCES, ERROR_CODE_NO_SPACE_TO_WRITE_PROPERTY)) }
+    let dates: Vec<CalendarEntry> = []
+    for value in write.values {
+        match try calendar_entry_of(value) {
+            .Ok(entry) => dates.push(entry)
+            .Err(_) => return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE))
+        }
+    }
+    for date in dates {
+        if entry_fault(date) is .Some(_) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE)) }
+    }
+    state.calendars[place].dates = dates
+    .Ok(())
+}
+
+priv fn write_schedule_property(mut state: ServerState, place: u64, write: ServedWrite) -> Result<(), (u64, u64)> {
+    if !state.schedules[place].given.writable { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED)) }
+    let changed = state.schedules[place].given.clone()
+    let why: Option<(u64, u64)> = match write.property {
+        PROPERTY_WEEKLY_SCHEDULE => write_week(mut changed, write)
+        PROPERTY_EXCEPTION_SCHEDULE => write_exceptions(mut changed, write)
+        PROPERTY_EFFECTIVE_PERIOD => write_period(mut changed, write)
+        PROPERTY_SCHEDULE_DEFAULT => write_default(mut changed, write)
+        _ => .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
+    }
+    if why is .Some(refused) { return .Err(refused) }
+    // the whole schedule as it would be: the values are of one type and the objects it writes can take them
+    match try check_schedule(changed) {
+        .Ok(_) => {}
+        .Err(Error.InvalidSchedule { fault: .MixedTypes, .. }) => return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE))
+        .Err(_) => return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE))
+    }
+    if schedule_refusal(state, changed) is .Some(refused) { return .Err(refused) }
+    state.schedules[place].given = changed
+    .Ok(())
+}
+
+priv fn not_of_this_type() -> Option<(u64, u64)> {
+    .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE))
+}
+
+priv fn no_space() -> Option<(u64, u64)> {
+    .Some((ERROR_CLASS_RESOURCES, ERROR_CODE_NO_SPACE_TO_WRITE_PROPERTY))
+}
+
+/// Weekly_Schedule whole (seven days) or one day of it; its length is fixed.
+priv fn write_week(mut changed: ServerSchedule, write: ServedWrite) -> Option<(u64, u64)> {
+    if write.index is .Some(index) {
+        if index == 0 { return .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED)) }
+        if index.to_u64() > DAYS_OF_WEEK { return .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_ARRAY_INDEX)) }
+    }
+    if write.values.len() != if write.index is .Some(_) { 1 } else { DAYS_OF_WEEK } { return not_of_this_type() }
+    let days: Vec<Vec<TimeValue>> = []
+    for value in write.values {
+        match try daily_schedule_of(value) {
+            .Ok(day) => {
+                if day.len() > MAX_SERVER_CHANGES { return no_space() }
+                days.push(day)
+            }
+            .Err(_) => return not_of_this_type()
+        }
+    }
+    if write.index is .Some(index) {
+        changed.weekly[index.to_u64() - 1] = days[0].clone()
+    } else {
+        changed.weekly = days
+    }
+    .None
+}
+
+/// Exception_Schedule whole, one exception, or with the index 0 its new length: a new exception has no changes, so it
+/// decides nothing until it is written.
+priv fn write_exceptions(mut changed: ServerSchedule, write: ServedWrite) -> Option<(u64, u64)> {
+    if write.index is .Some(0) {
+        if write.values.len() != 1 { return not_of_this_type() }
+        let .Unsigned(length) = write.values[0] else { return not_of_this_type() }
+        if length > MAX_SERVER_EXCEPTIONS { return no_space() }
+        let events: Vec<SpecialEvent> = []
+        for position in 0..length {
+            events.push(changed.exceptions.get_cloned(position) ?? SpecialEvent { period: .Dates(.Date(EVERY_DATE)), changes: [], priority: LOWEST_PRIORITY })
+        }
+        changed.exceptions = events
+        return .None
+    }
+    
+    if write.index is .Some(index) && index.to_u64() > changed.exceptions.len() { return .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_ARRAY_INDEX)) }
+    if write.values.len() % 3 != 0 || (write.index is .Some(_) && write.values.len() != 3) { return not_of_this_type() }
+    if write.values.len() / 3 > MAX_SERVER_EXCEPTIONS { return no_space() }
+    let events: Vec<SpecialEvent> = []
+    for position in 0..write.values.len() / 3 {
+        match try special_event_of(write.values[position * 3..position * 3 + 3]) {
+            .Ok(event) => {
+                if event.changes.len() > MAX_SERVER_CHANGES { return no_space() }
+                events.push(event.clone())
+            }
+            .Err(_) => return not_of_this_type()
+        }
+    }
+    if write.index is .Some(index) {
+        changed.exceptions[index.to_u64() - 1] = events[0].clone()
+    } else {
+        changed.exceptions = events
+    }
+    .None
+}
+
+priv fn write_period(mut changed: ServerSchedule, write: ServedWrite) -> Option<(u64, u64)> {
+    match try effective_period_of(write.values) {
+        .Ok(range) => changed.effective_period = range
+        .Err(_) => return not_of_this_type()
+    }
+    .None
+}
+
+priv fn write_default(mut changed: ServerSchedule, write: ServedWrite) -> Option<(u64, u64)> {
+    if write.values.len() != 1 || !is_scheduled_type(write.values[0]) { return not_of_this_type() }
+    changed.default_value = write.values[0].clone()
+    .None
+}
