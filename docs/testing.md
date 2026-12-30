@@ -67,8 +67,8 @@ does not use it.
 tests/simulators.sh
 ```
 
-builds the examples `bacnet_reader`, `mstp_check` and `bacnet_device`, then runs sixteen parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/serving_segments.sh`, `tests/report.sh` (`bacnet_reader report`, with every datagram it sends checked), `tests/mstp.sh` and `tests/ipv6.sh`. `tests/serving.sh` turns it round: the
+builds the examples `bacnet_reader`, `mstp_check` and `bacnet_device`, then runs seventeen parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/serving_segments.sh`, `tests/serving_alarms.sh`, `tests/report.sh` (`bacnet_reader report`, with every datagram it sends checked), `tests/mstp.sh` and `tests/ipv6.sh`. `tests/serving.sh` turns it round: the
 device of `examples/device` is found, read, written and followed by bacnetio (which has no COV on its command line), by
 `bacnet_reader` (also WritePropertyMultiple and SubscribeCOVProperty) and by the client programs of bacnet-stack. It takes
 about two minutes (one silencing is left to run out). It first lists everything this machine lacks, then stops.
@@ -76,6 +76,10 @@ about two minutes (one silencing is left to run out). It first lists everything 
 `tests/serving_segments.sh` starts the same device with `--max-apdu 50`; bacnetio and `bacnet_reader` read it through a relay
 (socat) that writes down every datagram, and the script checks that the answers came in segments, each was
 acknowledged and no Abort passed.
+
+`tests/serving_alarms.sh` starts the same device with `--notify`: `bacnet_reader events` receives its event notifications,
+confirmed and unconfirmed, bacnetio lists the same alarms as `bacnet_reader alarms`, and both `bacnet_reader` and
+`bacackalarm` of bacnet-stack acknowledge them.
 
 What it needs:
 
@@ -85,6 +89,7 @@ What it needs:
 | the simulators of [bacnetio](https://github.com/Wobi848/bacnetio): `examples/simulated_plant`, `examples/simulated_controller`, `examples/simulated_mstp` and `bacnetio`, built | two simulated devices, and the reference that `scan` and `read` are compared with | clone the repository and build them with Rust (`cargo build --bin bacnetio --example simulated_plant --example simulated_controller --example simulated_mstp`); the folder to give is its `target/debug` |
 | [bacnet-stack](https://github.com/bacnet-stack/bacnet-stack) 1.8.0, its server `bacserv` built | a third device (and, in `tests/subnets.sh`, a BBMD) written by someone else | check out the tag `bacnet-stack-1.8.0` and build the server there (`make -C apps server`); the folder to give is the repository folder, which then holds `bin/bacserv` |
 | optional: the client programs `bin/bacwi`, `bin/bacwh`, `bin/bacrp`, `bin/bacrpm`, `bin/bacwp`, `bin/bacscov` of the same bacnet-stack | the second half of `tests/serving.sh`; without them it says that it is skipped | `make -C apps whois readprop readpropm scov` in its folder or a copy of it (without `-j`); 1.8.0 has no such rule for `whohas` (`bacwh`) and `writeprop` (`bacwp`), add one for each like that of `whois` |
+| optional: the client programs `bin/bacge` and `bin/bacackalarm` of the same bacnet-stack | the last part of `tests/serving_alarms.sh`; without them it says that it is skipped | `make getevent ack-alarm` in the bacnet-stack folder (or a copy of it) |
 | optional: the MS/TP programs `bin/mstpcap` and `bin/router-mstp` of the same bacnet-stack | the last part of `tests/mstp.sh`; without them it says that it is skipped | `make mstpcap` and `make router-mstp` in the bacnet-stack folder (or a copy of it) |
 | optional: the server of the same bacnet-stack built for BACnet/IPv6 | `tests/ipv6.sh` ([IPv6](ipv6.md)); without it that part says that it is skipped | in a **copy** of its folder: `make clean`, then `make BACDL=bip6 server` |
 | optional: the router program of the same bacnet-stack, and `nft` (nftables) | `tests/routers.sh`, a router written by someone else; without them that part says that it is skipped | see [The router program](#the-router-program) |

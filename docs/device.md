@@ -1,12 +1,12 @@
 # Being a device
 
 Part of the [README](../README.md). **BACnet/IP has no authentication: whoever reaches the port can read the device,
-subscribe to it and write what the program made writable.** Make nothing writable that must not be changed from the
+subscribe to it, write what the program made writable and acknowledge the alarms that the program said need it.** Make nothing writable that must not be changed from the
 network, and keep the port off networks you do not trust.
 
 A program offers a device and a few values with `bacnet.Server`: others find it with Who-Is and Who-Has, read it with
 ReadProperty and ReadPropertyMultiple, write it with WriteProperty and WritePropertyMultiple and follow it with
-SubscribeCOV and SubscribeCOVProperty. `examples/device`
+SubscribeCOV and SubscribeCOVProperty, and its objects can report [alarms](#alarms). `examples/device`
 is a small program around it.
 
 ```rust
@@ -41,8 +41,8 @@ the Present_Value of an input or a value, `present_value` reads it. The present 
 Relinquish_Default; its priority array starts empty, and `set_value` refuses an output. A server holds 256 objects,
 with names that are unique, the device's included.
 
-Every object has Object_Identifier, Object_Name, Object_Type, Present_Value, Status_Flags (all false), Event_State
-(normal), Out_Of_Service (false) and Property_List; analog ones Units and COV_Increment (`cov_increment`, 0 unless
+Every object has Object_Identifier, Object_Name, Object_Type, Present_Value, Status_Flags (only in-alarm can be true), Event_State
+(normal unless the object [reports](#alarms)), Out_Of_Service (false) and Property_List; analog ones Units and COV_Increment (`cov_increment`, 0 unless
 said), binary inputs and outputs Polarity (normal), multi-state ones Number_Of_States and, with texts, State_Text, outputs Priority_Array and Relinquish_Default, and any with a
 description Description. The device object has the properties the standard requires of it and
 Active_COV_Subscriptions, with Protocol_Revision 14, Database_Revision growing with every object added and
@@ -86,11 +86,54 @@ then.
 
 SubscribeCOVProperty follows the Present_Value or the Status_Flags of an object, with the same lifetimes, confirmed or
 not. For the Present_Value of an analog object the increment of the subscriber counts, without one the object's
-COV_Increment; a notification holds the Present_Value and the Status_Flags. A subscription to the Status_Flags, which
-never change here, is told them once and again when renewed. It is a subscription of its own beside a SubscribeCOV of
+COV_Increment; a notification holds the Present_Value and the Status_Flags. A subscription to the Status_Flags
+is told them at once, when an [alarm](#alarms) begins or ends, and again when renewed; a change of them is also told
+to a subscriber of the Present_Value. It is a subscription of its own beside a SubscribeCOV of
 the same process and object, ends on its own cancellation, and counts in the same table. Another property is refused
 (not-cov-property or unknown-property), as are an element (property-is-not-an-array) and an increment that is negative
 or not finite (value-out-of-range).
+
+## Alarms
+
+An object with an `alarm` (`ServerAlarm`) goes off-normal by itself (intrinsic reporting): an analog object beyond its
+`high_limit` or below its `low_limit` (OUT_OF_RANGE: high-limit, low-limit, and normal again only `deadband` inside the
+limit), a binary or multi-state object at one of its `alarm_values` (CHANGE_OF_STATE: offnormal). A state changes when
+the condition has lasted `time_delay_s`. Who is told stands in a Notification Class that **only the program** adds and
+changes: no request can enter a recipient.
+
+```rust
+fn report_alarms(server: bacnet.Server, operator: std.sys.SocketAddr) needs { bacnet.Wire } fails { std.sys.IoError, bacnet.Error, bacnet.ObjectIdError } {
+    let ack_required = bacnet.TransitionFlags { to_off_normal: true, to_fault: false, to_normal: false }
+    server.add_notification_class(bacnet.ServerNotificationClass { instance: 1, name: "Alarms", ack_required, recipients: [bacnet.ServerRecipient { address: operator, process: 7 }] })?
+    let alarm = bacnet.ServerAlarm { notification_class: 1, high_limit: .Some(90.0), deadband: 2.0, time_delay_s: 30 }
+    server.add(bacnet.ServerObject { id: bacnet.ObjectId.new(0, 2)?, name: "Flow temperature", present_value: .Real(60.0), units: 62, alarm: .Some(alarm) })?
+    let _ = server.serve(1_000_000_000)?
+}
+```
+
+The class has to be there before the object that names it, and counts among the 256 objects. `set_recipients` replaces
+its list (at most 16); `event_state` and `acknowledged` say where an object stands. A recipient is an address (with the
+`station` behind a router), a process identifier, whether it has to answer (`confirmed`, the default) and which
+transitions it takes. A broadcast is only sent to when the program names the broadcast address of the server (or
+255.255.255.255), and unconfirmed; another subnet's broadcast address is not recognised as one. Alarm objects have
+Event_State, Acked_Transitions, Event_Time_Stamps, Event_Enable, Event_Detection_Enable, Notification_Class,
+Notify_Type, Time_Delay and High_Limit, Low_Limit (the ones given), Deadband and Limit_Enable, or Alarm_Value or
+Alarm_Values; a class has Notification_Class, Priority, Ack_Required and Recipient_List. None of them can be written.
+
+- A value without a time delay changes the state as it is set or written, so a short excursion is told too. A time
+  delay runs from the first `serve` (or wait of a client beside it) that sees the condition.
+- **Time stamps are sequence numbers** (1 to 65,535, then from 1): the library has no time of day. 0 is never.
+- GetEventInformation lists the objects that are not normal or wait for an acknowledgement, in the order they were
+  added, as many as one APDU holds, with "more events" for the rest. GetAlarmSummary is not served.
+- AcknowledgeAlarm is taken from **anyone who reaches the port**, for a transition whose `ack_required` the program set;
+  it has to name the state and the time stamp of the last such event (an off-normal state also as offnormal). The
+  recipients are then sent an ack-notification. Who acknowledged, and when, is not kept. A wrong one is refused
+  (invalid-time-stamp, invalid-event-state, no-alarm-configured, unknown-object) and changes nothing.
+- At most 64 notifications wait, one for each recipient; then the oldest is dropped. They share the 32 a second with
+  the COV notifications, and a confirmed one is sent again as those are, then given up.
+- There is no fault detection (no Reliability), no Time_Delay_Normal and no message text. The standard reports a binary
+  or multi-state **output** by comparing it with a feedback value (COMMAND_FAILURE), which the server does not have: here
+  an output with `alarm_values` is reported like a value object, and clients may not expect that.
 
 ## Long answers
 
@@ -118,13 +161,14 @@ say that they take no segments and are told segmentation-not-supported.
 | ReadProperty, ReadPropertyMultiple (ALL, REQUIRED, OPTIONAL) | the values, or the error of the object or property; the device's wildcard instance is taken |
 | WriteProperty, WritePropertyMultiple | a SimpleACK, or the error ([written](#written)) |
 | SubscribeCOV, SubscribeCOVProperty | a SimpleACK and a notification, or an error: the object or property, value-out-of-range for a lifetime or increment, resources for a full table |
+| GetEventInformation, AcknowledgeAlarm | the list, a SimpleACK, or the error ([alarms](#alarms)) |
 | a reply longer than the requester takes (or `max_apdu`) | [segments](#long-answers); without them Abort, segmentation-not-supported, and a client then reads a list by index |
 | any other confirmed service | Reject, unrecognized-service |
 | a confirmed request whose parameters cannot be read | Reject, other |
 | a segmented request | Abort, segmentation-not-supported |
 
-ALL, REQUIRED and OPTIONAL do not return the Property_List. Nothing is sent unasked but the I-Am of `announce` and
-the notifications somebody subscribed to.
+ALL, REQUIRED and OPTIONAL do not return the Property_List. Nothing is sent unasked but the I-Am of `announce`, the
+notifications somebody subscribed to and the event notifications to the recipients the program named.
 
 ## A client in the same program
 
