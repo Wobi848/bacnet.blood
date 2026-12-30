@@ -18,7 +18,8 @@ compiler does not (no file over 400 lines, no file that uses a name of a higher 
 The unit tests cover tags, values, frames (byte sequences written out from ASHRAE 135), cut-off frames,
 hostile lengths and random frames, valid frames that are cut, repeated, flipped or set to telling octets
 (with a fixed seed, fed to every parser and to a running client), the client's search and read over an
-in-memory network, and the code blocks of the README and of the other pages in this folder, which a test
+in-memory network, the frames of BACnet/IPv6 written out from annex U, changed and random (`bvlc6_tests.blood`,
+`bvlc6_mutation_tests.blood`; nothing sends or receives them yet), and the code blocks of the README and of the other pages in this folder, which a test
 (`readme_tests.blood`) compares with the code there word for word.
 
 ## A network in memory, for your own tests

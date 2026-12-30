@@ -1,0 +1,105 @@
+namespace bacnet
+
+// Valid BACnet/IPv6 frames changed as in `mutation_tests.blood`, random octets, and changed frames of
+// the client on their way out. Nothing may trap or grow. The seeds are fixed.
+
+const SEEDS6: u64 = 3000
+
+priv fn valid_bip6_frames() -> Vec<Vec<u8>> {
+    let origin = b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x09\xba\xc1"
+    let forwarded = std.bytes.Bytes.new()
+    forwarded.push_bytes(b"\x82\x08\x00\x1b\x01\x02\x03")
+    forwarded.push_bytes(origin)
+    forwarded.push_bytes(b"\x01\x00")
+    let resolution = std.bytes.Bytes.new()
+    resolution.push_bytes(b"\x82\x04\x00\x1c\x01\x02\x03\x0a\x0b\x0c")
+    resolution.push_bytes(origin)
+    [
+        b"\x82\x00\x00\x09\x01\x02\x03\x00\x90".to_vec()
+        b"\x82\x01\x00\x0c\x01\x02\x03\x0a\x0b\x0c\x01\x04".to_vec()
+        b"\x82\x02\x00\x09\x01\x02\x03\x01\x00".to_vec()
+        b"\x82\x03\x00\x0a\x01\x02\x03\x0a\x0b\x0c".to_vec()
+        resolution.view_of().to_vec()
+        b"\x82\x05\x00\x0a\x01\x02\x03\x0a\x0b\x0c".to_vec()
+        b"\x82\x06\x00\x07\x01\x02\x03".to_vec()
+        b"\x82\x07\x00\x0a\x01\x02\x03\x0a\x0b\x0c".to_vec()
+        forwarded.view_of().to_vec()
+    ]
+}
+
+/// `frame` changed, with the length of a BACnet/IPv6 frame made right again in three of four cases.
+priv fn mutated6(frame: [u8], mut rng: std.rand.Rng) -> Vec<u8> {
+    let out = mutated(frame, mut rng)
+    if out.len() >= 4 && out[0] == 0x82 && rng.below(4) != 0 { out.put_u16_be(2, out.len().to_u16()) }
+    out
+}
+
+/// Reads `frame` as the layer will: what it gives the client is never longer, has the right length and
+/// is read without a trap, and its source is an address a unicast can go to. Whether it was read.
+priv fn taken6(frame: [u8]) -> bool {
+    let .Ok(heard) = try parse_bip6(frame) else { return false }
+    assert heard.source <= 0xffffff
+    let from = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0xfe80000000000000, lo: 1 }, 47808)
+    let _ = bip6_sender(heard, from)
+    if bip4_of(heard, from) is .Some(got) {
+        assert got.frame.len() <= frame.len()
+        assert got.frame.view_of()[0] == 0x81
+        let octets = got.frame.view_of()
+        assert octets[2].to_u64() * 256 + octets[3].to_u64() == got.frame.len()
+        assert got.from.port() != 0
+        let _ = try parse(got.frame.view_of())
+    }
+    true
+}
+
+test "changed frames of BACnet/IPv6 never crash and never grow" {
+    let frames = valid_bip6_frames()
+    for frame in frames { assert taken6(frame.view_of()) }
+    let read: u64 = 0
+    for seed in 0..SEEDS6 {
+        let rng = std.rand.seeded(seed)
+        for frame in frames {
+            if taken6(mutated6(frame.view_of(), mut rng).view_of()) { read += 1 }
+        }
+    }
+    assert read > 0
+}
+
+test "random octets are never more than a refused frame or a bounded one" {
+    for seed in 0..SEEDS6 {
+        let rng = std.rand.seeded(seed)
+        let octets = std.rand.stream_bytes(seed, rng.below(80))
+        let _ = taken6(octets.view_of())
+        // the same with the header of a frame of a function that is read
+        if octets.len() >= 4 {
+            octets.items.set(0, 0x82)
+            octets.items.set(1, rng.below(10).to_u8())
+            octets.put_u16_be(2, octets.len().to_u16())
+            let _ = taken6(octets.view_of())
+        }
+    }
+}
+
+test "changed frames of the client never crash on their way out" {
+    let frames: Vec<Vec<u8>> = [
+        who_is(.Broadcast).view_of().to_vec()
+        read_property(.None, 3, object_of(8, 1), PROPERTY_OBJECT_NAME, .None).view_of().to_vec()
+        register_foreign_device(60).view_of().to_vec()
+        distribute_who_is(Query.everyone()).view_of().to_vec()
+    ]
+    let translated_frames: u64 = 0
+    for seed in 0..SEEDS6 {
+        let rng = std.rand.seeded(seed)
+        for frame in frames {
+            let changed = mutated(frame.view_of(), mut rng)
+            let _ = bip6_needs_destination(changed.view_of())
+            if bip6_of(changed.view_of(), 0x010203, 0x0a0b0c) is .Some(out) {
+                translated_frames += 1
+                assert out.len() <= changed.len() + 6
+                let octets = out.view_of()
+                assert octets[0] == 0x82 && octets[2].to_u64() * 256 + octets[3].to_u64() == out.len()
+            }
+        }
+    }
+    assert translated_frames > 0
+}
