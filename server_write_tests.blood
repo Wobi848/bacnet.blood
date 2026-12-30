@@ -244,3 +244,15 @@ test "priority 6 is reserved for the minimum on and off times and not written" {
     assert write_of(server, valve, .Null, .Some(6))? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
     assert is_now(server, valve, .Real(5.0))? && taken(server) is .None
 }
+
+test "a value closed with the tag of something else is not a write" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    for closing in [0x1fu8, 0x2f, 0x4f] {
+        let frame = write_request(setpoint, PROPERTY_PRESENT_VALUE, .None, [Value.Real(25.0)], .None)
+        frame[frame.len() - 1] = closing
+        assert ask(server, frame.view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { .. }
+    }
+    assert is_now(server, setpoint, .Real(21.0))? && taken(server) is .None
+}

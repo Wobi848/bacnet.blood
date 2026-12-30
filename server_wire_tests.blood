@@ -71,3 +71,15 @@ layer Wire.Ticking: Wire needs { Wire } {
         }
     }
 }
+
+test "serve without a time answers what is there and returns" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let log: std.sync.Shared<std.sync.Mutex<Vec<Datagram>>> = std.sync.Shared.new_mutex<Vec<Datagram>>([])
+    provide { Wire.Asking(log), Wire.Ticking } {
+        assert (try server.serve(0)) is .Ok(.None)
+    }
+    let sent = std.sync.Shared.with_mutex<Vec<Datagram>, Vec<Datagram>>(log) { mut all => all.clone() }
+    std.sync.Shared.release_mutex<Vec<Datagram>>(move log)
+    assert sent.len() == 3
+}

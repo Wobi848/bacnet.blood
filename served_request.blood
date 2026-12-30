@@ -289,7 +289,7 @@ priv fn take_read_multiple(frame: [u8], mut at: u64) -> Asked fails { BadMessage
             let property = take_property_number(frame, mut at, 0)?
             properties.push(PropertyRef { property, index: take_optional_index(frame, mut at, 1)? })
         }
-        let _ = take_tag(frame, mut at)?
+        take_closing(frame, mut at, 1)?
         specs.push(ReadSpec { object, properties })
     }
     .ReadMany(specs)
@@ -311,17 +311,17 @@ priv fn take_write(frame: [u8], mut at: u64) -> Asked fails { BadMessage } {
     let property = take_property_number(frame, mut at, 1)?
     let index = take_optional_index(frame, mut at, 2)?
     if take_tag(frame, mut at)? != (Tag { number: 3, context: true, body: .Opening }) { fail BadMessage { why: "a write without its value" } }
-    let values = take_written_values(frame, mut at)?
+    let values = take_written_values(frame, mut at, 3)?
     let priority = take_optional_priority(frame, mut at, 4)?
     if at < frame.len() { fail BadMessage { why: "octets after a write" } }
     .Write(ServedWrite { object, property, index, values, priority })
 }
 
-/// The values between the tags 3 of a WriteProperty, or the tags 2 of a property of a WritePropertyMultiple.
-priv fn take_written_values(frame: [u8], mut at: u64) -> Vec<Value> fails { BadMessage } {
+/// The values between the tags `number`: 3 of a WriteProperty, 2 of a property of a WritePropertyMultiple.
+priv fn take_written_values(frame: [u8], mut at: u64, number: u8) -> Vec<Value> fails { BadMessage } {
     let values: Vec<Value> = []
     while !is_closing(frame, at)? { values.push(take_value(frame, mut at)?) }
-    let _ = take_tag(frame, mut at)?
+    take_closing(frame, mut at, number)?
     values
 }
 
@@ -336,10 +336,10 @@ priv fn take_write_many(frame: [u8], mut at: u64) -> Asked fails { BadMessage } 
             let property = take_property_number(frame, mut at, 0)?
             let index = take_optional_index(frame, mut at, 1)?
             if take_tag(frame, mut at)? != (Tag { number: 2, context: true, body: .Opening }) { fail BadMessage { why: "a property without its value" } }
-            let values = take_written_values(frame, mut at)?
+            let values = take_written_values(frame, mut at, 2)?
             writes.push(ServedWrite { object, property, index, values, priority: take_optional_priority(frame, mut at, 3)? })
         }
-        let _ = take_tag(frame, mut at)?
+        take_closing(frame, mut at, 1)?
     }
     .WriteMany(writes)
 }
@@ -373,7 +373,7 @@ priv fn take_subscribe(frame: [u8], mut at: u64, of_property: bool) -> Asked fai
         take_opening(frame, mut at, 4)?
         let number = take_property_number(frame, mut at, 0)?
         property = .Some(CovProperty { property: number, index: take_optional_index(frame, mut at, 1)? })
-        if take_tag(frame, mut at)? != (Tag { number: 4, context: true, body: .Closing }) { fail BadMessage { why: "a property reference that is not closed" } }
+        take_closing(frame, mut at, 4)?
         if next_is_context(frame, at, 5)? {
             if take_context(frame, mut at, 5)? != 4 { fail BadMessage { why: "an increment of an impossible length" } }
             increment = .Some(std.f32.from_bits(take_number(frame, mut at, 4)?.to_u32()))

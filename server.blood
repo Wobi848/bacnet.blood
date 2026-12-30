@@ -139,18 +139,26 @@ pub fn Server.announce(server: Server) needs { Wire } fails { std.sys.IoError } 
     if outgoing is .Some(datagram) { Wire.send(datagram.to, datagram.frame.view_of())? }
 }
 
-/// Receives and answers until `timeout_ns` have passed on the clock of the `Wire`, sends the notifications that are
+/// Receives and answers until `timeout_ns` have passed on the clock of the `Wire` (0: what has arrived already), sends the notifications that are
 /// due, and returns sooner with a write that was accepted: the oldest of those not taken yet, also one accepted beside
 /// a client (`Wire.Serving`). While the program does not call it, nobody is answered. An answer that cannot be sent is
 /// lost, like one on the network; a `Wire` that cannot receive fails.
 pub fn Server.serve(server: Server, timeout_ns: u64) -> Option<ServerWrite> needs { Wire } fails { std.sys.IoError } {
     let end = deadline(Wire.now(), timeout_ns)
+    let looks: u64 = 0
     loop {
         let wake = send_due(server)
         let written = std.sync.Shared.with_mutex<ServerState, Option<ServerWrite>>(server.state) { mut state => next_write(mut state) }
         if written is .Some(_) { return written }
         let now = Wire.now()
-        if now >= end { return .None }
+        if now >= end {
+            // without a time to wait: what is there already, and no more than is answered in a second
+            if timeout_ns != 0 || looks >= MAX_REPLIES_A_SECOND { return .None }
+            looks += 1
+            let .Some(datagram) = Wire.receive(0)? else { return .None }
+            answer_datagram(server, datagram, false)
+            continue
+        }
         let until = if wake is .Some(at) && at < end { at } else { end }
         if Wire.receive(if until > now { until - now } else { 0 })? is .Some(datagram) { answer_datagram(server, datagram, false) }
     }

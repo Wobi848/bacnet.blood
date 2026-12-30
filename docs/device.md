@@ -69,7 +69,7 @@ SubscribeCOV is taken for every object but the device, confirmed or unconfirmed,
 end only with `ServerOptions.endless_subscriptions`. A subscriber is told the Present_Value and the Status_Flags at
 once and then when the value changes, an analog one by at least its COV_Increment, **at most once a second** for one
 subscription (a value that changes back within that second is not told). A confirmed notification is sent again three
-times, 3 seconds apart, and then given up; until its answer no further one is sent for that subscription.
+times, 3 seconds apart, and then given up: **the subscriber then has an old value until the next change**; until its answer no further one is sent for that subscription.
 Notifications go out in `serve` and, beside a client, while the client waits: a value that `set_value` changes is sent
 then. SubscribeCOVProperty is not served.
 
@@ -103,7 +103,8 @@ address is longer than 7 octets. A
 confirmed request that was broadcast or forwarded by a BBMD is not answered. At most 100 answers are sent in a
 second, ten of them I-Am and I-Have; the rest are dropped, and a write or subscription among them is not done. A server
 holds 32 subscriptions, 8 of one IP address, and sends at most 32 notifications a second. Anyone can subscribe with a
-forged source, so that the notifications go to someone else. These bounds hold for all senders together: they keep the
+forged source, so that the notifications go to someone else, and end
+the subscription of another by forging its address: a subscriber should renew in good time. These bounds hold for all senders together: they keep the
 server from flooding others, but **one sender that floods it can use them up**, and nobody else is answered then. No request is kept: each is answered before the next is
 read, and an answer is given up as soon as it is too long.
 
