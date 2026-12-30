@@ -1,9 +1,11 @@
 /// A small device that others can find, read, write and follow: a few points of an air handling unit on a `bacnet.Server`.
 ///
-/// Usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT]
+/// Usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT] [--max-apdu N]
 ///   --bind        the own address the device is at
 ///   --broadcast   the broadcast address of the subnet, where it hears Who-Is and sends its I-Am
 ///   --vendor      the vendor identifier ASHRAE assigned to you
+///   --max-apdu    the largest APDU the device takes and sends (50, 128, 206, 480, 1024, 1476); a longer answer goes
+///                 in segments to a requester that takes them
 /// It runs until it is stopped. The setpoint, the heating valve, the pump, the fan, its stage and the operating mode
 /// can be written by anyone who reaches the port; every write is printed.
 namespace bacnet_device
@@ -11,7 +13,7 @@ namespace bacnet_device
 priv const DEFAULT_PORT: u16 = 47808
 priv const DEFAULT_INSTANCE: u32 = 4321
 priv const ONE_SECOND_NS: u64 = 1_000_000_000
-priv const USAGE: str = "usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT]"
+priv const USAGE: str = "usage: bacnet_device --bind IP --broadcast IP --vendor N [--port N] [--instance N] [--name TEXT] [--max-apdu N]"
 
 priv struct Settings {
     priv own: std.sys.Ipv4Addr
@@ -20,6 +22,7 @@ priv struct Settings {
     priv port: u16
     priv instance: u32
     priv name: str
+    priv max_apdu: u64
 }
 
 /// The options of the command line, or `.None` when one is missing, unknown or not a number.
@@ -30,6 +33,7 @@ priv fn settings(args: Vec<str>) -> Option<Settings> fails { std.Malformed, std.
     let port: u64 = DEFAULT_PORT.to_u64()
     let instance: u64 = DEFAULT_INSTANCE.to_u64()
     let name = "bacnet.blood device"
+    let max_apdu: u64 = 1476
     if args.len() % 2 != 0 { return .None }
     for place in 0..args.len() / 2 {
         let value = args[place * 2 + 1].clone()
@@ -40,6 +44,7 @@ priv fn settings(args: Vec<str>) -> Option<Settings> fails { std.Malformed, std.
             "--port" => port = std.num.parse_u64(value)?
             "--instance" => instance = std.num.parse_u64(value)?
             "--name" => name = value
+            "--max-apdu" => max_apdu = std.num.parse_u64(value)?
             _ => return .None
         }
     }
@@ -47,7 +52,7 @@ priv fn settings(args: Vec<str>) -> Option<Settings> fails { std.Malformed, std.
     let .Some(everyone) = broadcast else { return .None }
     let .Some(number) = vendor else { return .None }
     if number > std.u16.MAX.to_u64() || port > std.u16.MAX.to_u64() || instance > bacnet.MAX_OBJECT_INSTANCE.to_u64() { return .None }
-    .Some(Settings { own: address, broadcast: everyone, vendor: number.to_u16(), port: port.to_u16(), instance: instance.to_u32(), name })
+    .Some(Settings { own: address, broadcast: everyone, vendor: number.to_u16(), port: port.to_u16(), instance: instance.to_u32(), name, max_apdu })
 }
 
 priv fn point(kind: u32, instance: u32, name: str, present_value: bacnet.Value, units: u64, description: str) -> bacnet.ServerObject fails { bacnet.ObjectIdError } {
@@ -127,7 +132,7 @@ priv fn start(given: Settings) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll,
     let server = bacnet.Server.new(bacnet.ServerOptions {
         instance: given.instance, name: given.name.clone(), vendor_identifier: given.vendor, model_name: "bacnet.blood example",
         firmware_revision: "1", application_software_version: "1", description: "example of the library bacnet.blood",
-        address: std.sys.SocketAddr.v4(given.own, given.port), broadcast: std.sys.SocketAddr.v4(given.broadcast, given.port),
+        max_apdu: given.max_apdu, address: std.sys.SocketAddr.v4(given.own, given.port), broadcast: std.sys.SocketAddr.v4(given.broadcast, given.port),
     })?
     defer bacnet.Server.close(move server)
     add_points(server)?

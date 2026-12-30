@@ -68,10 +68,14 @@ tests/simulators.sh
 ```
 
 builds the examples `bacnet_reader`, `mstp_check` and `bacnet_device`, then runs sixteen parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/report.sh` (`bacnet_reader report`, with every datagram it sends checked), `tests/mstp.sh` and `tests/ipv6.sh`. `tests/serving.sh` turns it round: the
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/serving_segments.sh`, `tests/report.sh` (`bacnet_reader report`, with every datagram it sends checked), `tests/mstp.sh` and `tests/ipv6.sh`. `tests/serving.sh` turns it round: the
 device of `examples/device` is found, read, written and followed by bacnetio (which has no COV on its command line), by
 `bacnet_reader` (also WritePropertyMultiple and SubscribeCOVProperty) and by the client programs of bacnet-stack. It takes
 about two minutes (one silencing is left to run out). It first lists everything this machine lacks, then stops.
+
+`tests/serving_segments.sh` starts the same device with `--max-apdu 50`; bacnetio and `bacnet_reader` read it through a relay
+(socat) that writes down every datagram, and the script checks that the answers came in segments, each was
+acknowledged and no Abort passed.
 
 What it needs:
 

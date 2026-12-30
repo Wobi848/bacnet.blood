@@ -54,7 +54,7 @@ test "the device object says what it is and can do, and the wildcard is the devi
         (PROPERTY_PROTOCOL_VERSION, .Unsigned(1))
         (PROPERTY_PROTOCOL_REVISION, .Unsigned(14))
         (PROPERTY_MAX_APDU_LENGTH_ACCEPTED, .Unsigned(1476))
-        (PROPERTY_SEGMENTATION_SUPPORTED, .Enumerated(3))
+        (PROPERTY_SEGMENTATION_SUPPORTED, .Enumerated(1))
         (PROPERTY_APDU_TIMEOUT, .Unsigned(3000))
         (PROPERTY_NUMBER_OF_APDU_RETRIES, .Unsigned(3))
         (PROPERTY_DATABASE_REVISION, .Unsigned(4))
@@ -107,7 +107,7 @@ test "ALL, REQUIRED and OPTIONAL name the properties of the object, without the 
     assert read_many_of(server, [every(ai, PROPERTY_REQUIRED)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [75u32, 77, 79, 85, 111, 36, 81, 117]
     assert read_many_of(server, [every(ai, PROPERTY_OPTIONAL)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [28u32, 22]
     assert read_many_of(server, [every(ai, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && properties_of(results) == [75u32, 77, 79, 85, 111, 36, 81, 117, 28, 22]
-    assert read_many_of(server, [every(ANY_DEVICE, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && results[0].object.instance() == 1001 && results[0].results.len() == 21 && results[0].results.filter { r => r.outcome is .Failed(_) }.is_empty()
+    assert read_many_of(server, [every(ANY_DEVICE, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && results[0].object.instance() == 1001 && results[0].results.len() == 23 && results[0].results.filter { r => r.outcome is .Failed(_) }.is_empty()
 }
 
 test "the property list names what an object has besides its identifier, name, type and itself" {
@@ -123,16 +123,31 @@ test "what cannot be read is an error of that property alone" {
     assert read_many_of(server, [spec, every(ObjectId.new(0, 9)?, PROPERTY_ALL)], 1476)? is .Some(.Multiple { results, .. }) && results.len() == 2 && results[0].results[0].outcome is .Failed(_) && results[0].results[1].outcome is .Values(_) && results[1].results[0].outcome is .Failed(error) && error is .Device { class, code } && class == 1 && code == 31
 }
 
-test "a reply longer than the client takes is aborted for no segmentation, ALL many times over too" {
+/// The same request from a client that takes no answer in segments.
+fn whole_only(move frame: std.bytes.Bytes) -> Vec<u8> {
+    let octets = std.bytes.Bytes.into_vec(move frame)
+    octets[6] = 0
+    octets
+}
+
+fn aborted_with(server: Server, frame: Vec<u8>) -> u64 fails { BadMessage } {
+    let .Some(sent) = ask(server, frame.view_of()) else { return 999 }
+    let .Abort { reason, .. } = parse(sent.frame.view_of())?.answer else { return 999 }
+    reason
+}
+
+test "a reply longer than the client takes whole is aborted for no segmentation, one beyond its segments for an overflow" {
     let server = plant_server()?
     defer Server.close(move server)
     let device = ObjectId.new(DEVICE_TYPE, 1001)?
-    assert read_many_of(server, [every(device, PROPERTY_ALL)], 50)? is .Some(.Abort { reason, .. }) && reason == 4
+    let once: Vec<ReadSpec> = [every(device, PROPERTY_ALL)]
     let often: Vec<ReadSpec> = [every(device, PROPERTY_ALL) for _ in 0..120u64]
-    assert read_many_of(server, often, 1476)? is .Some(.Abort { reason, .. }) && reason == 4
-    let frame = read_property_for(.None, 7, device, PROPERTY_OBJECT_LIST, .None, 50)
+    assert aborted_with(server, whole_only(multiple_request_for(.None, 7, once.view_of(), 50)))? == 4
+    assert aborted_with(server, whole_only(multiple_request_for(.None, 7, often.view_of(), 1476)))? == 4
+    // 64 segments of 50 octets do not hold it
+    assert aborted_with(server, std.bytes.Bytes.into_vec(multiple_request_for(.None, 7, often.view_of(), 50)))? == 1
     for place in 0..6u32 { server.add(point(2, place + 10, "v$place", .Real(0.0))?)? }
-    assert ask(server, frame.view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Abort { reason, .. } && reason == 4
+    assert aborted_with(server, whole_only(read_property_for(.None, 7, device, PROPERTY_OBJECT_LIST, .None, 50)))? == 4
 }
 
 test "a ReadPropertyMultiple that names nothing is rejected" {

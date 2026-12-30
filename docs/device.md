@@ -45,8 +45,9 @@ Every object has Object_Identifier, Object_Name, Object_Type, Present_Value, Sta
 (normal), Out_Of_Service (false) and Property_List; analog ones Units and COV_Increment (`cov_increment`, 0 unless
 said), binary inputs and outputs Polarity (normal), multi-state ones Number_Of_States and, with texts, State_Text, outputs Priority_Array and Relinquish_Default, and any with a
 description Description. The device object has the properties the standard requires of it and
-Active_COV_Subscriptions, with Protocol_Revision 14, Segmentation_Supported none and Database_Revision growing with
-every object added.
+Active_COV_Subscriptions, with Protocol_Revision 14, Database_Revision growing with every object added and
+Segmentation_Supported segmented-transmit, with APDU_Segment_Timeout and Max_Segments_Accepted 1 (with
+`segmented_answers: 0` it is no-segmentation, and both are absent).
 
 ## Written
 
@@ -79,7 +80,7 @@ SubscribeCOV is taken for every object but the device, confirmed or unconfirmed,
 end only with `ServerOptions.endless_subscriptions`. A subscriber is told the Present_Value and the Status_Flags at
 once and then when the value changes, an analog one by at least its COV_Increment, **at most once a second** for one
 subscription (a value that changes back within that second is not told). A confirmed notification is sent again three
-times, 3 seconds apart, and then given up: **the subscriber then has an old value until the next change**; until its answer no further one is sent for that subscription.
+times (`ServerOptions.apdu_retries`), 3 seconds apart, and then given up: **the subscriber then has an old value until the next change**; until its answer no further one is sent for that subscription.
 Notifications go out in `serve` and, beside a client, while the client waits: a value that `set_value` changes is sent
 then.
 
@@ -91,6 +92,24 @@ the same process and object, ends on its own cancellation, and counts in the sam
 (not-cov-property or unknown-property), as are an element (property-is-not-an-array) and an increment that is negative
 or not finite (value-out-of-range).
 
+## Long answers
+
+An answer to ReadProperty or ReadPropertyMultiple that is longer than the requester takes in one APDU (or than
+`max_apdu`) goes out in segments (clause 5.4) when the request says that it takes them. One segment is sent at a time
+and the next after its SegmentACK: the proposed window is 1. Without a SegmentACK the segment is sent again after
+`segment_timeout_ms` (2000), `apdu_retries` times (3), and the answer is then given up without a word; an Abort of the
+requester ends it at once, and so does a new request with the same invoke ID. A SegmentACK for another segment than
+the one on its way changes nothing. Segments go out in `serve` and, beside a client, while the client waits.
+
+An answer has at most 64 segments (fewer when the requester takes fewer) and 65,536 octets. At most
+`segmented_answers` (4, up to 16; 0 turns segmentation off) are on their way at once, half of them to one IP address,
+and at most 200 segments are sent again or after the first in a second. A request for one more, or an answer too long for the
+segments, is aborted with buffer-overflow, so that a client can read a list by index. A segmented *request* is not
+taken.
+
+bacnetio and `bacnet_reader` read such answers. The client programs of bacnet-stack 1.8.0, as built by its makefile,
+say that they take no segments and are told segmentation-not-supported.
+
 ## What is answered, and to whom
 
 | Request | Answer |
@@ -99,7 +118,7 @@ or not finite (value-out-of-range).
 | ReadProperty, ReadPropertyMultiple (ALL, REQUIRED, OPTIONAL) | the values, or the error of the object or property; the device's wildcard instance is taken |
 | WriteProperty, WritePropertyMultiple | a SimpleACK, or the error ([written](#written)) |
 | SubscribeCOV, SubscribeCOVProperty | a SimpleACK and a notification, or an error: the object or property, value-out-of-range for a lifetime or increment, resources for a full table |
-| a reply longer than the requester takes (or `max_apdu`) | Abort, segmentation-not-supported; a client then reads a list by index |
+| a reply longer than the requester takes (or `max_apdu`) | [segments](#long-answers); without them Abort, segmentation-not-supported, and a client then reads a list by index |
 | any other confirmed service | Reject, unrecognized-service |
 | a confirmed request whose parameters cannot be read | Reject, other |
 | a segmented request | Abort, segmentation-not-supported |
@@ -123,8 +142,10 @@ second, ten of them I-Am and I-Have; the rest are dropped, and a write or subscr
 holds 32 subscriptions, 8 of one IP address, and sends at most 32 notifications a second. Anyone can subscribe with a
 forged source, so that the notifications go to someone else, and end
 the subscription of another by forging its address: a subscriber should renew in good time. These bounds hold for all senders together: they keep the
-server from flooding others, but **one sender that floods it can use them up**, and nobody else is answered then. No request is kept: each is answered before the next is
-read, and an answer is given up as soon as it is too long.
+server from flooding others, but **one sender that floods it can use them up**, and nobody else is answered then. Each request is answered before the next is read, and an answer
+is given up as soon as it is too long; what is kept of one is the answer that is on its way in segments, within the
+bounds [above](#long-answers). A forged request that says it takes segments has one segment sent to the forged address
+up to `apdu_retries` + 1 times, and holds its place for that long.
 
 No conformance is claimed: nothing is tested by a laboratory, and the lists of properties were not compared with
 the text of the standard. It is tested against bacnetio and, where built, the client programs of bacnet-stack

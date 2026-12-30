@@ -5,7 +5,6 @@ namespace bacnet
 priv const NOTIFY_INTERVAL_NS: u64 = 1_000_000_000
 priv const MAX_NOTIFICATIONS_A_SECOND: u64 = 32
 priv const NOTIFY_TIMEOUT_NS: u64 = 3_000_000_000
-priv const NOTIFY_RETRIES: u64 = 3
 /// The soonest a server looks again for what a bound held back.
 priv const NOTIFY_PAUSE_NS: u64 = 50_000_000
 
@@ -88,7 +87,7 @@ priv fn due_notifications(mut state: ServerState, now: u64) -> Vec<Outgoing> {
         }
         let frame = cov_notification_frame(subscription.station, invoke, notification)
         if invoke is .Some(id) {
-            state.subscriptions[place].waiting = .Some(CovWaiting { invoke: id, frame: frame.clone(), retry_at: now + NOTIFY_TIMEOUT_NS, retries_left: NOTIFY_RETRIES })
+            state.subscriptions[place].waiting = .Some(CovWaiting { invoke: id, frame: frame.clone(), retry_at: now + NOTIFY_TIMEOUT_NS, retries_left: state.options.apdu_retries })
         }
         state.subscriptions[place].reported = .Some(value)
         state.subscriptions[place].last_sent = .Some(now)
