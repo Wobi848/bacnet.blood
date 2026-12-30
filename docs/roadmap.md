@@ -1,6 +1,6 @@
 # bacnet.blood: concept and roadmap
 
-Status: 0.7.0 is the newest version. What is left needs real equipment, or something Blood cannot do yet.
+Status: 0.8.0 is the newest version. What is left needs real equipment, or something Blood cannot do yet.
 
 ## Goal
 
@@ -52,9 +52,8 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | **0.5.0 Being a device** | offering values of one's own to the network: found, read, written where allowed, followed | done; [open points](#050-being-a-device) |
 | **0.6.0 IPv6** | BACnet/IPv6 (annex U); more of being a device | done but for hearing a group; [open points](#060-ipv6) |
 | **0.7.0 The example program over MS/TP** | `bacnet_reader --mstp` ([page](reader.md#over-mstp)); serial.blood 0.2.0 | done |
-| 0.8.0 First real devices | `bacnet_reader report`, a read-only check of one device with a page on how to try one on a test bench; Blood 0.0.28 | built, no real device tried yet |
-| 0.9.0 A fuller device | long answers in segments, alarms, schedules and calendars, trend logs of a device of one's own | planned |
-| 0.10.0 BACnet/SC, prepared | a [plan](sc-plan.md), the frames, the connection to a hub, the network layer on loopback; no real hub before Blood has client certificates | planned |
+| **0.8.0 A fuller device** | long answers in segments, alarms, schedules and calendars, trend logs of a device of one's own; `bacnet_reader report`, a read-only check of one device; [BACnet/SC](sc.md) as far as a stand-in hub on loopback | done; no real device tried yet |
+| next | what a first try with real devices finds | needs equipment |
 | 1.0.0 | a stable public interface | a long way off: only when everything is finished and tested ([conditions](#before-100)) |
 
 A try with **real devices** does not wait for a version: it comes as soon as there is a test setup
@@ -156,7 +155,7 @@ Where only one answers, the page of the feature says so.
 - **Open: BACnet/SC.** Every hub demands a client certificate, and the TLS of Blood 0.0.26 names it as not supported (it
   answers with an empty certificate). Blood's pull request [#4854](https://github.com/anomalyco/blood/pull/4854) adds it for client and
   server (open on 2026-12-29). Blood 0.0.28 has none either, and its WebSocket
-  client takes no client identity, so the [plan](sc-plan.md) builds on the parts below it. What does not need a certificate is prepared in 0.10.0; a real hub
+  client takes no client identity, so the [plan](sc-plan.md) builds on the parts below it. What does not need a certificate is built in 0.8.0; a real hub
   can be used when Blood has it. The library stays plain Blood, without C.
 - **Left out on purpose**: setting the time of many devices at once ([time](time.md)), and a fallback of `write_many` to single writes (the caller decides).
 

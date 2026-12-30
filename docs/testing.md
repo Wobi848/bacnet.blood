@@ -80,8 +80,8 @@ does not use it.
 tests/simulators.sh
 ```
 
-builds the examples `bacnet_reader`, `mstp_check`, `bacnet_device` and `sc_check`, then runs nineteen parts side by side, each in a network namespace of its own
-(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/serving_segments.sh`, `tests/serving_alarms.sh`, `tests/serving_schedules.sh`, `tests/report.sh` (`bacnet_reader report`, with every datagram it sends checked), `tests/mstp.sh`, `tests/ipv6.sh` and `tests/sc.sh` ([BACnet/SC](sc.md) through a stand-in hub on loopback; needs
+builds the examples `bacnet_reader`, `mstp_check`, `bacnet_device` and `sc_check`, then runs twenty-one parts side by side, each in a network namespace of its own
+(`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/serving_segments.sh`, `tests/serving_alarms.sh`, `tests/serving_schedules.sh`, `tests/serving_logs.sh`, `tests/report.sh` (`bacnet_reader report`, with every datagram it sends checked), `tests/mstp.sh`, `tests/ipv6.sh` and `tests/sc.sh` ([BACnet/SC](sc.md) through a stand-in hub on loopback; needs
 `openssl` for the certificates of the run). `tests/serving.sh` turns it round: the
 device of `examples/device` is found, read, written and followed by bacnetio (which has no COV on its command line), by
 `bacnet_reader` (also WritePropertyMultiple and SubscribeCOVProperty) and by the client programs of bacnet-stack. It takes
@@ -95,6 +95,10 @@ acknowledged and no Abort passed.
 confirmed and unconfirmed, bacnetio lists the same alarms as `bacnet_reader alarms`, and both `bacnet_reader` and
 `bacackalarm` of bacnet-stack acknowledge them.
 
+`tests/serving_logs.sh` starts the same device with `--clock` and `--trend`: `bacnet_reader trend` reads both logs,
+bacnetio exports the same records of the change log, the reader stops and empties it, and where built `bacrr` and
+`bacrp` of bacnet-stack read a log.
+
 `tests/serving_schedules.sh` starts the same device with `--clock`, shortly before its schedule runs the fan:
 `bacnet_reader` and bacnetio's web server read the schedule and the calendar and write them, a holiday stops the fan,
 and `bacrp` and `bacrpm` of bacnet-stack read both.
@@ -107,6 +111,7 @@ What it needs:
 | the simulators of [bacnetio](https://github.com/Wobi848/bacnetio): `examples/simulated_plant`, `examples/simulated_controller`, `examples/simulated_mstp` and `bacnetio`, built | two simulated devices, and the reference that `scan` and `read` are compared with | clone the repository and build them with Rust (`cargo build --bin bacnetio --example simulated_plant --example simulated_controller --example simulated_mstp`); the folder to give is its `target/debug` |
 | [bacnet-stack](https://github.com/bacnet-stack/bacnet-stack) 1.8.0, its server `bacserv` built | a third device (and, in `tests/subnets.sh`, a BBMD) written by someone else | check out the tag `bacnet-stack-1.8.0` and build the server there (`make -C apps server`); the folder to give is the repository folder, which then holds `bin/bacserv` |
 | optional: the client programs `bin/bacwi`, `bin/bacwh`, `bin/bacrp`, `bin/bacrpm`, `bin/bacwp`, `bin/bacscov` of the same bacnet-stack | the second half of `tests/serving.sh` and the last part of `tests/serving_schedules.sh`; without them it says that it is skipped | `make -C apps whois readprop readpropm scov` in its folder or a copy of it (without `-j`); 1.8.0 has no such rule for `whohas` (`bacwh`) and `writeprop` (`bacwp`), add one for each like that of `whois` |
+| optional: the client programs `bin/bacrr` and `bin/bacrp` of the same bacnet-stack | the last part of `tests/serving_logs.sh`; without them it says that it is skipped | `make server`, then `make -C apps readrange readprop`, in its folder or a copy of it |
 | optional: the client programs `bin/bacge` and `bin/bacackalarm` of the same bacnet-stack | the last part of `tests/serving_alarms.sh`; without them it says that it is skipped | `make getevent ack-alarm` in the bacnet-stack folder (or a copy of it) |
 | optional: the MS/TP programs `bin/mstpcap` and `bin/router-mstp` of the same bacnet-stack | the last part of `tests/mstp.sh`; without them it says that it is skipped | `make mstpcap` and `make router-mstp` in the bacnet-stack folder (or a copy of it) |
 | optional: the server of the same bacnet-stack built for BACnet/IPv6 | `tests/ipv6.sh` ([IPv6](ipv6.md)); without it that part says that it is skipped | in a **copy** of its folder: `make clean`, then `make BACDL=bip6 server` |

@@ -2,7 +2,7 @@
 // It is test equipment. The hub demands no client certificate, which no real hub does.
 Package {
     name: "sc_check"
-    version: "0.7.0"
+    version: "0.8.0"
     entry: "sc_check.main"
     caps: [.Fs, .Net, .Clock, .Process, .Random, .Scheduler, .Stdio, .Env]
     deps: [

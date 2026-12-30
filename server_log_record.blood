@@ -1,0 +1,173 @@
+/// What the trend logs of a server record and when: the ring, the interval and change samples, the records about the log
+/// itself, and the octets of one record (BACnetLogRecord of clause 21). Pure: no `Wire`, no clock.
+namespace bacnet
+
+priv const HUNDREDTHS_OF_A_SECOND: i64 = 100
+priv const SECONDS_OF_A_DAY_IN_LOGS: i64 = 86_400
+/// The error code log-buffer-full.
+priv const ERROR_CODE_LOG_BUFFER_FULL: u64 = 75
+
+/// What one record holds.
+priv enum Recorded {
+    Sample { value: Value, in_alarm: bool }
+    About { disabled: bool, purged: bool }
+}
+
+priv struct ServerRecord {
+    priv time: DateTime
+    priv what: Recorded
+}
+
+/// The sequence number of the `count`th record, from 1: they run to 4,294,967,295 and then start at 1 again.
+priv fn record_number(count: u64) -> u32 {
+    ((count - 1) % SEQUENCE_NUMBERS + 1).to_u32()
+}
+
+/// Hundredths of a second since 1970 of a moment whose date exists.
+priv fn hundredths_of(moment: DateTime) -> i64 {
+    let day = std.time.Date { year: (FIRST_YEAR + moment.year.to_u64()).to_i64().to_i32(), month: std.time.Month(moment.month), day: std.time.Day(moment.day) }
+    let seconds = std.time.days_from_civil(day) * SECONDS_OF_A_DAY_IN_LOGS + moment.hour.to_i64() * 3600 + moment.minute.to_i64() * 60 + moment.second.to_i64()
+    seconds * HUNDREDTHS_OF_A_SECOND + moment.hundredth.to_i64()
+}
+
+/// The time a record made now carries: the one last given, with its weekday; `.None` before the first.
+priv fn log_moment(state: ServerState) -> Option<DateTime> {
+    let .Some(moment) = state.clock else { return .None }
+    let .Some(today) = date_of_moment(moment) else { return .None }
+    let stamp = moment
+    stamp.weekday = today.weekday
+    .Some(stamp)
+}
+
+/// The record at `position`, counting from the oldest.
+priv fn record_at(log: ServerLog, position: u64) -> ServerRecord {
+    log.records[(log.start + position) % log.records.len()].clone()
+}
+
+priv fn append_record(mut log: ServerLog, time: DateTime, what: Recorded) {
+    let record = ServerRecord { time, what: what.clone() }
+    if log.records.len() < log.given.buffer_size.to_u64() {
+        log.records.push(record)
+    } else {
+        log.records[log.start] = record
+        log.start = (log.start + 1) % log.records.len()
+    }
+    log.total += 1
+}
+
+/// Whether a log that stops when full has no room for a value beside the record that says it stopped.
+priv fn is_log_full(log: ServerLog) -> bool {
+    log.given.stop_when_full && log.records.len() + 1 >= log.given.buffer_size.to_u64()
+}
+
+/// Records a value of an enabled log; the last place of one that stops when full is for saying so.
+priv fn record_value(mut log: ServerLog, time: DateTime, value: Value, in_alarm: bool) {
+    if !log.enabled { return }
+    if is_log_full(log) {
+        log.enabled = false
+        append_record(mut log, time, .About { disabled: true, purged: false })
+        return
+    }
+    append_record(mut log, time, .Sample { value: value.clone(), in_alarm })
+}
+
+/// The Present_Value of the object at `place` and whether it is in alarm, as a record holds them.
+priv fn logged_value(state: ServerState, place: u64) -> (Value, bool) {
+    let value = commanded_value(state.objects[place].present_value.clone(), state.commands[place].clone())
+    (value, !(state.events[place].state is .Normal))
+}
+
+/// What the log at `index` records at the time last given, when it is due: an interval log after its interval (also
+/// when the clock was set back), a change log after a change.
+priv fn take_log_sample(mut state: ServerState, index: u64) {
+    let .Some(time) = log_moment(state) else { return }
+    if !state.logs[index].enabled { return }
+    let (value, in_alarm) = logged_value(state, state.logs[index].place)
+    match state.logs[index].given.logging {
+        .Interval { seconds } => {
+            let now = hundredths_of(time)
+            if state.logs[index].sampled is .Some(last) && now >= last && now - last < seconds.to_i64() * HUNDREDTHS_OF_A_SECOND { return }
+            state.logs[index].sampled = .Some(now)
+        }
+        .Change { increment } => {
+            if !has_changed(increment, state.logs[index].reported, value) { return }
+            state.logs[index].reported = .Some(value.clone())
+        }
+    }
+    record_value(mut state.logs[index], time, value, in_alarm)
+}
+
+/// Every log takes what is due: at each `set_time`.
+priv fn sample_logs(mut state: ServerState) {
+    for index in 0..state.logs.len() { take_log_sample(mut state, index) }
+}
+
+/// The value of the object at `place` may have changed: its change logs look.
+priv fn log_change(mut state: ServerState, place: u64) {
+    for index in 0..state.logs.len() {
+        if state.logs[index].place == place && state.logs[index].given.logging is .Change { .. } { take_log_sample(mut state, index) }
+    }
+}
+
+/// Sets Enable and records that it changed. A log that stops when full and is full is not enabled again: the code of
+/// that error then.
+priv fn set_log_enabled(mut state: ServerState, index: u64, enabled: bool) -> Result<(), (u64, u64)> {
+    if state.logs[index].enabled == enabled { return .Ok(()) }
+    if enabled && is_log_full(state.logs[index]) { return .Err((ERROR_CLASS_OBJECT, ERROR_CODE_LOG_BUFFER_FULL)) }
+    state.logs[index].enabled = enabled
+    if log_moment(state) is .Some(time) { append_record(mut state.logs[index], time, .About { disabled: !enabled, purged: false }) }
+    if enabled {
+        state.logs[index].sampled = .None
+        state.logs[index].reported = .None
+        take_log_sample(mut state, index)
+    }
+    .Ok(())
+}
+
+/// Empties the log; the first record of the new one says so. Total_Record_Count goes on.
+priv fn purge_log(mut state: ServerState, index: u64) {
+    state.logs[index].records = []
+    state.logs[index].start = 0
+    let disabled = !state.logs[index].enabled
+    if log_moment(state) is .Some(time) { append_record(mut state.logs[index], time, .About { disabled, purged: true }) }
+}
+
+/// One record as it goes into an answer: its time between the tags 0, its data between the tags 1 and, for a value, the
+/// status flags as tag 2.
+priv fn record_octets(record: ServerRecord) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x0e)
+    let time = record.time
+    out.push_bytes(value_octets([Value.Date { year: time.year, month: time.month, day: time.day, weekday: time.weekday }, Value.Time { hour: time.hour, minute: time.minute, second: time.second, hundredth: time.hundredth }]).view_of())
+    out.push_byte(0x0f)
+    out.push_byte(0x1e)
+    let flags: Option<bool> = .None
+    match record.what {
+        .About { disabled, purged } => {
+            let bits: u8 = (if disabled { 0x80 } else { 0 }) | (if purged { 0x40 } else { 0 })
+            out.push_byte(0x0a)
+            out.push_byte(5)
+            out.push_byte(bits)
+        }
+        .Sample { value, in_alarm } => {
+            match value {
+                .Real(number) => {
+                    out.push_byte(0x2c)
+                    out.push_u32_be(std.f32.to_bits(number))
+                }
+                .Enumerated(number) => push_context_number(mut out, 3, number.to_u32())
+                .Unsigned(number) => push_context_number(mut out, 4, number.to_u32())
+                // a server object has no other value: null, when it ever does
+                _ => out.push_byte(0x78)
+            }
+            flags = .Some(in_alarm)
+        }
+    }
+    out.push_byte(0x1f)
+    if flags is .Some(in_alarm) {
+        out.push_byte(0x2a)
+        out.push_byte(4)
+        out.push_byte(if in_alarm { 0x80 } else { 0 })
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

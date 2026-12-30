@@ -10,7 +10,8 @@ priv const RESERVED_PRIORITY: u8 = 6
 pub struct ServerWrite {
     pub object: ObjectId
     /// What was written; `Value.Null` releases a priority of an output. For a schedule or a calendar it is
-    /// `Value.Null` too: read what holds now with `Server.schedule` or `Server.calendar`.
+    /// `Value.Null` too: read what holds now with `Server.schedule` or `Server.calendar`. For a trend log it is what was
+    /// written to Enable (`Value.Boolean`) or Record_Count (`Value.Unsigned` 0), and `present_value` is `Value.Null`.
     pub value: Value
     /// The priority an output was written at, 1 to 16; `.None` for a value object, which has no priority array.
     pub priority: Option<u8>
@@ -83,6 +84,7 @@ priv fn is_within(least: Option<f32>, most: Option<f32>, number: f32) -> bool {
 priv fn apply_server_write(mut state: ServerState, from: std.sys.SocketAddr, write: ServedWrite) -> Result<(), (u64, u64)> {
     let id = server_object_asked(state, write.object)
     if id.kind() == SCHEDULE_TYPE || id.kind() == CALENDAR_TYPE { return apply_timed_write(mut state, from, id, write) }
+    if id.kind() == TREND_LOG_TYPE { return apply_log_write(mut state, from, id, write) }
     let (place, priority) = match check_write(state, write) {
         .Ok(found) => found
         .Err(why) => return .Err(why)
@@ -95,6 +97,7 @@ priv fn apply_server_write(mut state: ServerState, from: std.sys.SocketAddr, wri
     }
     let present_value = commanded_value(state.objects[place].present_value.clone(), state.commands[place].clone())
     evaluate_object(mut state, place, .None)
+    log_change(mut state, place)
     queue_write(mut state, ServerWrite { object: state.objects[place].id, value, priority, present_value, from })
     .Ok(())
 }

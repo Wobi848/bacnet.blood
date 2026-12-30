@@ -68,7 +68,7 @@ priv fn server_answer(mut state: ServerState, from: std.sys.SocketAddr, frame: [
 priv fn is_answered(request: ServedRequest, layered: bool) -> bool {
     match request.asked {
         .Unrecognized { service } => !(layered && (service == CONFIRMED_COV_NOTIFICATION || service == CONFIRMED_EVENT_NOTIFICATION))
-        .Read { .. } | .ReadMany(_) | .Write(_) | .WriteMany(_) | .Subscribe(_) | .EventQuery { .. } | .Acknowledge(_) | .SegmentedRequest | .Unreadable => true
+        .Read { .. } | .ReadMany(_) | .ReadRange(_) | .Write(_) | .WriteMany(_) | .Subscribe(_) | .EventQuery { .. } | .Acknowledge(_) | .SegmentedRequest | .Unreadable => true
         _ => false
     }
 }
@@ -82,6 +82,7 @@ priv fn confirmed_answer(mut state: ServerState, from: std.sys.SocketAddr, reque
         _ if too_long => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_BUFFER_OVERFLOW))
         .Read { object, property, index } => .Some(send_reply(mut state, from, request, read_answer(state, request, object, property, index), now))
         .ReadMany(specs) => .Some(send_reply(mut state, from, request, read_many_answer(state, request, specs), now))
+        .ReadRange(asked) => .Some(read_range_answer(state, request, asked))
         .Unreadable => .Some(reject_frame(request.source, request.invoke, REJECT_REASON_OTHER))
         .Write(write) => .Some(served_write_answer(mut state, from, request, write))
         .WriteMany(writes) => .Some(served_write_many_answer(mut state, from, request, writes))

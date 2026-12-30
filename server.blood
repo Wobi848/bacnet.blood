@@ -67,6 +67,7 @@ priv struct ServerState {
     priv schedules: Vec<ScheduleEntry>
     priv calendars: Vec<ServerCalendar>
     priv clock: Option<DateTime>
+    priv logs: Vec<ServerLog>
 }
 
 /// The handle of a device. Build it with `Server.new` and `add`, answer with `serve` (or `Wire.Serving`), and end it with
@@ -84,7 +85,7 @@ pub fn Server.new(options: ServerOptions) -> Server fails { Error } {
         if text.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
     }
     if !is_apdu_size(options.max_apdu) || !are_segment_options(options) { fail Error.OutOfRange }
-    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND), commands: [], writes: [], subscriptions: [], notifications: new_rate(MAX_NOTIFICATIONS_A_SECOND), next_invoke: 0, now: 0, answers: [], segments: new_rate(MAX_SEGMENTS_A_SECOND), classes: [], events: [], notices: [], sequence: 0, schedules: [], calendars: [], clock: .None }
+    let state = ServerState { options: options.clone(), objects: [], revision: 1, replies: new_rate(MAX_REPLIES_A_SECOND), announcements: new_rate(MAX_ANNOUNCEMENTS_A_SECOND), commands: [], writes: [], subscriptions: [], notifications: new_rate(MAX_NOTIFICATIONS_A_SECOND), next_invoke: 0, now: 0, answers: [], segments: new_rate(MAX_SEGMENTS_A_SECOND), classes: [], events: [], notices: [], sequence: 0, schedules: [], calendars: [], clock: .None, logs: [] }
     Server { state: std.sync.Shared.new_mutex<ServerState>(state) }
 }
 
@@ -144,6 +145,7 @@ pub fn Server.set_value(server: Server, object: ObjectId, value: Value) fails { 
         if !is_state_of(state.objects[place].number_of_states, value) { return .Err(Error.OutOfRange) }
         state.objects[place].present_value = value.clone()
         evaluate_object(mut state, place, .None)
+        log_change(mut state, place)
         .Ok(())
     }?
 }

@@ -1,0 +1,11 @@
+/// The trend logs of the example device.
+namespace bacnet_device
+
+/// A day of one record a minute.
+priv const TREND_RECORDS: u32 = 1440
+
+/// "Supply air trend", the temperature every `seconds`, and "Setpoint changes", which others may stop and empty.
+priv fn add_trends(server: bacnet.Server, seconds: u32) fails { bacnet.Error, bacnet.ObjectIdError } {
+    server.add_trend_log(bacnet.ServerTrendLog { instance: 1, name: "Supply air trend", object: bacnet.ObjectId.new(0, 1)?, logging: .Interval { seconds }, buffer_size: TREND_RECORDS })?
+    server.add_trend_log(bacnet.ServerTrendLog { instance: 2, name: "Setpoint changes", object: bacnet.ObjectId.new(2, 1)?, logging: .Change { increment: 0.0 }, buffer_size: 100, writable: true })?
+}

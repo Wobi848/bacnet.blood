@@ -1,0 +1,116 @@
+/// The answer to a ReadRange of a trend log's buffer: which records are meant, and as many of them as one APDU holds.
+/// A requester asks again for the rest (more-items). Pure: no `Wire`.
+namespace bacnet
+
+/// The octets of a ComplexACK of a ReadRange beside the records: object, property, flags, count, the tags around the
+/// records and the first sequence number, each at its longest.
+priv const RANGE_ANSWER_OCTETS: u64 = 24
+priv const ERROR_CODE_NOT_A_LIST: u64 = 22
+priv const RESULT_FIRST_ITEM: u8 = 0x80
+priv const RESULT_LAST_ITEM: u8 = 0x40
+priv const RESULT_MORE_ITEMS: u8 = 0x20
+
+/// The records a range means, as positions from the oldest, `from` up to before `to`; `backwards` when they are taken
+/// from the end towards the older ones.
+@derive(Copy)
+priv struct RangeSpan {
+    priv from: u64
+    priv to: u64
+    priv backwards: bool
+}
+
+/// `count` records from `position` on, or up to it when `count` is negative.
+priv fn span_from(position: u64, count: i16, held: u64) -> RangeSpan {
+    if count > 0 {
+        RangeSpan { from: position, to: std.num.min(held, position + count.to_u64()), backwards: false }
+    } else {
+        let wanted = (0 - count.to_i64()).to_u64()
+        RangeSpan { from: if position + 1 > wanted { position + 1 - wanted } else { 0 }, to: position + 1, backwards: true }
+    }
+}
+
+priv fn range_span(log: ServerLog, range: Option<RangeBy>) -> RangeSpan {
+    let held = log.records.len()
+    let nothing = RangeSpan { from: 0, to: 0, backwards: false }
+    let .Some(asked) = range else { return RangeSpan { from: 0, to: held, backwards: false } }
+    match asked {
+        .Position { index, count } => {
+            if index == 0 || index.to_u64() > held { return nothing }
+            span_from(index.to_u64() - 1, count, held)
+        }
+        .Sequence { number, count } => {
+            if held == 0 || number == 0 { return nothing }
+            let oldest = record_number(log.total - held + 1)
+            let position = (number.to_u64() + SEQUENCE_NUMBERS - oldest.to_u64()) % SEQUENCE_NUMBERS
+            if position >= held { return nothing }
+            span_from(position, count, held)
+        }
+        // the clock may have been set back: the records are looked at in their order
+        .Time { time, count } => {
+            if date_of_moment(time) is .None { return nothing }
+            let reference = hundredths_of(time)
+            if count > 0 {
+                for position in 0..held {
+                    if hundredths_of(record_at(log, position).time) > reference { return span_from(position, count, held) }
+                }
+                return nothing
+            }
+            for back in 0..held {
+                if hundredths_of(record_at(log, held - 1 - back).time) < reference { return span_from(held - 1 - back, count, held) }
+            }
+            nothing
+        }
+    }
+}
+
+/// The class and code of why a ReadRange of this property cannot be answered; only a Log_Buffer can.
+priv fn range_refusal(state: ServerState, id: ObjectId, asked: ServedRange) -> Option<(u64, u64)> {
+    let .Some(numbers) = numbers_of(state, id) else { return .Some((ERROR_CLASS_OBJECT, ERROR_CODE_OBJECT_OF_SERVER)) }
+    let known = asked.property == PROPERTY_PROPERTY_LIST || numbers.required.contains(asked.property) || numbers.optional.contains(asked.property)
+    if !known { return .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_UNKNOWN_PROPERTY)) }
+    if asked.property != PROPERTY_LOG_BUFFER || log_place(state, id) is .None { return .Some((ERROR_CLASS_SERVICES, ERROR_CODE_NOT_A_LIST)) }
+    if asked.index is .Some(_) { return .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_NOT_AN_ARRAY_OF_SERVER)) }
+    .None
+}
+
+/// The answer to a ReadRange: the records, or the error. Only a Log_Buffer is read this way.
+priv fn read_range_answer(state: ServerState, request: ServedRequest, asked: ServedRange) -> Vec<u8> {
+    let id = server_object_asked(state, asked.object)
+    if range_refusal(state, id, asked) is .Some(why) { return error_frame(request.source, request.invoke, READ_RANGE, why.0, why.1) }
+    let .Some(place) = log_place(state, id) else { return error_frame(request.source, request.invoke, READ_RANGE, ERROR_CLASS_SERVICES, ERROR_CODE_NOT_A_LIST) }
+    ack_frame(request.source, request.invoke, READ_RANGE, range_answer_octets(state.logs[place], id, asked.range, answer_limit(state, request)).view_of())
+}
+
+/// The service octets of the answer, of at most `limit` octets of APDU.
+priv fn range_answer_octets(log: ServerLog, id: ObjectId, range: Option<RangeBy>, limit: u64) -> Vec<u8> {
+    let span = range_span(log, range)
+    let room = if limit > RANGE_ANSWER_OCTETS + SERVED_ACK_HEADER_OCTETS { limit - RANGE_ANSWER_OCTETS - SERVED_ACK_HEADER_OCTETS } else { 0 }
+    let taken: Vec<Vec<u8>> = []
+    let octets: u64 = 0
+    while taken.len() < span.to - span.from {
+        let position = if span.backwards { span.to - 1 - taken.len() } else { span.from + taken.len() }
+        let record = record_octets(record_at(log, position))
+        if octets + record.len() > room { break }
+        octets += record.len()
+        taken.push(record)
+    }
+    let count = taken.len()
+    let first = if span.backwards { span.to - count } else { span.from }
+    let flags: u8 = (if count > 0 && first == 0 { RESULT_FIRST_ITEM } else { 0 }) | (if count > 0 && first + count == log.records.len() { RESULT_LAST_ITEM } else { 0 }) | (if count < span.to - span.from { RESULT_MORE_ITEMS } else { 0 })
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x0c)
+    out.push_u32_be(id.bits())
+    push_context_number(mut out, 1, PROPERTY_LOG_BUFFER)
+    out.push_byte(0x3a)
+    out.push_byte(5)
+    out.push_byte(flags)
+    push_context_number(mut out, 4, count.to_u32())
+    out.push_byte(0x5e)
+    for place in 0..count {
+        out.push_bytes(taken[if span.backwards { count - 1 - place } else { place }].view_of())
+    }
+    out.push_byte(0x5f)
+    let by_number = range is .Some(asked) && !(asked is .Position { .. })
+    if by_number && count > 0 { push_context_number(mut out, 6, record_number(log.total - log.records.len() + 1 + first)) }
+    std.bytes.Bytes.into_vec(move out)
+}

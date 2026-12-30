@@ -36,6 +36,9 @@
 #   tests/serving_schedules.sh   its schedule and calendar: read and written by bacnet_reader and bacnetio and, when they
 #                      are built, read by bacrp and bacrpm of bacnet-stack
 #
+#   tests/serving_logs.sh   its trend logs: read by bacnet_reader and bacnetio and, when they are built, by bacrr of
+#                      bacnet-stack
+#
 #   tests/serving_alarms.sh   its alarms: notifications to bacnet_reader, the list and acknowledgements of bacnetio,
 #                      bacnet_reader and, when they are built, bacge and bacackalarm of bacnet-stack
 #
@@ -88,7 +91,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets routers writes logs cov alarms schedules clock files managing backup serving serving_segments serving_alarms serving_schedules report mstp ipv6 sc)
+parts=(devices subnets routers writes logs cov alarms schedules clock files managing backup serving serving_segments serving_alarms serving_schedules serving_logs report mstp ipv6 sc)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

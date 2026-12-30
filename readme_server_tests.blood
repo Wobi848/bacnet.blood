@@ -70,3 +70,19 @@ test "the timetable of docs/device.md writes its setpoint at the time it is give
     assert written.len() == 1 && written[0].object == bacnet.ObjectId.new(2, 3)?
     assert written[0].present_value.show() == "21.5"
 }
+
+fn keep_a_history(server: bacnet.Server, now: bacnet.DateTime) fails { bacnet.Error, bacnet.ObjectIdError } {
+    let temperature = bacnet.ObjectId.new(0, 4)?
+    server.add(bacnet.ServerObject { id: temperature, name: "Outside temperature", present_value: .Real(4.0), units: 62 })?
+    server.add_trend_log(bacnet.ServerTrendLog { instance: 1, name: "Outside, every quarter", object: temperature, logging: .Interval { seconds: 900 }, buffer_size: 672 })?
+    server.add_trend_log(bacnet.ServerTrendLog { instance: 2, name: "Outside, changes", object: temperature, logging: .Change { increment: 0.5 }, buffer_size: 1000 })?
+    server.set_time(now)?
+    server.set_value(temperature, .Real(5.0))?
+}
+
+test "the history of docs/device.md records the change" {
+    let server = bacnet.Server.new(server_options())?
+    defer bacnet.Server.close(move server)
+    keep_a_history(server, DateTime { year: 127, month: 1, day: 4, weekday: 255, hour: 8, minute: 0, second: 0, hundredth: 0 })?
+    assert records_held(server, 1) == 1 && records_held(server, 2) == 2
+}

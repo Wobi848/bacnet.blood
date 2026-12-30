@@ -1,0 +1,84 @@
+/// When a trend log of a server records, what, and how many records it keeps.
+namespace bacnet
+
+fn records_held(server: Server, instance: u32) -> u64 {
+    std.sync.Shared.with_mutex<ServerState, u64>(server.state) { mut state => state.logs[log_place(state, log_of(instance)) ?? 0].records.len() }
+}
+
+fn total_records(server: Server, instance: u32) -> u64 {
+    std.sync.Shared.with_mutex<ServerState, u64>(server.state) { mut state => state.logs[log_place(state, log_of(instance)) ?? 0].total }
+}
+
+/// The records of log `instance` as words, the oldest first.
+fn shown_records(server: Server, instance: u32) -> Vec<str> {
+    std.sync.Shared.with_mutex<ServerState, Vec<str>>(server.state) { mut state =>
+        let place = log_place(state, log_of(instance)) ?? 0
+        let shown: Vec<str> = []
+        for position in 0..state.logs[place].records.len() {
+            shown.push(match record_at(state.logs[place], position).what {
+                .Sample { value, in_alarm } => if in_alarm { "${value.show()} alarm" } else { value.show() }
+                .About { disabled, purged } => if purged { "purged" } else if disabled { "disabled" } else { "enabled" }
+            })
+        }
+        shown
+    }
+}
+
+test "nothing is recorded before the program gives a time" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    server.add_trend_log(interval_log(1, ObjectId.new(2, 1)?, 10))?
+    server.add_trend_log(ServerTrendLog { instance: 2, name: "Changes", object: ObjectId.new(2, 1)?, logging: .Change { increment: 0.0 }, buffer_size: 10 })?
+    server.set_value(ObjectId.new(2, 1)?, .Real(25.0))?
+    assert records_held(server, 1) == 0 && records_held(server, 2) == 0
+    server.set_time(log_time(8, 0, 0))?
+    assert shown_records(server, 1) == ["25.0"] && shown_records(server, 2) == ["25.0"]
+}
+
+test "an interval log records at the first time given that is an interval later, also after a clock set back" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    server.add_trend_log(interval_log(1, ObjectId.new(2, 1)?, 10))?
+    let setpoint = ObjectId.new(2, 1)?
+    server.set_time(log_time(8, 0, 0))?
+    server.set_value(setpoint, .Real(21.0))?
+    server.set_time(log_time(8, 0, 59))?
+    assert shown_records(server, 1) == ["20.0"]
+    server.set_time(log_time(8, 1, 0))?
+    // an hour later: one record, the missed ones are not made up
+    server.set_value(setpoint, .Real(22.0))?
+    server.set_time(log_time(9, 0, 0))?
+    server.set_time(log_time(7, 0, 0))?
+    assert shown_records(server, 1) == ["20.0", "21.0", "22.0", "22.0"]
+}
+
+test "a change log records changes of its increment, from set_value, a write and a schedule" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    server.set_time(log_time(8, 0, 0))?
+    server.add_trend_log(ServerTrendLog { instance: 1, name: "Changes", object: setpoint, logging: .Change { increment: 2.0 }, buffer_size: 10 })?
+    server.add_trend_log(ServerTrendLog { instance: 2, name: "Pump log", object: ObjectId.new(5, 1)?, logging: .Change { increment: 0.0 }, buffer_size: 10 })?
+    server.set_value(setpoint, .Real(21.0))?
+    server.set_value(setpoint, .Real(22.0))?
+    assert write_of(server, setpoint, .Real(25.0), .None)? is .None
+    server.add_schedule(ServerSchedule { instance: 1, name: "Pumping", default_value: .Enumerated(1), controls: [ObjectId.new(5, 1)?] })?
+    server.set_time(log_time(8, 0, 1))?
+    server.set_value(ObjectId.new(5, 1)?, .Enumerated(1))?
+    assert shown_records(server, 1) == ["20.0", "22.0", "25.0"]
+    assert shown_records(server, 2) == ["0", "1"]
+}
+
+test "the ring keeps the newest records and counts them all" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    server.set_time(log_time(8, 0, 0))?
+    server.add_trend_log(ServerTrendLog { instance: 1, name: "Modes", object: ObjectId.new(19, 1)?, logging: .Change { increment: 0.0 }, buffer_size: 3 })?
+    for state in [2u64, 3, 1, 2, 3] { server.set_value(ObjectId.new(19, 1)?, .Unsigned(state))? }
+    assert shown_records(server, 1) == ["1", "2", "3"]
+    assert records_held(server, 1) == 3 && total_records(server, 1) == 6
+}
+
+test "sequence numbers start at 1 again after the last" {
+    assert record_number(1) == 1 && record_number(4_294_967_295) == 4_294_967_295 && record_number(4_294_967_296) == 1
+}

@@ -1,0 +1,97 @@
+/// The properties of the Trend Log objects of a server (clause 12.25) and what may be written to them. Pure.
+namespace bacnet
+
+priv const PROPERTY_BUFFER_SIZE: u32 = 126
+priv const PROPERTY_CLIENT_COV_INCREMENT: u32 = 127
+priv const PROPERTY_LOG_DEVICE_OBJECT_PROPERTY: u32 = 132
+priv const PROPERTY_ENABLE: u32 = 133
+priv const PROPERTY_LOG_INTERVAL: u32 = 134
+priv const PROPERTY_STOP_WHEN_FULL: u32 = 144
+priv const PROPERTY_LOGGING_TYPE: u32 = 197
+priv const LOGGING_POLLED: u64 = 0
+priv const LOGGING_CHANGE: u64 = 1
+priv const ERROR_CODE_READ_ACCESS_DENIED: u64 = 27
+
+/// The identifiers of the trend logs.
+priv fn log_ids(state: ServerState) -> Vec<ObjectId> {
+    [log_id(entry.given.instance) for entry in state.logs]
+}
+
+/// The name of the trend log `id`.
+priv fn log_name(state: ServerState, id: ObjectId) -> Option<str> {
+    let .Some(place) = log_place(state, id) else { return .None }
+    .Some(state.logs[place].given.name.clone())
+}
+
+priv fn log_property_numbers(state: ServerState, id: ObjectId) -> Option<PropertyNumbers> {
+    let .Some(place) = log_place(state, id) else { return .None }
+    let required: Vec<u32> = [PROPERTY_OBJECT_IDENTIFIER, PROPERTY_OBJECT_NAME, PROPERTY_OBJECT_TYPE, PROPERTY_STATUS_FLAGS, PROPERTY_EVENT_STATE, PROPERTY_ENABLE, PROPERTY_STOP_WHEN_FULL, PROPERTY_BUFFER_SIZE, PROPERTY_LOG_BUFFER, PROPERTY_RECORD_COUNT, PROPERTY_TOTAL_RECORD_COUNT, PROPERTY_LOGGING_TYPE, PROPERTY_LOG_DEVICE_OBJECT_PROPERTY, PROPERTY_LOG_INTERVAL]
+    let optional: Vec<u32> = if state.logs[place].given.description.is_empty() { [] } else { [PROPERTY_DESCRIPTION] }
+    if state.logs[place].given.logging is .Change { .. } && is_analog_type(state.logs[place].given.object.kind()) { optional.push(PROPERTY_CLIENT_COV_INCREMENT) }
+    .Some(PropertyNumbers { required, optional })
+}
+
+/// A property of a trend log that has it; `.None` for the Property_List and for what it has not.
+priv fn log_reading(state: ServerState, id: ObjectId, property: u32, index: Option<u32>) -> Option<ServerReading> {
+    let .Some(numbers) = log_property_numbers(state, id) else { return .None }
+    if !numbers.required.contains(property) && !numbers.optional.contains(property) { return .None }
+    if index is .Some(_) { return .Some(.Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_NOT_AN_ARRAY_OF_SERVER }) }
+    let .Some(place) = log_place(state, id) else { return .None }
+    let given = state.logs[place].given.clone()
+    let value: Value = match property {
+        PROPERTY_OBJECT_IDENTIFIER => .Object(id)
+        PROPERTY_OBJECT_NAME => .Text(given.name.clone())
+        PROPERTY_DESCRIPTION => .Text(given.description.clone())
+        PROPERTY_OBJECT_TYPE => .Enumerated(TREND_LOG_TYPE.to_u64())
+        PROPERTY_STATUS_FLAGS => server_status_flags(false)
+        PROPERTY_EVENT_STATE => .Enumerated(0)
+        PROPERTY_ENABLE => .Boolean(state.logs[place].enabled)
+        PROPERTY_STOP_WHEN_FULL => .Boolean(given.stop_when_full)
+        PROPERTY_BUFFER_SIZE => .Unsigned(given.buffer_size.to_u64())
+        PROPERTY_RECORD_COUNT => .Unsigned(state.logs[place].records.len())
+        PROPERTY_TOTAL_RECORD_COUNT => .Unsigned(if state.logs[place].total == 0 { 0 } else { record_number(state.logs[place].total).to_u64() })
+        PROPERTY_LOGGING_TYPE => .Enumerated(if given.logging is .Change { .. } { LOGGING_CHANGE } else { LOGGING_POLLED })
+        // in hundredths of a second
+        PROPERTY_LOG_INTERVAL => .Unsigned(match given.logging { .Interval { seconds } => seconds.to_u64() * 100
+            .Change { .. } => 0 })
+        PROPERTY_CLIENT_COV_INCREMENT => .Real(match given.logging { .Change { increment } => increment
+            .Interval { .. } => 0.0 })
+        PROPERTY_LOG_DEVICE_OBJECT_PROPERTY => {
+            let reference = std.bytes.Bytes.new()
+            reference.push_byte(0x0c)
+            reference.push_u32_be(given.object.bits())
+            push_context_number(mut reference, 1, PROPERTY_PRESENT_VALUE)
+            return .Some(.Encoded(std.bytes.Bytes.into_vec(move reference)))
+        }
+        // the records are read with ReadRange
+        _ => return .Some(.Denied { class: ERROR_CLASS_PROPERTY, code: ERROR_CODE_READ_ACCESS_DENIED })
+    }
+    .Some(.Values([value]))
+}
+
+/// A WriteProperty on a trend log from `from`: Enable, or 0 into Record_Count, of a writable log.
+priv fn apply_log_write(mut state: ServerState, from: std.sys.SocketAddr, id: ObjectId, write: ServedWrite) -> Result<(), (u64, u64)> {
+    let .Some(numbers) = log_property_numbers(state, id) else { return .Err((ERROR_CLASS_OBJECT, ERROR_CODE_UNKNOWN_OBJECT)) }
+    let known = write.property == PROPERTY_PROPERTY_LIST || numbers.required.contains(write.property) || numbers.optional.contains(write.property)
+    if !known { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_UNKNOWN_PROPERTY)) }
+    if write.index is .Some(_) && !is_array_property(write.property) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_NOT_AN_ARRAY)) }
+    let .Some(place) = log_place(state, id) else { return .Err((ERROR_CLASS_OBJECT, ERROR_CODE_UNKNOWN_OBJECT)) }
+    if !state.logs[place].given.writable || (write.property != PROPERTY_ENABLE && write.property != PROPERTY_RECORD_COUNT) {
+        return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
+    }
+    if write.values.len() != 1 { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+    let value = write.values[0].clone()
+    if write.property == PROPERTY_ENABLE {
+        let .Boolean(enabled) = value else { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+        match set_log_enabled(mut state, place, enabled) {
+            .Ok(_) => {}
+            .Err(why) => return .Err(why)
+        }
+    } else {
+        let .Unsigned(count) = value else { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+        if count != 0 { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE)) }
+        purge_log(mut state, place)
+    }
+    queue_write(mut state, ServerWrite { object: id, value, priority: .None, present_value: .Null, from })
+    .Ok(())
+}

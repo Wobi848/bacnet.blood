@@ -1,0 +1,99 @@
+/// The properties of a trend log object, and Enable and Record_Count written.
+namespace bacnet
+
+fn one_value(mut client: Client, device: Device, object: ObjectId, property: u32) -> str needs { Wire } fails { std.sys.IoError, Error } {
+    let values = client.read(device, object, property, .None)?
+    assert values.len() == 1
+    values[0].show()
+}
+
+test "a trend log has the properties of clause 12.25" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    let polled = interval_log(1, ObjectId.new(2, 1)?, 10)
+    polled.description = "of the setpoint"
+    server.add_trend_log(polled)?
+    server.add_trend_log(ServerTrendLog { instance: 2, name: "Changes", object: ObjectId.new(2, 1)?, logging: .Change { increment: 0.5 }, buffer_size: 5, stop_when_full: true, enabled: false })?
+    server.set_time(log_time(8, 0, 0))?
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        let shown: Vec<str> = []
+        for property in [77u32, 79, 133, 144, 126, 141, 145, 197, 134, 28] { shown.push(one_value(mut client, device, log_of(1), property)?) }
+        assert shown == ["Log 1", "20", "true", "false", "10", "1", "1", "0", "6000", "of the setpoint"]
+        let changes: Vec<str> = []
+        for property in [133u32, 144, 126, 141, 145, 197, 134, 127] { changes.push(one_value(mut client, device, log_of(2), property)?) }
+        assert changes == ["false", "true", "5", "0", "0", "1", "0", "0.5"]
+        let reference = client.read(device, log_of(1), 132, .None)?
+        assert reference.len() == 2
+        assert is_read_refused(mut client, device, log_of(1), PROPERTY_LOG_BUFFER, .None)?
+        assert is_read_refused(mut client, device, log_of(1), 127, .None)?
+        assert is_read_refused(mut client, device, log_of(1), 133, .Some(1))?
+        assert client.read(device, log_of(1), PROPERTY_PROPERTY_LIST, .None)?.len() == 12
+    }
+}
+
+fn is_read_refused(mut client: Client, device: Device, object: ObjectId, property: u32, index: Option<u32>) -> bool needs { Wire } fails { std.sys.IoError, Error } {
+    try {
+        let _ = client.read(device, object, property, index)?
+        false
+    } catch {
+        Error.Device { .. } => true
+        _ => ?
+    }
+}
+
+/// The class and code of the answer to a write of `value` into a property of log 1.
+fn write_of_log(server: Server, property: u32, value: Value) -> Option<(u64, u64)> fails { BadMessage } {
+    answered_with(server, write_request(log_of(1), property, .None, [value.clone()], .None).view_of())?
+}
+
+test "a trend log that is not writable refuses every write" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    server.add_trend_log(interval_log(1, ObjectId.new(2, 1)?, 10))?
+    server.set_time(log_time(8, 0, 0))?
+    assert write_of_log(server, 133, .Boolean(false))? == .Some((2, 40))
+    assert write_of_log(server, 141, .Unsigned(0))? == .Some((2, 40))
+    assert records_held(server, 1) == 1 && taken(server) is .None
+}
+
+test "Enable and Record_Count of a writable log are written and told to the program; anything else changes nothing" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    let log = interval_log(1, ObjectId.new(2, 1)?, 10)
+    log.writable = true
+    server.add_trend_log(log)?
+    server.set_time(log_time(8, 0, 0))?
+    assert write_of_log(server, 133, .Unsigned(0))? == .Some((2, 9))
+    assert write_of_log(server, 141, .Unsigned(1))? == .Some((2, 37))
+    assert write_of_log(server, 126, .Unsigned(100))? == .Some((2, 40))
+    assert write_of_log(server, 85, .Real(1.0))? == .Some((2, 32))
+    assert records_held(server, 1) == 1 && taken(server) is .None
+    assert write_of_log(server, 133, .Boolean(false))? is .None
+    assert shown_records(server, 1) == ["20.0", "disabled"]
+    let write = taken(server)
+    assert write is .Some(told) && told.object == log_of(1) && told.value is .Boolean(false) && told.present_value is .Null
+    // the same again records nothing
+    assert write_of_log(server, 133, .Boolean(false))? is .None
+    assert records_held(server, 1) == 2
+    assert write_of_log(server, 133, .Boolean(true))? is .None
+    assert shown_records(server, 1) == ["20.0", "disabled", "enabled", "20.0"]
+    assert write_of_log(server, 141, .Unsigned(0))? is .None
+    assert shown_records(server, 1) == ["purged"]
+    assert total_records(server, 1) == 5
+}
+
+test "a full log that stops is not enabled again until it is emptied" {
+    let server = logged_server()?
+    defer Server.close(move server)
+    let log = ServerTrendLog { instance: 1, name: "Changes", object: ObjectId.new(2, 1)?, logging: .Change { increment: 0.0 }, buffer_size: 3, stop_when_full: true, writable: true }
+    server.set_time(log_time(8, 0, 0))?
+    server.add_trend_log(log)?
+    for step in 0..5u64 { server.set_value(ObjectId.new(2, 1)?, .Real(21.0 + step.to_f64().to_f32()))? }
+    assert shown_records(server, 1) == ["20.0", "21.0", "disabled"]
+    assert write_of_log(server, 133, .Boolean(true))? == .Some((1, 75))
+    assert write_of_log(server, 141, .Unsigned(0))? is .None
+    assert write_of_log(server, 133, .Boolean(true))? is .None
+    assert shown_records(server, 1) == ["purged", "enabled", "disabled"]
+}

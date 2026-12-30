@@ -25,7 +25,9 @@ pub fn Server.set_time(server: Server, moment: DateTime) -> Vec<ServerScheduleWr
     if date_of_moment(moment) is .None { fail Error.OutOfRange }
     std.sync.Shared.with_mutex<ServerState, Vec<ServerScheduleWrite>>(server.state) { mut state =>
         state.clock = .Some(moment)
-        run_schedules(mut state, moment)
+        let written = run_schedules(mut state, moment)
+        sample_logs(mut state)
+        written
     }
 }
 
@@ -67,6 +69,7 @@ priv fn schedule_write(mut state: ServerState, given: ServerSchedule, controlled
     }
     let present_value = commanded_value(state.objects[place].present_value.clone(), state.commands[place].clone())
     evaluate_object(mut state, place, .None)
+    log_change(mut state, place)
     .Some(ServerScheduleWrite { schedule: schedule_id(given.instance), object: controlled, value: value.clone(), priority, present_value })
 }
 
