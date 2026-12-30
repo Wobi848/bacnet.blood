@@ -1,6 +1,6 @@
 # bacnet.blood: concept and roadmap
 
-Status: 0.4.1 is the newest version, [0.4.0](#040-mstp-files-managing-a-device) with two faults fixed. Next is [0.5.0](#050-being-a-device).
+Status: [0.5.0](#050-being-a-device) is the newest version. Next is [0.6.0](#060-ipv6).
 
 ## Goal
 
@@ -49,7 +49,7 @@ and cannot do, and a review found nothing open. Dates are not promised; the orde
 | 0.2.0 | Writing, COV, alarms, logs, schedules, setting the time, names, `bacnet.Fake` | done |
 | **0.3.0 Reach and follow** | an independent router in the tests; finding the router of a device; COV of one property; COV in `Fake` | done |
 | **0.4.0 MS/TP, files, managing a device** | devices on an RS-485 trunk; reading and writing files; restart, silencing, backup and restore, creating and deleting objects, single list elements | done; [open points](#040-mstp-files-managing-a-device) |
-| **0.5.0 Being a device** | offering values of one's own to the network: found, read, written where allowed, followed | done, not released |
+| **0.5.0 Being a device** | offering values of one's own to the network: found, read, written where allowed, followed | done; [open points](#050-being-a-device) |
 | 0.6.0 IPv6 | BACnet/IPv6 (annex U) | planned |
 | 1.0.0 | a stable public interface | a long way off: only when everything is finished and tested ([conditions](#before-100)) |
 

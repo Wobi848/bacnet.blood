@@ -4,6 +4,13 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.5.0 - being a device
+
+A program can now offer a BACnet device of its own, beside being a client. Pre-alpha: checked against simulators and bacnet-stack,
+never on real equipment. No public name of 0.4.1 was renamed or removed, and no signature changed.
+
 ### New
 
 - **A program can be a BACnet device** ([being a device](docs/device.md)) that others find, read, write and follow: `Server` with

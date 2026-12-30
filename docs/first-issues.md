@@ -1,6 +1,6 @@
 # First issues
 
-Ideas for people who want to start. Each is something that is open in the code of 0.4.0 (look again before you start). None of
+Ideas for people who want to start. Each is something that is open in the code of 0.5.0 (look again before you start). None of
 them writes to a real device. Each is an issue on GitHub with the same number: say there that you take it before you begin, and read
 [CONTRIBUTING.md](../CONTRIBUTING.md) for the rules.
 
