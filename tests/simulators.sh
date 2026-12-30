@@ -31,6 +31,8 @@
 #   tests/serving.sh   the device of this library (examples/device) found and read by bacnetio, bacnet_reader and,
 #                      when they are built, the client programs of bacnet-stack
 #
+#   tests/report.sh    bacnet_reader report against the plant and bacserv: only reads on the wire, no names in the report
+#
 #   tests/mstp.sh      MS/TP over pseudo-terminals: bacnetio's simulated_mstp (also with bacnet_reader --mstp), and the
 #                      programs of bacnet-stack when they are built (optional)
 #
@@ -72,7 +74,7 @@ stop_parts() {
 trap stop_parts EXIT
 trap 'exit 130' INT TERM HUP
 
-parts=(devices subnets routers writes logs cov alarms schedules clock files managing backup serving mstp ipv6)
+parts=(devices subnets routers writes logs cov alarms schedules clock files managing backup serving report mstp ipv6)
 for part in "${parts[@]}"; do
     "$root/tests/$part.sh" >"$log_dir/$part.log" 2>&1 &
     part_pids+=("$!")

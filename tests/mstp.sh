@@ -19,6 +19,7 @@
 #   reader   bacnet_reader (examples/reader) with --mstp as station 6: scan, read compared with bacnetio, a write
 #            only with --yes and its release, watch ended by Ctrl-C; a wrong port, a trunk without anyone and a
 #            taken address end with a plain error; so does a port that goes away during a watch
+#   report   bacnet_reader report over the trunk: every step, no name in it, and Ctrl-C ends it with what it has
 #
 # The parts run at the same time, each with its own simulator. Everything runs in a network namespace of its own.
 #
@@ -255,6 +256,22 @@ part_reader() {
     echo "ok: a wrong port, an empty trunk and a taken address end with one plain sentence"
 }
 
+part_report() {
+    start_simulator report
+    local theirs status=0
+    theirs=$(reference report "Analog input")
+    on_trunk report 5 --pause 20
+    printf '%s\n' "$found" >"$work/report.txt"
+    grep -q "over MS/TP" "$work/report.txt" && grep -q "^identify: ok" "$work/report.txt" && grep -q " 0 failed" "$work/report.txt" \
+        || fail "report --mstp shows: $found"
+    ! grep -qF -- "${theirs%	*}" "$work/report.txt" && ! grep -q "2005" "$work/report.txt" || fail "the report names the device: $found"
+    echo "ok: report --mstp goes through every step, without names"
+
+    timeout -k 10 -s INT 4 "$reader" report 5 --pause 1000 --mstp "$simulated" --baud "$speed" --station 6 >"$work/report.stopped" 2>"$work/report.err" || status=$?
+    grep -q "stopped: interrupted by Ctrl-C" "$work/report.stopped" || fail "Ctrl-C did not end report with what it has (status $status): $(cat "$work/report.stopped" "$work/report.err")"
+    echo "ok: Ctrl-C ends report --mstp with what is known so far"
+}
+
 part_reader_unplug() {
     start_simulator reader_unplug
     set_other_side
@@ -353,7 +370,7 @@ others_at() {
     echo "ok: mstpcap records the three stations and no bad frame at $speed baud"
 }
 
-parts=(values pause echo unplug speeds reader reader_unplug others)
+parts=(values pause echo unplug speeds reader reader_unplug report others)
 part_pids=()
 for part in "${parts[@]}"; do
     (
