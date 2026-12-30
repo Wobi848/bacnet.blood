@@ -18,7 +18,7 @@
 > library. It has been checked only against simulators and bacnet-stack, **never on real equipment**. Do not point
 > it at a building you depend on.
 >
-> Built and tested with Blood 0.0.26, which the repository pins.
+> Built and tested with Blood 0.0.28, which the repository pins.
 
 What you get, from a simulated small building (shortened: the columns are aligned, and some lines and the last column, the value in words, are left out):
 
@@ -71,7 +71,7 @@ programming language that asks them: it searches for devices, reads from them an
 
 ## Get started
 
-You need Blood 0.0.26 and, to try it, a device or a simulator (never a plant you depend on). In your `package.blood`
+You need Blood 0.0.28 and, to try it, a device or a simulator (never a plant you depend on). In your `package.blood`
 (`blood pkg add` prints the dependency line; [docs/install.md](docs/install.md) has the details):
 
 ```text

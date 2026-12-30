@@ -12,6 +12,10 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 - `bacnet_mstp` can be added from a repository of its own, [bacnet-mstp.blood](https://github.com/Wobi848/bacnet-mstp.blood), without a clone of this one
   ([page](docs/mstp.md#using-it)).
 
+### Changed
+
+- Built and checked with Blood 0.0.28 (was 0.0.26).
+
 ## 0.7.0 - the example program over MS/TP
 
 The library `bacnet` is that of 0.6.0; what is new is in the example program and in `bacnet_mstp`. Pre-alpha: checked against
