@@ -4,7 +4,10 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
-Nothing yet.
+### New
+
+- `bacnet_mstp` can be added from a repository of its own, [bacnet-mstp.blood](https://github.com/Wobi848/bacnet-mstp.blood), without a clone of this one
+  ([page](docs/mstp.md#using-it)).
 
 ## 0.7.0 - the example program over MS/TP
 
