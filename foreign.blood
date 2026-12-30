@@ -45,13 +45,16 @@ pub fn Registration.is_due(registration: Registration) -> bool needs { Wire } {
 
 /// Registers this host as a foreign device with the BBMD at `bbmd` for `time_to_live` seconds (1 to 65,535),
 /// and waits for its answer as `Client.options` say. `own` is this host's address as the BBMD sees it
-/// (after a NAT, the address outside); it names the entry that `Client.unregister` deletes. It fails with
-/// `Error.OutOfRange` for a time to live of 0 or an `own` that is not IPv4 (nothing is sent), with
+/// (after a NAT, the address outside); it names the entry that `Client.unregister` deletes. Over IPv6 (`Wire.Udp6`,
+/// annex U) no BBMD was ever tried: that rests on tests in memory. It fails with `Error.OutOfRange` for a time to
+/// live of 0, for an `own` and a `bbmd` that are not of the same family, and over IPv6 unless each is the address of
+/// one host, not a group, `::` or IPv4-mapped, nor a link-local one without its interface (nothing is sent), with
 /// `Error.BbmdRefused` when the BBMD says no (`RESULT_REGISTER_REFUSED`: it takes no foreign devices, or its
 /// table is full) and with `Error.NoAnswer` when it does not answer. A BVLC-Result counts only when it
 /// comes from `bbmd`.
 pub fn Client.register_foreign_device(mut client: Client, own: std.sys.SocketAddr, bbmd: std.sys.SocketAddr, time_to_live: u16) -> Registration needs { Wire } fails { std.sys.IoError, Error } {
-    if time_to_live == 0 || !own.is_v4() { fail Error.OutOfRange }
+    let fits = if own.is_v4() { bbmd.is_v4() } else { is_one_host6(own) && is_one_host6(bbmd) }
+    if time_to_live == 0 || !fits { fail Error.OutOfRange }
     let registered_at = Wire.now()
     let _ = client.ask_bbmd(bbmd, register_foreign_device(time_to_live).view_of(), .Registered)?
     Registration { bbmd, own, time_to_live, registered_at, forgotten: false }
@@ -71,13 +74,15 @@ pub fn Client.keep_registered(mut client: Client, mut registration: Registration
 /// when the program is finished. It fails with `Error.BbmdRefused` (`RESULT_DELETE_ENTRY_REFUSED`) when the BBMD
 /// does not delete the entry, also when it has none (it ran out); after that no search through the BBMD works.
 pub fn Client.unregister(mut client: Client, registration: Registration) needs { Wire } fails { std.sys.IoError, Error } {
-    let _ = client.ask_bbmd(registration.bbmd, delete_foreign_entry(registration.own)?.view_of(), .Deleted)?
+    let _ = client.ask_bbmd(registration.bbmd, delete_foreign_entry(registration.own).view_of(), .Deleted)?
 }
 
 /// The Broadcast Distribution Table of the BBMD at `bbmd`, for diagnosis. It is only read; this library
 /// never writes it. A BBMD may keep its table to itself: `Error.BbmdRefused` with
-/// `RESULT_READ_BROADCAST_TABLE_REFUSED`.
+/// `RESULT_READ_BROADCAST_TABLE_REFUSED`. BACnet/IPv6 has no such table: for an IPv6 `bbmd` it fails with
+/// `Error.OutOfRange` and sends nothing.
 pub fn Client.read_broadcast_table(mut client: Client, bbmd: std.sys.SocketAddr) -> Vec<BroadcastEntry> needs { Wire } fails { std.sys.IoError, Error } {
+    if bbmd.is_v6() { fail Error.OutOfRange }
     match client.ask_bbmd(bbmd, read_broadcast_table().view_of(), .BroadcastTable)? {
         .BroadcastTable { entries } => entries
         _ => []
@@ -85,8 +90,10 @@ pub fn Client.read_broadcast_table(mut client: Client, bbmd: std.sys.SocketAddr)
 }
 
 /// The Foreign Device Table of the BBMD at `bbmd`, for diagnosis (`Error.BbmdRefused` with
-/// `RESULT_READ_FOREIGN_TABLE_REFUSED` when the BBMD keeps it to itself).
+/// `RESULT_READ_FOREIGN_TABLE_REFUSED` when the BBMD keeps it to itself). For an IPv6 `bbmd`, which has no such
+/// table, `Error.OutOfRange` and nothing is sent.
 pub fn Client.read_foreign_table(mut client: Client, bbmd: std.sys.SocketAddr) -> Vec<ForeignEntry> needs { Wire } fails { std.sys.IoError, Error } {
+    if bbmd.is_v6() { fail Error.OutOfRange }
     match client.ask_bbmd(bbmd, read_foreign_table().view_of(), .ForeignTable)? {
         .ForeignTable { entries } => entries
         _ => []

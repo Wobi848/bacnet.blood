@@ -1,16 +1,13 @@
 /// The `read` command: the objects of a device, with their names and present values, and the value in words.
 namespace bacnet_reader
 
-priv fn list_objects(address: str, bind: str, port: u16, batch: Option<u64>, one_by_one: bool, max_apdu: Option<u64>) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        if max_apdu is .Some(octets) { client.options.max_apdu = octets }
-        let device = client.identify(target)?
-        let count = if one_by_one { list_one_by_one(mut client, device)? } else { list_in_few_requests(mut client, device, batch ?? bacnet.OBJECTS_PER_REQUEST)? }
-        std.sys.Stdio.eprintln("$count object(s) in device ${device.id.instance()}")
-    }
+priv fn list_objects(address: str, port: u16, batch: Option<u64>, one_by_one: bool, max_apdu: Option<u64>) needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let target = address_of(address, port)?
+    let client = bacnet.Client.new()
+    if max_apdu is .Some(octets) { client.options.max_apdu = octets }
+    let device = client.identify(target)?
+    let count = if one_by_one { list_one_by_one(mut client, device)? } else { list_in_few_requests(mut client, device, batch ?? bacnet.OBJECTS_PER_REQUEST)? }
+    std.sys.Stdio.eprintln("$count object(s) in device ${device.id.instance()}")
 }
 
 /// The object list in one read or, when the device cannot give that, many indexes at a time, with its

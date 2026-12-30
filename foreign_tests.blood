@@ -187,10 +187,10 @@ test "a silent BBMD ends with no answer after every attempt" {
     }
 }
 
-test "a time to live of 0 and an address that is not IPv4 are refused, and nothing is sent" {
+test "a time to live of 0 and a group of IPv6 as the own address are refused, and nothing is sent" {
     let log = sent_nothing()
     let failures = provide { Wire.MemoryBbmd(.Accepts), Wire.Recorded(log) } {
-        (register_failure(own_address(), 0), register_failure(std.sys.SocketAddr.localhost_v6(47808), TTL_SECONDS))
+        (register_failure(own_address(), 0), register_failure(std.sys.SocketAddr.v6(SITE_LOCAL_GROUP, 47808), TTL_SECONDS))
     }
     assert failures.0 == .Some(Error.OutOfRange) && failures.1 == .Some(Error.OutOfRange)
     assert frames_sent(move log).len() == 0

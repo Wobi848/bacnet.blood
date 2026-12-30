@@ -52,19 +52,16 @@ priv fn list_remarks(list: bacnet.AlarmList) -> Vec<str> {
 }
 
 /// Reads the alarms of the device at `address` and writes a line for each.
-priv fn show_alarms(address: str, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let device = client.identify(target)?
-        let list = client.read_alarms(device)?
-        for alarm in list.entries {
-            let name = name_or_empty(mut client, device, alarm.object)
-            write_row(alarm_row(alarm, name))?
-        }
-        for remark in list_remarks(list) { std.sys.Stdio.eprintln("bacnet_reader: $remark") }
-        std.sys.Stdio.eprintln("${list.entries.len()} object(s) in an alarm or with an alarm to acknowledge")
-        0
+priv fn show_alarms(address: str, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+    let target = address_of(address, port)?
+    let client = bacnet.Client.new()
+    let device = client.identify(target)?
+    let list = client.read_alarms(device)?
+    for alarm in list.entries {
+        let name = name_or_empty(mut client, device, alarm.object)
+        write_row(alarm_row(alarm, name))?
     }
+    for remark in list_remarks(list) { std.sys.Stdio.eprintln("bacnet_reader: $remark") }
+    std.sys.Stdio.eprintln("${list.entries.len()} object(s) in an alarm or with an alarm to acknowledge")
+    0
 }

@@ -61,15 +61,31 @@ priv fn fits_apdu_octets(octets: u64, limit: u64) -> bool {
     CONFIRMED_HEADER_OCTETS + octets <= limit
 }
 
+/// Whether `address` is of IPv6 and can be that of one host: not a group (ff00::/8), not the unspecified address (::)
+/// nor another of ::/96 but the loopback, not an IPv4-mapped one (::ffff:0:0/96), which is the address of an IPv4 host
+/// and has no frame of BACnet/IPv6, and not a link-local one without its interface: its answers come with one.
+priv fn is_one_host6(address: std.sys.SocketAddr) -> bool {
+    let .V6 { ip, .. } = address else { return false }
+    let is_group = ip.hi >> 56 == 0xff
+    let is_special = ip.hi == 0 && ip.lo >> 32 == 0 && ip.lo != 1
+    let is_mapped = ip.hi == 0 && ip.lo >> 32 == 0xffff
+    let is_without_interface = is_link_local(address) && address.scope_id() == 0
+    !(is_group || is_special || is_mapped || is_without_interface)
+}
+
 /// Whether a write can go to this device and this object, and to nothing but one: not to the wildcard device
-/// (which every device would take for itself), not to a broadcast, a multicast or an unspecified address, not to
-/// every network or to a whole network behind a router. A directed broadcast of a subnet looks like any other
-/// address, because the mask is not known here: the caller names a device.
+/// (which every device would take for itself), not to a broadcast, a multicast or an unspecified address (nor, of
+/// IPv6, an IPv4-mapped one), not to every network or to a whole network behind a router. A directed broadcast of a
+/// subnet of IPv4 looks like any other address, because the mask is not known here: the caller names a device.
 priv fn check_write_target(device: Device, object: ObjectId) fails { Error } {
     if object == ANY_DEVICE { fail Error.OutOfRange }
-    let .V4(ip) = device.address.ip() else { fail Error.OutOfRange }
-    let first = std.sys.Ipv4Addr.octets(ip)[0]
-    let is_group = first >= FIRST_MULTICAST_OCTET && first <= LAST_MULTICAST_OCTET
-    if ip.bits() == ALL_ONES || ip == std.sys.Ipv4Addr.UNSPECIFIED || is_group { fail Error.OutOfRange }
+    match device.address.ip() {
+        .V4(ip) => {
+            let first = std.sys.Ipv4Addr.octets(ip)[0]
+            let is_group = first >= FIRST_MULTICAST_OCTET && first <= LAST_MULTICAST_OCTET
+            if ip.bits() == ALL_ONES || ip == std.sys.Ipv4Addr.UNSPECIFIED || is_group { fail Error.OutOfRange }
+        }
+        .V6(_) => { if !is_one_host6(device.address) { fail Error.OutOfRange } }
+    }
     if device.station is .Some(station) && (station.network == ALL_NETWORKS || station.address.is_empty()) { fail Error.OutOfRange }
 }

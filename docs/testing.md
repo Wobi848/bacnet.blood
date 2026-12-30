@@ -67,7 +67,7 @@ does not use it.
 tests/simulators.sh
 ```
 
-builds the examples `bacnet_reader`, `mstp_check`, `ipv6_check` and `bacnet_device`, then runs fifteen parts side by side, each in a network namespace of its own
+builds the examples `bacnet_reader`, `mstp_check` and `bacnet_device`, then runs fifteen parts side by side, each in a network namespace of its own
 (`unshare -Urn`, so nothing reaches a real network): `tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`, `tests/serving.sh`, `tests/mstp.sh` and `tests/ipv6.sh`. `tests/serving.sh` turns it round: the
 device of `examples/device` is found, read, written and followed by bacnetio (which has no COV on its command line), by
 `bacnet_reader` and by the client programs of bacnet-stack. It takes
@@ -103,7 +103,7 @@ no other machine:
 | `BACNET_READER` | `bacnet_reader` in the repository | the built example (`tests/simulators.sh` builds it and sets this itself) |
 
 The defaults are set once, in `tests/lib.sh`. Each part can also be run alone once `bacnet_reader` is built
-(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`; `tests/mstp.sh` once `mstp_check` is built, `tests/ipv6.sh` once `ipv6_check` is built too).
+(`tests/devices.sh`, `tests/subnets.sh`, `tests/routers.sh`, `tests/writes.sh`, `tests/logs.sh`, `tests/cov.sh`, `tests/alarms.sh`, `tests/schedules.sh`, `tests/clock.sh`, `tests/files.sh`, `tests/managing.sh`, `tests/backup.sh`; `tests/mstp.sh` once `mstp_check` is built, `tests/ipv6.sh` once `bacnet_reader` is built).
 
 ### The router program
 
@@ -123,9 +123,10 @@ of its own.
 
 ## What the parts check
 
-`tests/ipv6.sh` searches the group of the site and reads the server of bacnet-stack over BACnet/IPv6, by its global and
-its link-local address, with `examples/ipv6_check` (the reader takes no IPv6 address yet), and compares the objects with
-what `bacnet_reader` reads from the same server over IPv4; an address without a device must end ([IPv6](ipv6.md)).
+`tests/ipv6.sh` runs `bacnet_reader` over BACnet/IPv6 against the server of bacnet-stack: it searches the group of the
+site, reads by the global and the link-local address and compares the objects with what is read from the same server over
+IPv4, writes and releases, takes a notification and asks to register as a foreign device (refused); an address without a
+device must end ([IPv6](ipv6.md)).
 
 `tests/routers.sh` puts the router program of bacnet-stack 1.8.0 between `bacnet_reader` (network 1) and the server of
 bacnet-stack (device 3005, network 2), with no IP route between the two. It checks that `routers` lists the router with

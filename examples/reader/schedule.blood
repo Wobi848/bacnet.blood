@@ -134,7 +134,7 @@ priv fn read_calendars(mut client: bacnet.Client, device: bacnet.Device, schedul
 
 /// Reads the Schedule `object` of the device at `address` and writes it; the value is that at `at` or, without it, at the
 /// device's own clock. For a Calendar it writes the dates. Nothing is written to the device.
-priv fn show_schedule(address: str, object: str, at: Option<str>, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn show_schedule(address: str, object: str, at: Option<str>, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     let .Some(schedule_id) = bacnet.ObjectId.parse(object) else { return complain("the object is TYPE,INSTANCE, for example schedule,1 or 17,1 (or calendar,1)") }
     if schedule_id.kind() != SCHEDULE_OBJECT_TYPE && schedule_id.kind() != CALENDAR_OBJECT_TYPE { return complain("the object is a schedule (schedule,1 or 17,1) or a calendar (calendar,1 or 6,1)") }
     let chosen: Option<bacnet.DateTime> = .None
@@ -142,20 +142,17 @@ priv fn show_schedule(address: str, object: str, at: Option<str>, bind: str, por
         let .Some(moment) = moment_of(text) else { return complain("--at is a date and a time of the device, for example \"2026-11-02 06:00\"") }
         chosen = .Some(moment)
     }
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let device = client.identify(target)?
-        if schedule_id.kind() == CALENDAR_OBJECT_TYPE { return show_calendar(mut client, device, schedule_id)? }
-        let reading = client.read_schedule(device, schedule_id)?
-        for line in schedule_lines(reading.schedule) { write_line(line)? }
-        for problem in reading.problems { std.sys.Stdio.eprintln("bacnet_reader: ${bacnet.printable_text(problem.show())}") }
-        let moment = if chosen is .Some(given) { given } else { client.read_local_time(device)? }
-        let now = reading.schedule.value_at(read_calendars(mut client, device, reading.schedule), moment)
-        write_line("value at ${moment.show()}: ${now.show()}")?
-        0
-    }
+    let target = address_of(address, port)?
+    let client = bacnet.Client.new()
+    let device = client.identify(target)?
+    if schedule_id.kind() == CALENDAR_OBJECT_TYPE { return show_calendar(mut client, device, schedule_id)? }
+    let reading = client.read_schedule(device, schedule_id)?
+    for line in schedule_lines(reading.schedule) { write_line(line)? }
+    for problem in reading.problems { std.sys.Stdio.eprintln("bacnet_reader: ${bacnet.printable_text(problem.show())}") }
+    let moment = if chosen is .Some(given) { given } else { client.read_local_time(device)? }
+    let now = reading.schedule.value_at(read_calendars(mut client, device, reading.schedule), moment)
+    write_line("value at ${moment.show()}: ${now.show()}")?
+    0
 }
 
 priv fn show_calendar(mut client: bacnet.Client, device: bacnet.Device, object: bacnet.ObjectId) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, bacnet.Error } {

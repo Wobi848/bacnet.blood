@@ -36,6 +36,9 @@ fn find_devices_through_a_bbmd(mut client: bacnet.Client, own: std.sys.SocketAdd
 }
 ```
 
+- Over [IPv6](ipv6.md#writing-and-foreign-devices) the same calls work with `Wire.Udp6`; `own` and `bbmd` are then each the address
+  of one host (no group, `::` or IPv4-mapped one), never one of IPv4 and one of IPv6, and the two tables do not exist (`Error.OutOfRange`). This is checked
+  in memory only: no IPv6 BBMD was ever tried.
 - `register_foreign_device(own, bbmd, time_to_live)` asks the BBMD to forward broadcasts to `own`, which is this
   host's address **as the BBMD sees it** (after a NAT, the outside address). A time to live is 1 to 65,535 seconds.
   The BBMD may refuse (`Error.BbmdRefused { code: RESULT_REGISTER_REFUSED }`: it takes no foreign devices, or its table is

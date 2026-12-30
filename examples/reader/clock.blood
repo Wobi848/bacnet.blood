@@ -31,40 +31,37 @@ priv fn clock_text(mut client: bacnet.Client, device: bacnet.Device) -> str need
 }
 
 /// The `clock` command; returns the exit code.
-priv fn show_or_set_clock(address: str, local: Option<str>, utc: Option<str>, yes: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
+priv fn show_or_set_clock(address: str, local: Option<str>, utc: Option<str>, yes: bool, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error } {
     try {
-        carry_out_clock(setting_of(local, utc)?, address, yes, bind, port)?
+        carry_out_clock(setting_of(local, utc)?, address, yes, port)?
     } catch {
         Refusal { reason } => complain(reason)
         _ => ?
     }
 }
 
-priv fn carry_out_clock(setting: Option<Setting>, address: str, yes: bool, bind: str, port: u16) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
-    let target = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(address)?, port)
-    let own = std.sys.Ipv4Addr.parse(bind)?
-    provide { bacnet.Wire.Udp(own, port, .Unheard) } {
-        let client = bacnet.Client.new()
-        let device = client.identify(target)?
-        let before = clock_text(mut client, device)
-        let .Some(wanted) = setting else {
-            write_row(["clock", before])?
-            return 0
-        }
-        write_row(["will send", if wanted.utc { "utc" } else { "local" }, wanted.moment.show()])?
-        if !yes {
-            std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to send it")
-            return 0
-        }
-        write_row(["before", before])?
-        try {
-            let _ = if wanted.utc { bacnet.send_utc_time(device, wanted.moment)? } else { bacnet.send_local_time(device, wanted.moment)? }
-        } catch {
-            bacnet.Error.OutOfRange => fail Refusal { reason: "the address is not one device" }
-            _ => ?
-        }
-        write_row(["sent", "this service has no answer: the clock read back below says whether the device took it"])?
-        write_row(["after", clock_text(mut client, device)])?
-        0
+priv fn carry_out_clock(setting: Option<Setting>, address: str, yes: bool, port: u16) -> u8 needs { std.sys.Stdio, bacnet.Wire } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal } {
+    let target = address_of(address, port)?
+    let client = bacnet.Client.new()
+    let device = client.identify(target)?
+    let before = clock_text(mut client, device)
+    let .Some(wanted) = setting else {
+        write_row(["clock", before])?
+        return 0
     }
+    write_row(["will send", if wanted.utc { "utc" } else { "local" }, wanted.moment.show()])?
+    if !yes {
+        std.sys.Stdio.eprintln("bacnet_reader: nothing was sent; add --yes to send it")
+        return 0
+    }
+    write_row(["before", before])?
+    try {
+        let _ = if wanted.utc { bacnet.send_utc_time(device, wanted.moment)? } else { bacnet.send_local_time(device, wanted.moment)? }
+    } catch {
+        bacnet.Error.OutOfRange => fail Refusal { reason: "the address is not one device" }
+        _ => ?
+    }
+    write_row(["sent", "this service has no answer: the clock read back below says whether the device took it"])?
+    write_row(["after", clock_text(mut client, device)])?
+    0
 }

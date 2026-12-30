@@ -1,0 +1,72 @@
+namespace bacnet_reader
+
+fn address_shown(text: str) -> str {
+    try {
+        let address = address_of(text, 47808)?
+        "${host_text(address)} ${address.port()}"
+    } catch {
+        std.Malformed { .. } => "no"
+    }
+}
+
+fn port_shown(text: str) -> str {
+    try {
+        let address = address_and_port(text, 47808)?
+        "${host_text(address)} ${address.port()}"
+    } catch {
+        std.Malformed { .. } => "no"
+    }
+}
+
+fn own(bind: str, target: str) -> str {
+    try {
+        let address = own_of(bind, address_of(target, 47808)?, 47808)?
+        host_text(address)
+    } catch {
+        std.Malformed { .. } => "no"
+        Refusal { reason } => reason
+    }
+}
+
+test "an address is one of IPv4, or of IPv6 with the number of the interface" {
+    assert address_shown("10.0.0.7") == "10.0.0.7 47808"
+    assert address_shown("fd00::7") == "fd00::7 47808"
+    assert address_shown("fe80::7%3") == "fe80::7%3 47808"
+    assert address_shown("ff02::bac0%12") == "ff02::bac0%12 47808"
+    assert address_of("fe80::7%3", 1)?.scope_id() == 3
+}
+
+test "an address that cannot be read is refused" {
+    let texts: Vec<str> = ["", "10.0.0", "10.0.0.7%3", "fe80::7%", "fe80::7%eth0", "fe80::7%0", "fe80::7%4294967296", "fe80::7%3%4", "host"]
+    for text in texts { assert address_shown(text) == "no" }
+}
+
+test "an address with a port puts an IPv6 one in brackets" {
+    assert port_shown("10.0.0.7") == "10.0.0.7 47808"
+    assert port_shown("10.0.0.7:47809") == "10.0.0.7 47809"
+    assert port_shown("fd00::7") == "fd00::7 47808"
+    assert port_shown("[fd00::7]:47809") == "fd00::7 47809"
+    assert port_shown("[fe80::7%2]:47809") == "fe80::7%2 47809"
+    let wrong: Vec<str> = ["[fd00::7]", "[fd00::7]:", "[fd00::7]:65536", "[10.0.0.7]:47809"]
+    for text in wrong { assert port_shown(text) == "no" }
+}
+
+test "the own address is of the family of the other one, and all of them when none is named" {
+    assert own("0.0.0.0", "10.0.0.7") == "0.0.0.0"
+    assert own("10.0.0.2", "10.0.0.7") == "10.0.0.2"
+    assert own("0.0.0.0", "fd00::7") == "::"
+    assert own("fd00::2", "fd00::7") == "fd00::2"
+    assert own("fe80::2%3", "fe80::7%3") == "fe80::2%3"
+    assert own("10.0.0.2", "fd00::7").starts_with("--bind and the address")
+    assert own("fd00::2", "10.0.0.7").starts_with("--bind and the address")
+}
+
+test "a link-local address needs its interface, and no other one takes one" {
+    assert own("0.0.0.0", "fe80::7").starts_with("a link-local address needs")
+    assert own("0.0.0.0", "ff02::bac0").starts_with("a link-local address needs")
+    assert own("0.0.0.0", "ff12::bac0").starts_with("a link-local address needs")
+    assert own("0.0.0.0", "ff12::bac0%2") == "::"
+    assert own("0.0.0.0", "ff05::bac0") == "::"
+    assert own("fe80::2", "fe80::7%3").starts_with("a link-local address needs")
+    assert own("0.0.0.0", "fd00::7%3").starts_with("only a link-local address")
+}

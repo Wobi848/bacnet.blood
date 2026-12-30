@@ -1,7 +1,7 @@
 # BACnet/IPv6: the plan for 0.6.0
 
-Part of the [roadmap](roadmap.md#060-ipv6). A design; of it, the frames (task 2, `bvlc6.blood`) and the layer
-`Wire.Udp6` (task 3, [IPv6](ipv6.md)) are built. BACnet/IPv6 is annex U of ASHRAE 135; what is said here about its frames is to be checked against the
+Part of the [roadmap](roadmap.md#060-ipv6). A design; tasks 1 to 6 of it are built
+([IPv6](ipv6.md)). BACnet/IPv6 is annex U of ASHRAE 135; what is said here about its frames is to be checked against the
 standard by whoever writes the code.
 
 ## The shape: a second layer, the same frames inside
@@ -84,17 +84,17 @@ would also work and is not planned.
 The socket is bound with `set_v6_only`, so it is apart from an IPv4 layer on the same port. A program that wants both
 makes one client over each.
 
-## What assumes IPv4 today
+## What assumed IPv4
 
-| Where | What it does | Change |
+| Where | What it did | What it does now |
 |---|---|---|
-| `write_request.blood`, `check_write_target` | refuses every address that is not IPv4, so every write | take IPv6; refuse multicast (`FF00::/8`), `::` and IPv4-mapped addresses |
-| `mstp/wire.blood`, `send` | refuses every address that `address_of` did not make (since 0.4.1) | none |
-| `foreign.blood`, `register_foreign_device` | `Error.OutOfRange` for an `own` that is not IPv4 | take IPv6 |
-| `bvlc.blood`, `delete_foreign_entry` | writes 4 octets of address | 16 for IPv6 (the frame is private, the layer passes it on) |
-| `foreign.blood`, the two table reads | ask any BBMD | `Error.OutOfRange` for IPv6 |
+| `write_request.blood`, `check_write_target` | refused every address that is not IPv4, so every write | takes IPv6; refuses multicast (`FF00::/8`), `::` and IPv4-mapped addresses |
+| `mstp/wire.blood`, `send` | refuses every address that `address_of` did not make (since 0.4.1) | unchanged |
+| `foreign.blood`, `register_foreign_device` | `Error.OutOfRange` for an `own` that is not IPv4 | takes IPv6, when `own` and `bbmd` are each one host |
+| `bvlc.blood`, `delete_foreign_entry` | wrote 4 octets of address | 16 for IPv6 |
+| `foreign.blood`, the two table reads | asked any BBMD | `Error.OutOfRange` for IPv6 |
 | `fake_service.blood`, `is_broadcast_address` | IPv4 that ends in 255 | IPv6 multicast too |
-| `examples/reader` | `Ipv4Addr.parse` in most commands | one shared reading of addresses |
+| `examples/reader` | `Ipv4Addr.parse` in most commands, a layer in each | one reading of addresses; `main` provides the layer for the whole command (a closure of Blood cannot name the service it needs) |
 
 Not changed: `Datagram`, `Device`, `Station` (a VMAC behind a router fits its octets), `search`, `Delivery`,
 `Broadcasts` and `LIMITED_BROADCAST` (they belong to `Wire.Udp`; a new variant would break a user's `match`),
@@ -119,7 +119,8 @@ Tried on 2026-12-29 between two network namespaces joined by a veth pair (the lo
 | router-ipv6 of bacnet-stack | none | does not link |
 | bacnetio's simulators | none | IPv4 only |
 
-So search, read, write and the other unicast services can be checked end to end. **An IPv6 BBMD has no reference
+So search, read, write and the other unicast services can be checked end to end, and of a foreign device the refusal
+of a registration. **An IPv6 BBMD has no reference
 device**: registration, distribution and Forwarded-NPDUs rest on tests in memory written from the standard, and the
 page of the feature has to say so. (The transport crate of rusty-bacnet speaks IPv6; no program of it that could serve
 as a device is in bacnetio.)
@@ -132,15 +133,15 @@ longer headers than IPv4 ones, so `Wire.Udp6` receives into a larger buffer and 
 
 ## Tasks for the board
 
-In this order; 0 and 1 are done (0.4.1), 2 is done, 4 and 5 can run side by side.
+In this order; 0 and 1 are done (0.4.1), 2 to 6 are done.
 
 | Nr | Task | Files |
 |---|---|---|
 | 0 | Done: skip a datagram that is too long, in `Wire.Udp` (not IPv6, a fault of 0.4.0) | `wire.blood` and a test; `foreign.blood` (its check for a cut-off table) |
 | 1 | Done: the MS/TP layer refuses to send to an address that is not a station | `mstp/bvlc.blood`, `mstp/wire.blood`, their tests |
 | 2 | Done: the frames of annex U and their translation both ways, pure; changed and random frames | new `bvlc6.blood`, `bvlc6_tests.blood`, `bvlc6_mutation_tests.blood`; `tests/structure.sh`, `docs/layout.md` |
-| 3 | Done: `Wire.Udp6`: VMAC table, resolution, the groups' constants; a script against the server of bacnet-stack (search, read) | `vmac_table.blood`, `wire6_node.blood`, `wire6.blood` and tests; `examples/ipv6_check`, `tests/ipv6.sh`, `tests/simulators.sh`, `docs/testing.md`, `docs/ipv6.md` |
-| 4 | Writing to IPv6 devices | `write_request.blood`, `write_request_tests.blood`, `tests/ipv6.sh`, `docs/writing.md` |
-| 5 | Foreign devices over IPv6, checked in memory only | `bvlc.blood`, `foreign.blood` and tests, `fake_service.blood`, `docs/other-subnets.md` |
-| 6 | The reader takes IPv6 addresses and an interface number | `examples/reader/`, `docs/reader.md` |
+| 3 | Done: `Wire.Udp6`: VMAC table, resolution, the groups' constants; a script against the server of bacnet-stack (search, read) | `vmac_table.blood`, `wire6_node.blood`, `wire6.blood` and tests; `tests/ipv6.sh`, `tests/simulators.sh`, `docs/testing.md`, `docs/ipv6.md` |
+| 4 | Done: writing to IPv6 devices | `write_request.blood`, `write_request_tests.blood`, `tests/ipv6.sh`, `docs/writing.md` |
+| 5 | Done: foreign devices over IPv6, checked in memory only | `bvlc.blood`, `foreign.blood` and tests, `fake_service.blood`, `docs/other-subnets.md` |
+| 6 | Done: the reader takes IPv6 addresses and an interface number (`examples/ipv6_check` of task 3 is gone) | `examples/reader/`, `docs/reader.md` |
 | 7 | Ask Blood for `join_multicast_v6`; join when it is there | an issue for Blood (the maintainer sends it); later `wire6.blood` |

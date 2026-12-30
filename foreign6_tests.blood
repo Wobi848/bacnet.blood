@@ -1,0 +1,97 @@
+namespace bacnet
+
+// Foreign devices over IPv6, against the BBMD of memory/bbmd6_tests.blood. No real IPv6 BBMD was ever tried.
+
+const TTL6_SECONDS: u16 = 60
+const WAIT6_NS: u64 = 3_000_000_000
+
+/// The frames of BACnet/IPv6 that the client's frames go out as.
+fn on_the_wire(frames: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let translated: Vec<Vec<u8>> = []
+    for frame in frames {
+        if bip6_of(frame.view_of(), 0x32, 0) is .Some(out) { translated.push(out.view_of().to_vec()) }
+    }
+    translated
+}
+
+fn register6_failure(own: std.sys.SocketAddr, bbmd: std.sys.SocketAddr) -> Option<Error> needs { Wire } {
+    let client = Client.new()
+    try {
+        let _ = client.register_foreign_device(own, bbmd, TTL6_SECONDS)?
+        .None
+    } catch {
+        std.sys.IoError { .. } => .Some(Error.BadMessage { why: "the network failed" })
+        error => .Some(error)
+    }
+}
+
+/// Registers, searches and unregisters: the devices found, and any failure.
+fn search6() -> (Vec<Device>, Option<Error>) needs { Wire } {
+    let client = Client.new()
+    try {
+        let registration = client.register_foreign_device(own6_address(), bbmd6_address(), TTL6_SECONDS)?
+        let devices = search_through(mut registration, Query.everyone(), WAIT6_NS)?
+        client.unregister(registration)?
+        (devices, .None)
+    } catch {
+        std.sys.IoError { .. } => ([], .Some(Error.BadMessage { why: "the network failed" }))
+        error => ([], .Some(error))
+    }
+}
+
+fn tables6_failures() -> (Option<Error>, Option<Error>) needs { Wire } {
+    let client = Client.new()
+    let broadcast: Option<Error> = try {
+        let _ = client.read_broadcast_table(bbmd6_address())?
+        .None
+    } catch {
+        std.sys.IoError { .. } => .None
+        error => .Some(error)
+    }
+    let foreign: Option<Error> = try {
+        let _ = client.read_foreign_table(bbmd6_address())?
+        .None
+    } catch {
+        std.sys.IoError { .. } => .None
+        error => .Some(error)
+    }
+    (broadcast, foreign)
+}
+
+test "a host of IPv6 registers, searches through the BBMD and deletes its entry" {
+    let log = sent_nothing()
+    let (devices, failure) = provide { Wire.MemoryBbmd6(.Accepts), Wire.Recorded(log) } { search6() }
+    assert failure.is_none()
+    assert devices.len() == 1 && devices[0].id.instance() == PLANT_INSTANCE && devices[0].address == address6(5)
+    let frames = on_the_wire(frames_sent(move log))
+    assert frames.len() == 3
+    assert frames[0] == b"\x82\x09\x00\x09\x00\x00\x32\x00\x3c".to_vec()
+    assert frames[1][1] == 0x0c
+    assert frames[2] == b"\x82\x0a\x00\x19\x00\x00\x32\xfd\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x32\xba\xc0".to_vec()
+}
+
+test "a BBMD of IPv6 that refuses a registration gives the same typed error" {
+    let failure = provide { Wire.MemoryBbmd6(.Refuses) } { register6_failure(own6_address(), bbmd6_address()) }
+    assert failure == .Some(Error.BbmdRefused { code: RESULT_REGISTER_REFUSED })
+}
+
+test "an address of IPv6 that is no single host is not registered with, or as, and nothing is sent" {
+    let log = sent_nothing()
+    let group = std.sys.SocketAddr.v6(SITE_LOCAL_GROUP, 47808)
+    let nowhere = std.sys.SocketAddr.unspecified_v6(47808)
+    let mapped = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0, lo: 0xffff_0a00_0001 }, 47808)
+    let four = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x0a00_0001 }, 47808)
+    let no_interface = std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0xfe80000000000000, lo: 1 }, 47808)
+    let failures = provide { Wire.MemoryBbmd6(.Accepts), Wire.Recorded(log) } {
+        [register6_failure(group, bbmd6_address()), register6_failure(nowhere, bbmd6_address()), register6_failure(mapped, bbmd6_address()), register6_failure(own6_address(), group), register6_failure(own6_address(), nowhere), register6_failure(four, group), register6_failure(four, nowhere), register6_failure(four, bbmd6_address()), register6_failure(own6_address(), four), register6_failure(own6_address(), no_interface)]
+    }
+    for failure in failures { assert failure == .Some(Error.OutOfRange) }
+    assert frames_sent(move log).len() == 0
+}
+
+test "the tables of a BBMD of IPv6 are not asked for" {
+    let log = sent_nothing()
+    let (broadcast, foreign) = provide { Wire.MemoryBbmd6(.Accepts), Wire.Recorded(log) } { tables6_failures() }
+    assert broadcast == .Some(Error.OutOfRange) && foreign == .Some(Error.OutOfRange)
+    assert frames_sent(move log).len() == 0
+}

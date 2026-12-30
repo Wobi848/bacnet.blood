@@ -34,9 +34,13 @@ priv fn serve(mut state: FakeState, to: std.sys.SocketAddr, frame: [u8]) {
 }
 
 /// Whether a datagram to `address` reaches every device: the network does not look at what is in it. The fake takes an IPv4
-/// address that ends in 255 (the limited broadcast, or the broadcast of a subnet of 192.0.2.0 or of the caller's own) for it.
+/// address that ends in 255 (the limited broadcast, or the broadcast of a subnet of 192.0.2.0 or of the caller's own)
+/// and a group of IPv6 (ff00::/8) for it.
 priv fn is_broadcast_address(address: std.sys.SocketAddr) -> bool {
-    address.is_v4() && address.ip().text().ends_with(".255")
+    match address.ip() {
+        .V4(_) => address.ip().text().ends_with(".255")
+        .V6(ip) => ip.hi >> 56 == 0xff
+    }
 }
 
 priv fn is_in_range(device: FakeDevice, low: Option<u32>, high: Option<u32>) -> bool {

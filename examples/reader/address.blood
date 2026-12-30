@@ -1,0 +1,67 @@
+/// The addresses of the command line, of IPv4 and of IPv6, and as the lines of the output show them. The number of an
+/// interface follows a `%` (`fe80::1%2`; `ip link` lists the numbers).
+namespace bacnet_reader
+
+/// An address as it is typed, without a port.
+priv fn address_of(text: str, port: u16) -> std.sys.SocketAddr fails { std.Malformed } {
+    if !std.text.contains(text, ":") { return std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse(text)?, port) }
+    let parts = text.split("%")
+    if parts.len() > 2 { fail std.Malformed { at: 0 } }
+    let ip = std.sys.Ipv6Addr.parse(parts[0])?
+    if parts.len() == 1 { return std.sys.SocketAddr.v6(ip, port) }
+    let number = positive_number(parts[1], std.u32.MAX.to_u64())?
+    std.sys.SocketAddr.v6_scoped(ip, port, number.to_u32())
+}
+
+/// A number from 1 to `most`.
+priv fn positive_number(text: str, most: u64) -> u64 fails { std.Malformed } {
+    let number: Option<u64> = try std.text.parse_u64(text)
+    let .Some(value) = number else { fail std.Malformed { at: 0 } }
+    if value == 0 || value > most { fail std.Malformed { at: 0 } }
+    value
+}
+
+/// `ADDRESS` with the default port, `ADDRESS:PORT`, or for IPv6 `[ADDRESS]:PORT`.
+priv fn address_and_port(text: str, port: u16) -> std.sys.SocketAddr fails { std.Malformed } {
+    if text.starts_with("[") {
+        let parts = text.split("]:")
+        if parts.len() != 2 || !std.text.contains(parts[0], ":") { fail std.Malformed { at: 0 } }
+        let named = positive_number(parts[1], std.u16.MAX.to_u64())?
+        return address_of(parts[0][1..parts[0].len()], named.to_u16())?
+    }
+    // one colon is the port of IPv4; an IPv6 address has two or more
+    if text.split(":").len() == 2 { return std.sys.SocketAddr.parse(text)? }
+    address_of(text, port)?
+}
+
+/// Whether it means something only together with an interface: fe80::/10, or a group of the interface or the
+/// link (its scope, the last digit of ffxS, is 1 or 2).
+priv fn needs_interface(ip: std.sys.Ipv6Addr) -> bool {
+    let scope = ip.hi >> 48 & 0xf
+    ip.hi >> 54 == 0x3fa || ip.hi >> 56 == 0xff && (scope == 1 || scope == 2)
+}
+
+/// Refuses an IPv6 address without the interface it needs, or with one it must not have: the answers of such a one
+/// come without it and would not count as the device's.
+priv fn check_interface(address: std.sys.SocketAddr) fails { Refusal } {
+    let .V6 { ip, scope_id, .. } = address else { return }
+    if needs_interface(ip) && scope_id == 0 { fail Refusal { reason: "a link-local address needs the number of the interface after it, as in fe80::1%2 (ip link lists them)" } }
+    if !needs_interface(ip) && scope_id != 0 { fail Refusal { reason: "only a link-local address takes the number of an interface" } }
+}
+
+/// The address to send from, for a command that talks to `other`: `--bind`, whose default 0.0.0.0 stands for all
+/// addresses of the family of `other`.
+priv fn own_of(bind: str, other: std.sys.SocketAddr, port: u16) -> std.sys.SocketAddr fails { std.Malformed, Refusal } {
+    check_interface(other)?
+    if other.is_v6() && bind == "0.0.0.0" { return std.sys.SocketAddr.unspecified_v6(port) }
+    let own = address_of(bind, port)?
+    if own.is_v6() != other.is_v6() { fail Refusal { reason: "--bind and the address have to be both IPv4 or both IPv6" } }
+    check_interface(own)?
+    own
+}
+
+/// The address without its port, as it can be typed again.
+priv fn host_text(address: std.sys.SocketAddr) -> str {
+    if address.scope_id() == 0 { return address.ip().text() }
+    "${address.ip().text()}%${address.scope_id()}"
+}

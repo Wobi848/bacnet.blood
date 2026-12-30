@@ -37,11 +37,13 @@ are the standard's "odd", "even" and "last". Nothing is rounded or cut: a `Real`
 |---|---|
 | a priority below 1 or above 16 | `Error.OutOfRange` |
 | the wildcard device (instance 4194303) as the object | `Error.OutOfRange` |
-| a device at 255.255.255.255, at a multicast or an unspecified address, or with a station of the network 65535 or of no address (a whole network) | `Error.OutOfRange` |
+| a device at 255.255.255.255, at a multicast or an unspecified address, at an IPv4-mapped or IPv4-compatible IPv6 address (`::ffff:…`, `::a.b.c.d`), at a link-local one without its interface (the scope id), or with a station of the network 65535 or of no address (a whole network) | `Error.OutOfRange` |
 | a value that cannot be written as it is, or no value | `Error.Unwritable { what }` |
 | a request that does not fit the largest APDU of the device (`Device.max_apdu`, 480 octets if not known) | `Error.TooLarge` |
 
-A write is always one frame to one device (an Original-Unicast-NPDU), never a broadcast and never in segments. The library
+A write is always one frame to one device (an Original-Unicast-NPDU), never a broadcast and never in segments. Over IPv6
+([`Wire.Udp6`](ipv6.md)) the same holds; a node whose virtual address cannot be resolved gets nothing, and the write is
+`Unconfirmed` although nothing was sent. The library
 cannot tell the directed broadcast of a subnet (192.168.1.255) from the address of a device, because it does not know the mask:
 the caller names the device.
 
@@ -113,5 +115,6 @@ taken for the answer to the next one, because every request has an invoke ID of 
 
 The tests write only to simulators. In memory the plant accepts, refuses, rejects, aborts, loses, answers late, answers with the wrong
 invoke ID, address or service, and cuts the answer off; `tests/writes.sh` writes to the plant of bacnetio and the server of bacnet-stack
-in a network namespace (real, binary and multi-state values), reads the result with `bacnetio` and takes it back ([testing](testing.md)). Never try a write on a real device without the OK of the
+in a network namespace (real, binary and multi-state values), reads the result with `bacnetio` and takes it back ([testing](testing.md));
+`tests/ipv6.sh` writes to the server of bacnet-stack over BACnet/IPv6 and releases it. Never try a write on a real device without the OK of the
 person responsible for it.

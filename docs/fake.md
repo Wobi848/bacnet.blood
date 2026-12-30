@@ -58,7 +58,7 @@ is changed. A fake holds at most 250 devices (192.0.2.1 to 192.0.2.250); the 251
 - **Who-Is** (with a range of instances), answered with an I-Am that says the largest APDU the device takes and that it
   sends segments but takes none (segmented-transmit). The fake treats a datagram as the network does: one sent to the address of
   a device is heard by that device only, whatever BVLC function it carries; one sent to an IPv4 address that ends in 255 (the
-  limited broadcast or the broadcast of a subnet) is heard by every device, and a confirmed request to it is answered by none.
+  limited broadcast, the broadcast of a subnet or a group of IPv6) is heard by every device, and a confirmed request to it is answered by none.
   A program that searches the wrong address finds nothing. A Who-Is for a numbered network finds nothing: the devices are on
   no such network.
 - **ReadProperty**, also of one element of an array, and **ReadPropertyMultiple**, with an error of its own for each

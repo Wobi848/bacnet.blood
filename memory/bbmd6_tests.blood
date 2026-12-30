@@ -1,0 +1,113 @@
+/// A BBMD of BACnet/IPv6 in memory (`Wire.MemoryBbmd6`), written from annex U: there is no reference device for
+/// it. What the client sends is translated as `Wire.Udp6` translates it, read octet by octet, and answered with
+/// octets of annex U, which are translated back.
+namespace bacnet
+
+/// The virtual address of the BBMD, of the client and of the one device behind it.
+const BBMD6_VMAC: u32 = 0x00_0100
+const CLIENT6_VMAC: u32 = 0x00_0032
+const DEVICE6_VMAC: u32 = 0x00_0005
+
+pub fn address6(last: u64) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v6(std.sys.Ipv6Addr { hi: 0xfd00_0000_0000_0000, lo: last }, 47808)
+}
+
+pub fn bbmd6_address() -> std.sys.SocketAddr { address6(100) }
+
+pub fn own6_address() -> std.sys.SocketAddr { address6(50) }
+
+/// What a BBMD of BACnet/IPv6 does in a test.
+@derive(Copy)
+pub enum Bbmd6Behaviour {
+    Accepts
+    Refuses
+}
+
+priv struct Bbmd6State {
+    now: u64
+    inbox: Vec<Datagram>
+    read: u64
+    registered: bool
+}
+
+pub layer Wire.MemoryBbmd6(behaviour: Bbmd6Behaviour): Wire {
+    let state: std.sync.Shared<std.sync.Mutex<Bbmd6State>> =
+        std.sync.Shared.new_mutex<Bbmd6State>(Bbmd6State { now: 0, inbox: [], read: 0, registered: false })
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let .Some(translated) = bip6_of(frame, CLIENT6_VMAC, 0) else { return }
+        std.sync.Shared.with_mutex<Bbmd6State, ()>(state) { mut memory =>
+            if to != bbmd6_address() { return }
+            for reply in bbmd6_reply(behaviour, translated.view_of(), mut memory.registered) {
+                let .Ok(heard) = try parse_bip6(reply.view_of()) else { continue }
+                let .Some(back) = bip4_of(heard, bbmd6_address()) else { continue }
+                memory.inbox.push(Datagram { from: back.from, frame: back.frame.view_of().to_vec() })
+            }
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<Bbmd6State, Option<Datagram>>(state) { mut memory =>
+            let next = memory.inbox.get_cloned(memory.read)
+            if next is .Some(_) {
+                memory.read += 1
+                return next
+            }
+            memory.now += timeout_ns
+            .None
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<Bbmd6State, u64>(state) { mut memory => memory.now }
+    }
+}
+
+/// Type 0x82, function, length, the BBMD's virtual address, and `body`.
+priv fn annex_u(function: u8, body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x82)
+    out.push_byte(function)
+    out.push_u16_be((body.len() + 7).to_u16())
+    out.push_u24_be(BBMD6_VMAC)
+    out.push_bytes(body)
+    out.view_of().to_vec()
+}
+
+priv fn result6(code: u16) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    body.push_u16_be(code)
+    annex_u(0x00, body.view_of())
+}
+
+/// A Forwarded-NPDU (`08`): the device's virtual address, its address and port, and the NPDU of its I-Am.
+priv fn forwarded6(origin: std.sys.SocketAddr, frame: [u8]) -> Vec<u8> {
+    let .V6 { ip, port, .. } = origin else { return [] }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x82\x08")
+    out.push_u16_be((frame.len() - 4 + 7 + 18).to_u16())
+    out.push_u24_be(DEVICE6_VMAC)
+    out.push_u64_be(ip.hi)
+    out.push_u64_be(ip.lo)
+    out.push_u16_be(port)
+    out.push_bytes(frame[4..frame.len()])
+    out.view_of().to_vec()
+}
+
+priv fn bbmd6_reply(behaviour: Bbmd6Behaviour, frame: [u8], mut registered: bool) -> Vec<Vec<u8>> {
+    let refuses = behaviour is .Refuses
+    match frame[1] {
+        0x09 => {
+            if refuses { return [result6(0x0090)] }
+            registered = true
+            [result6(0x0000)]
+        }
+        0x0a => {
+            if !registered { return [result6(0x00a0)] }
+            registered = false
+            [result6(0x0000)]
+        }
+        0x0c => {
+            if !registered { return [result6(0x00c0)] }
+            [forwarded6(address6(5), i_am(PLANT_INSTANCE, .None))]
+        }
+        _ => []
+    }
+}

@@ -50,8 +50,8 @@ pub enum Error {
     /// The device's answer does not follow the encoding, or does not say what the request asked for.
     BadMessage { why: str }
     /// A range of instances, a remote network or a hop count that cannot be used (see `InstanceRange.new`
-    /// and `RemoteNetwork.new`), a time to live of 0, or an address that is not an IPv4 address where one
-    /// is needed. Nothing is sent.
+    /// and `RemoteNetwork.new`), a time to live of 0, or an address that cannot be used for what was asked
+    /// (a write to a group; of a BBMD, the tables of an IPv6 one). Nothing is sent.
     OutOfRange
     /// The BBMD refused (a BVLC-Result that is not a success); `code` is the result code of annex J.2.1,
     /// for example `RESULT_REGISTER_REFUSED`.

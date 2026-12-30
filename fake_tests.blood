@@ -220,3 +220,13 @@ test "at most 250 devices fit in a fake" {
     for instance in 1..=250 { let _ = fake.add_device(instance.to_u32(), "Device $instance")? }
     assert (try fake.add_device(251, "one too many")) is .Err(Error.OutOfRange)
 }
+
+test "a search of a group of IPv6 reaches every device of the fake" {
+    let fake = Fake.new()
+    defer Fake.close(move fake)
+    let (_, _) = two_devices(fake)?
+    provide { Wire.Fake(fake) } {
+        let group = std.sys.SocketAddr.v6(SITE_LOCAL_GROUP, 47808)
+        assert search(group, .Broadcast, WAIT_NS)?.len() == 2
+    }
+}
