@@ -1,0 +1,126 @@
+/// Multi-state objects of a server: what is added, set and written, and what is read.
+namespace bacnet
+
+fn states_point(kind: u32, instance: u32, name: str, present: u64, writable: bool) -> ServerObject fails { ObjectIdError } {
+    ServerObject { id: ObjectId.new(kind, instance)?, name: name.clone(), present_value: .Unsigned(present), number_of_states: 3, state_text: ["Off", "Auto", "Manual"], writable }
+}
+
+/// A server with a multi-state input, a commandable output and a writable value without State_Text.
+fn states_server() -> Server fails { Error, ObjectIdError } {
+    let server = Server.new(server_options())?
+    errdefer Server.close(move server)
+    server.add(states_point(13, 1, "Mode in", 1, false)?)?
+    server.add(states_point(14, 1, "Stage", 1, true)?)?
+    server.add(ServerObject { id: ObjectId.new(19, 1)?, name: "Mode", present_value: .Unsigned(2), number_of_states: 4, writable: true })?
+    server
+}
+
+fn read_of_states(server: Server, object: ObjectId, property: u32, index: Option<u32>) -> Vec<u8> {
+    let reading = std.sync.Shared.with_mutex<ServerState, ServerReading>(server.state) { mut state => server_reading(state, object, property, index) }
+    match reading {
+        .Values(values) => value_octets(values)
+        .Encoded(value) => value.clone()
+        .Denied { class, code } => [class.to_u8(), code.to_u8()]
+    }
+}
+
+test "a multi-state object needs states, its text for each of them, and a present value from 1 to their number" {
+    let server = states_server()?
+    defer Server.close(move server)
+    let good = states_point(19, 2, "other", 3, true)?
+    let refused: Vec<ServerObject> = []
+    for present in [Value.Unsigned(0), Value.Unsigned(4), Value.Enumerated(1), Value.Real(1.0), Value.Null] {
+        let object = good.clone()
+        object.present_value = present.clone()
+        refused.push(object)
+    }
+    for states in [0u32, 2, 4, 256] {
+        let object = good.clone()
+        object.number_of_states = states
+        refused.push(object)
+    }
+    let long = good.clone()
+    long.state_text = ["Off", std.text.join(["x" for _ in 0..256], ""), "On"]
+    refused.push(long)
+    let limited = good.clone()
+    limited.lowest = .Some(1.0)
+    refused.push(limited)
+    let followed = good.clone()
+    followed.cov_increment = 1.0
+    refused.push(followed)
+    refused.push(ServerObject { id: ObjectId.new(13, 9)?, name: "written input", present_value: .Unsigned(1), number_of_states: 2, writable: true })
+    refused.push(ServerObject { id: ObjectId.new(2, 9)?, name: "analog with states", present_value: .Real(1.0), number_of_states: 2 })
+    refused.push(ServerObject { id: ObjectId.new(5, 9)?, name: "binary with text", present_value: .Enumerated(0), state_text: ["a", "b"] })
+    for object in refused { assert (try server.add(object)) is .Err(.OutOfRange) }
+    server.add(good)?
+    let many = states_point(19, 3, "most", 255, true)?
+    many.number_of_states = 255
+    many.state_text = []
+    server.add(many)?
+}
+
+test "set_value keeps the present value of a multi-state object in its states, and leaves an output alone" {
+    let server = states_server()?
+    defer Server.close(move server)
+    let input = ObjectId.new(13, 1)?
+    server.set_value(input, .Unsigned(3))?
+    for value in [Value.Unsigned(0), Value.Unsigned(4), Value.Enumerated(1)] { assert (try server.set_value(input, value)) is .Err(.OutOfRange) }
+    assert is_now(server, input, .Unsigned(3))?
+    assert (try server.set_value(ObjectId.new(14, 1)?, .Unsigned(2))) is .Err(.OutOfRange)
+}
+
+test "a multi-state value and output are written within their states, the output with priorities" {
+    let server = states_server()?
+    defer Server.close(move server)
+    let value = ObjectId.new(19, 1)?
+    let output = ObjectId.new(14, 1)?
+    let out_of_range: Option<(u64, u64)> = .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE))
+    let wrong_type: Option<(u64, u64)> = .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE))
+    for object in [value, output] {
+        assert write_of(server, object, .Unsigned(0), .None)? == out_of_range
+        assert write_of(server, object, .Unsigned(5), .None)? == out_of_range
+        assert write_of(server, object, .Enumerated(1), .None)? == wrong_type
+        assert write_of(server, object, .Real(1.0), .None)? == wrong_type
+    }
+    assert write_of(server, value, .Null, .None)? == wrong_type
+    assert write_of(server, value, .Unsigned(4), .None)? is .None
+    assert is_now(server, value, .Unsigned(4))?
+    assert write_of(server, output, .Unsigned(3), .Some(8))? is .None
+    assert is_now(server, output, .Unsigned(3))?
+    assert write_of(server, output, .Null, .Some(8))? is .None
+    assert is_now(server, output, .Unsigned(1))?
+    // no other type takes an unsigned number
+    let other = writable_server()?
+    defer Server.close(move other)
+    assert write_of(other, ObjectId.new(5, 1)?, .Unsigned(1), .None)? == wrong_type
+    assert write_of(other, ObjectId.new(2, 1)?, .Unsigned(20), .None)? == wrong_type
+}
+
+test "a multi-state object has Number_Of_States, State_Text when it has one, and no units or polarity" {
+    let server = states_server()?
+    defer Server.close(move server)
+    let input = ObjectId.new(13, 1)?
+    assert read_of_states(server, input, PROPERTY_NUMBER_OF_STATES, .None) == value_octets([Value.Unsigned(3)])
+    assert read_of_states(server, input, PROPERTY_STATE_TEXT, .None) == value_octets([Value.Text("Off"), Value.Text("Auto"), Value.Text("Manual")])
+    assert read_of_states(server, input, PROPERTY_STATE_TEXT, .Some(0)) == value_octets([Value.Unsigned(3)])
+    assert read_of_states(server, input, PROPERTY_STATE_TEXT, .Some(2)) == value_octets([Value.Text("Auto")])
+    assert read_of_states(server, input, PROPERTY_STATE_TEXT, .Some(4)) == [2, 42]
+    for absent in [PROPERTY_UNITS, 84, 25] { assert read_of_states(server, input, absent, .None) == [2, 32] }
+    assert read_of_states(server, ObjectId.new(19, 1)?, PROPERTY_STATE_TEXT, .None) == [2, 32]
+    assert read_of_states(server, ObjectId.new(14, 1)?, PROPERTY_PRIORITY_ARRAY, .Some(0)) == value_octets([Value.Unsigned(16)])
+    assert read_of_states(server, ObjectId.new(8, 1001)?, 96, .None) == value_octets([Value.BitString { unused: 1, octets: [0xfc, 0x86, 0x10, 0, 0, 0, 0] }])
+    assert write_of(server, input, .Unsigned(2), .None)? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_WRITE_ACCESS_DENIED))
+}
+
+test "a subscriber to a multi-state object is told a change once" {
+    let server = states_server()?
+    defer Server.close(move server)
+    let input = ObjectId.new(13, 1)?
+    assert subscribe_as(server, address_of(10), 1, input, minutes(false), 0)? is .None
+    assert due_at(server, 0).len() == 1
+    assert due_at(server, 2 * SECOND).is_empty()
+    server.set_value(input, .Unsigned(2))?
+    let told = due_at(server, 4 * SECOND)
+    assert told.len() == 1 && value_octets(notification_in(told[0].clone())?.values[0].values) == value_octets([Value.Unsigned(2)])
+    assert due_at(server, 6 * SECOND).is_empty()
+}

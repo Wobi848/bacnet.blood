@@ -1,0 +1,115 @@
+/// WritePropertyMultiple at a server: the writes in order, the first refused one named, and nothing for what cannot
+/// be read.
+namespace bacnet
+
+fn present(object: ObjectId, value: Value, priority: Option<u8>) -> PropertyWrite {
+    PropertyWrite { object, property: PROPERTY_PRESENT_VALUE, index: .None, values: [value.clone()], priority }
+}
+
+fn write_many_frame(writes: Vec<PropertyWrite>) -> Vec<u8> fails { Error } {
+    let apdu: Vec<u8> = [0x00, 0x05, 0x09, WRITE_PROPERTY_MULTIPLE]
+    for write in writes { apdu.push_bytes(write_access_specification(write)?.view_of()) }
+    server_frame(0x0a, 4, apdu.view_of())
+}
+
+fn many_answered(server: Server, frame: [u8]) -> Answer fails { BadMessage } {
+    let reply = ask(server, frame)
+    assert reply is .Some(_)
+    let sent = reply ?? Outgoing { to: address_of(0), frame: [] }
+    parse(sent.frame.view_of())?.answer
+}
+
+test "all writes are done in order, told to the program, and answered with one SimpleACK" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    let valve = ObjectId.new(1, 1)?
+    let frame = write_many_frame([present(setpoint, .Real(11.0), .None), present(valve, .Real(40.0), .Some(8)), present(setpoint, .Real(12.0), .None)])?
+    assert many_answered(server, frame.view_of())? is .SimpleAck { invoke, .. } && invoke == 9
+    assert is_now(server, setpoint, .Real(12.0))? && is_now(server, valve, .Real(40.0))?
+    for wanted in [setpoint, valve, setpoint] { assert taken(server) is .Some(write) && write.object == wanted }
+    assert taken(server) is .None
+}
+
+test "the first refused write ends the request and is named; what came before stays written" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    let fixed = ObjectId.new(2, 2)?
+    let pump = ObjectId.new(5, 1)?
+    let frame = write_many_frame([present(setpoint, .Real(13.0), .None), present(fixed, .Real(9.0), .None), present(pump, .Enumerated(1), .None)])?
+    let answer = many_answered(server, frame.view_of())?
+    assert answer is .WriteMultipleError { invoke, class, code, object, property, index }
+        && invoke == 9 && class == ERROR_CLASS_PROPERTY && code == ERROR_CODE_WRITE_ACCESS_DENIED
+        && object == fixed && property == PROPERTY_PRESENT_VALUE && index is .None
+    assert is_now(server, setpoint, .Real(13.0))? && is_now(server, fixed, .Real(1.0))? && is_now(server, pump, .Enumerated(0))?
+    assert taken(server) is .Some(write) && write.object == setpoint
+    assert taken(server) is .None
+    // an element of what is no array, and an object that is not there
+    let element = PropertyWrite { object: setpoint, property: PROPERTY_PRESENT_VALUE, index: .Some(2), values: [Value.Real(14.0)], priority: .None }
+    let indexed = many_answered(server, write_many_frame([element])?.view_of())?
+    assert indexed is .WriteMultipleError { code, index, .. } && code == 50 && index == .Some(2)
+    let unknown = many_answered(server, write_many_frame([present(ObjectId.new(2, 77)?, .Real(1.0), .None)])?.view_of())?
+    assert unknown is .WriteMultipleError { class, code, object, .. } && class == ERROR_CLASS_OBJECT && code == 31 && object == ObjectId.new(2, 77)?
+}
+
+test "a request without a write is rejected, and one that cannot be read to its end writes nothing" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let empty: Vec<u8> = [0x00, 0x05, 0x09, WRITE_PROPERTY_MULTIPLE]
+    let no_writes: Vec<u8> = [0x00, 0x05, 0x09, WRITE_PROPERTY_MULTIPLE, 0x0c, 0x00, 0x80, 0x00, 0x01, 0x1e, 0x1f]
+    for apdu in [empty, no_writes] {
+        assert many_answered(server, server_frame(0x0a, 4, apdu.view_of()).view_of())? is .Reject { reason, .. } && reason == 5
+    }
+    let good = write_many_frame([present(ObjectId.new(2, 1)?, .Real(14.0), .None), present(ObjectId.new(5, 1)?, .Enumerated(1), .None)])?
+    let cut = good[6..good.len() - 1].to_vec()
+    let trailing = good[6..good.len()].to_vec()
+    trailing.push(0x55)
+    for apdu in [cut, trailing] {
+        assert many_answered(server, server_frame(0x0a, 4, apdu.view_of()).view_of())? is .Reject { reason, .. } && reason == 0
+    }
+    assert is_now(server, ObjectId.new(2, 1)?, .Real(21.0))? && taken(server) is .None
+}
+
+/// A WritePropertyMultiple with `count` writes of 21.5 to the setpoint, one object and its list.
+fn repeated_writes(setpoint: ObjectId, count: u64) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x00, 0x05, 0x09, WRITE_PROPERTY_MULTIPLE, 0x0c]
+    apdu.push_u32_be(setpoint.bits())
+    apdu.push(0x1e)
+    for _ in 0..count { apdu.push_bytes(b"\x09\x55\x2e\x44\x41\xac\x00\x00\x2f") }
+    apdu.push(0x1f)
+    server_frame(0x0a, 4, apdu.view_of())
+}
+
+test "a request with more writes than wait for the program is rejected, and nothing is written" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    let setpoint = ObjectId.new(2, 1)?
+    assert many_answered(server, repeated_writes(setpoint, 65).view_of())? is .Reject { reason, .. } && reason == 7
+    assert is_now(server, setpoint, .Real(21.0))? && taken(server) is .None
+    assert many_answered(server, repeated_writes(setpoint, 64).view_of())? is .SimpleAck { .. }
+    for _ in 0..64 { assert taken(server) is .Some(_) }
+    assert is_now(server, setpoint, .Real(21.5))? && taken(server) is .None
+}
+
+test "a request above max_apdu is rejected" {
+    let options = server_options()
+    options.max_apdu = 50
+    let small = Server.new(options)?
+    defer Server.close(move small)
+    let setpoint = ObjectId.new(2, 1)?
+    small.add(ServerObject { id: setpoint, name: "Setpoint", present_value: .Real(21.0), writable: true })?
+    assert many_answered(small, repeated_writes(setpoint, 5).view_of())? is .Reject { reason, .. } && reason == 1
+    assert is_now(small, setpoint, .Real(21.0))?
+}
+
+test "the client of this library writes several properties and reads which one was refused" {
+    let server = writable_server()?
+    defer Server.close(move server)
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        let states = client.write_many(device, [present(ObjectId.new(2, 1)?, .Real(15.0), .None), present(ObjectId.new(2, 2)?, .Real(2.0), .None), present(ObjectId.new(5, 1)?, .Enumerated(1), .None)])?
+        assert states.len() == 3 && states[0] is .Accepted && states[1] is .Refused(_) && states[2] is .NotDone
+    }
+}

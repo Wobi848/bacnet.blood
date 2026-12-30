@@ -9,18 +9,30 @@ priv const NOTIFY_RETRIES: u64 = 3
 /// The soonest a server looks again for what a bound held back.
 priv const NOTIFY_PAUSE_NS: u64 = 50_000_000
 
-/// Whether the object moved enough from `reported`: an analog one by its COV_Increment, another at all.
-priv fn has_changed(object: ServerObject, reported: Option<Value>, value: Value) -> bool {
+/// Whether a value moved enough from `reported`: a number of an analog object by `step`, another at all.
+priv fn has_changed(step: f32, reported: Option<Value>, value: Value) -> bool {
     let .Some(before) = reported else { return true }
     match value {
         .Real(new) => {
             let .Real(old) = before else { return true }
             let moved = if new > old { new - old } else { old - new }
-            moved > 0.0 && moved >= object.cov_increment
+            moved > 0.0 && moved >= step
         }
-        .Enumerated(new) => !(before is .Enumerated(old) && old == new)
-        _ => true
+        _ => value_octets([before.clone()]) != value_octets([value.clone()])
     }
+}
+
+/// The Status_Flags of every object: all false.
+priv fn server_status_flags() -> Value {
+    Value.BitString { unused: 4, octets: [0] }
+}
+
+/// The value a subscription to the object at `held` follows, and whether it has to be told.
+priv fn followed_value(state: ServerState, held: u64, subscription: Subscription) -> (Value, bool) {
+    let object = state.objects[held].clone()
+    let value = if followed_property(subscription) == PROPERTY_STATUS_FLAGS { server_status_flags() } else { commanded_value(object.present_value, state.commands[held].clone()) }
+    let changed = has_changed(subscription.increment ?? object.cov_increment, subscription.reported, value)
+    (value, changed)
 }
 
 /// An invoke ID that no notification waits for. There are fewer subscriptions than IDs.
@@ -34,6 +46,13 @@ priv fn free_invoke(mut state: ServerState) -> u8 {
         }
         if !used { return id }
     }
+}
+
+/// What a notification lists: the property that is followed and, beside the Present_Value, the Status_Flags.
+priv fn server_notified_values(property: u32, value: Value) -> Vec<CovValue> {
+    let flags = CovValue { property: PROPERTY_STATUS_FLAGS, index: .None, values: [server_status_flags()], priority: .None }
+    if property == PROPERTY_STATUS_FLAGS { return [flags] }
+    [CovValue { property, index: .None, values: [value.clone()], priority: .None }, flags]
 }
 
 /// The notifications to send at `now`.
@@ -58,17 +77,14 @@ priv fn due_notifications(mut state: ServerState, now: u64) -> Vec<Outgoing> {
         if subscription.last_sent is .Some(sent) && now < sent + NOTIFY_INTERVAL_NS { continue }
         let .Some(held) = server_place(state, subscription.object) else { continue }
         let object = state.objects[held].clone()
-        let value = commanded_value(object, state.commands[held].clone())
-        if !has_changed(object, subscription.reported, value) { continue }
+        let (value, changed) = followed_value(state, held, subscription)
+        if !changed { continue }
         if !rate_allows(mut state.notifications, now) { continue }
         let invoke: Option<u8> = if subscription.confirmed { .Some(free_invoke(mut state)) } else { .None }
         let notification = CovNotification {
             process: subscription.process, device: device_id(state.options), object: object.id,
             time_remaining_s: seconds_left(subscription, now), confirmed: subscription.confirmed,
-            values: [
-                CovValue { property: PROPERTY_PRESENT_VALUE, index: .None, values: [value.clone()], priority: .None },
-                CovValue { property: PROPERTY_STATUS_FLAGS, index: .None, values: [Value.BitString { unused: 4, octets: [0] }], priority: .None },
-            ],
+            values: server_notified_values(followed_property(subscription), value),
         }
         let frame = cov_notification_frame(subscription.station, invoke, notification)
         if invoke is .Some(id) {
@@ -89,8 +105,8 @@ priv fn next_wake(state: ServerState, now: u64) -> Option<u64> {
             waiting.retry_at
         } else {
             let .Some(held) = server_place(state, subscription.object) else { continue }
-            let object = state.objects[held].clone()
-            if !has_changed(object, subscription.reported, commanded_value(object, state.commands[held].clone())) { continue }
+            let (_, changed) = followed_value(state, held, subscription)
+            if !changed { continue }
             if subscription.last_sent is .Some(sent) { sent + NOTIFY_INTERVAL_NS } else { now }
         }
         let soonest = if at > now + NOTIFY_PAUSE_NS { at } else { now + NOTIFY_PAUSE_NS }

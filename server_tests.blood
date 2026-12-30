@@ -84,7 +84,7 @@ test "an object is added once, with a name of its own and a value of its type" {
         point(3, 2, "Two states", .Enumerated(2))?
         point(3, 2, "Real for binary", .Real(0.0))?
         point(2, MAX_OBJECT_INSTANCE, "Wildcard", .Real(0.0))?
-        point(13, 1, "Multi-state", .Unsigned(1))?
+        point(13, 1, "Multi-state without states", .Unsigned(1))?
         point(8, 1, "Device", .Unsigned(1))?
     ]
     for object in refused { assert (try server.add(object)) is .Err(_) }
@@ -169,8 +169,8 @@ test "a routed request whose source address is longer than any network has is dr
 test "another service is rejected, a segmented request aborted, a request longer than the server takes rejected" {
     let server = plant_server()?
     defer Server.close(move server)
-    // DeviceCommunicationControl and WritePropertyMultiple are not served
-    for apdu in [b"\x00\x05\x02\x11\x19\x01".to_vec(), b"\x00\x05\x02\x10\x0c\x00\x80\x00\x01\x1e\x09\x55\x2e\x44\x41\xf0\x00\x00\x2f\x1f".to_vec()] {
+    // DeviceCommunicationControl and CreateObject are not served
+    for apdu in [b"\x00\x05\x02\x11\x19\x01".to_vec(), b"\x00\x05\x02\x0a\x0e\x09\x02\x0f".to_vec()] {
         assert ask(server, server_frame(0x0a, 4, apdu.view_of()).view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { invoke, reason } && invoke == 2 && reason == 9
     }
     assert ask(server, server_frame(0x0a, 4, b"\x08\x05\x03\x00\x02\x0c\x0c").view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Abort { invoke, reason } && invoke == 3 && reason == 4

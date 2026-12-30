@@ -67,7 +67,8 @@ Dependencies go one way: values -> messages -> network -> client -> services.
 | | `server_read.blood` | the device object; ReadProperty and ReadPropertyMultiple as the server answers them (pure) |
 | | `server_discovery.blood` | Who-Is and Who-Has: what is answered and where it goes (pure) |
 | | `server_write.blood` | WriteProperty: what may be written, the priority array, `ServerWrite` and the writes that wait |
-| | `server_cov.blood` | SubscribeCOV: the table of subscriptions and Active_COV_Subscriptions |
+| | `server_write_many.blood` | WritePropertyMultiple: the writes in order up to the first refused one |
+| | `server_cov.blood` | SubscribeCOV and SubscribeCOVProperty: the table of subscriptions and Active_COV_Subscriptions |
 | | `server_notify.blood` | the notifications that are due, repeated and acknowledged |
 | | `server_limits.blood` | at most so many in a second |
 | | `server_wire.blood` | `Wire.Serving`: the server beside a client |

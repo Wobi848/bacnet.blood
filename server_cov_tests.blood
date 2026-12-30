@@ -70,9 +70,6 @@ test "only an object with a present value of the program can be followed" {
     defer Server.close(move server)
     assert subscribe_as(server, address_of(10), 1, ObjectId.new(8, 1001)?, minutes(false), 0)? == .Some((ERROR_CLASS_OBJECT, ERROR_CODE_OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED))
     assert subscribe_as(server, address_of(10), 1, ObjectId.new(0, 9)?, minutes(false), 0)? == .Some((ERROR_CLASS_OBJECT, ERROR_CODE_UNKNOWN_OBJECT))
-    // SubscribeCOVProperty is rejected
-    let apdu: Vec<u8> = [0x00, 0x05, 0x02, 28, 0x09, 0x01, 0x1c, 0x00, 0x00, 0x00, 0x01, 0x29, 0x00, 0x39, 0x3c, 0x4e, 0x09, 0x55, 0x4f]
-    assert ask(server, server_frame(0x0a, 4, apdu.view_of()).view_of()) is .Some(sent) && parse(sent.frame.view_of())?.answer is .Reject { .. }
     assert held_by(server) == 0
 }
 

@@ -23,6 +23,7 @@ priv const ERROR_CODE_INDEX_OF_SERVER: u64 = 42
 priv const ERROR_CODE_OBJECT_OF_SERVER: u64 = 31
 priv const REJECT_REASON_MISSING_PARAMETER: u64 = 5
 priv const REJECT_REASON_OTHER: u64 = 0
+priv const REJECT_REASON_TOO_MANY_ARGUMENTS: u64 = 7
 /// The octets of APDU before the service octets of a ComplexACK.
 priv const SERVED_ACK_HEADER_OCTETS: u64 = 3
 
@@ -77,10 +78,11 @@ priv fn device_value(state: ServerState, property: u32) -> Option<Vec<Value>> {
         PROPERTY_APPLICATION_SOFTWARE_VERSION => [Value.Text(options.application_software_version.clone())]
         PROPERTY_PROTOCOL_VERSION => [Value.Unsigned(1)]
         PROPERTY_PROTOCOL_REVISION => [Value.Unsigned(PROTOCOL_REVISION)]
-        // bits 5 subscribeCOV, 12 readProperty, 14 readPropertyMultiple, 15 writeProperty, 33 who-Has, 34 who-Is, of 41
-        PROPERTY_SERVICES_SUPPORTED => [Value.BitString { unused: 7, octets: [0x04, 0x0b, 0x00, 0x00, 0x60, 0x00] }]
-        // bits 0 to 5 and 8, of 55
-        PROPERTY_OBJECT_TYPES_SUPPORTED => [Value.BitString { unused: 1, octets: [0xfc, 0x80, 0, 0, 0, 0, 0] }]
+        // bits 5 subscribeCOV, 12 readProperty, 14 readPropertyMultiple, 15 writeProperty, 16 writePropertyMultiple,
+        // 33 who-Has, 34 who-Is, 38 subscribeCOVProperty, of 41
+        PROPERTY_SERVICES_SUPPORTED => [Value.BitString { unused: 7, octets: [0x04, 0x0b, 0x80, 0x00, 0x62, 0x00] }]
+        // bits 0 to 5, 8, 13, 14 and 19, of 55
+        PROPERTY_OBJECT_TYPES_SUPPORTED => [Value.BitString { unused: 1, octets: [0xfc, 0x86, 0x10, 0, 0, 0, 0] }]
         PROPERTY_OBJECT_LIST => {
             let listed: Vec<Value> = [Value.Object(device_id(options))]
             for object in state.objects { listed.push(Value.Object(object.id)) }
@@ -132,7 +134,7 @@ priv fn server_reading(state: ServerState, asked: ObjectId, property: u32, index
 }
 
 priv fn is_array_property(property: u32) -> bool {
-    property == PROPERTY_OBJECT_LIST || property == PROPERTY_PRIORITY_ARRAY || property == PROPERTY_PROPERTY_LIST
+    property == PROPERTY_OBJECT_LIST || property == PROPERTY_PRIORITY_ARRAY || property == PROPERTY_PROPERTY_LIST || property == PROPERTY_STATE_TEXT
 }
 
 /// The octets of APDU the answer to `request` may have: what the requester takes, and no more than the server.
