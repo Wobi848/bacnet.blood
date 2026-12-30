@@ -71,6 +71,7 @@ priv fn medium_of(command: Command) -> Medium fails { std.Malformed, Refusal } {
         .Object(.Delete { address, bind, port, .. }) => medium_to(address, bind, port)?
         .List(.Add { address, bind, port, .. }) => medium_to(address, bind, port)?
         .List(.Remove { address, bind, port, .. }) => medium_to(address, bind, port)?
+        .Report(args) => medium_to(args.address, args.bind, args.port)?
         .Read { address, bind, port, .. } => medium_to(address, bind, port)?
     }
 }

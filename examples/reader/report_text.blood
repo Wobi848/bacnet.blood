@@ -1,0 +1,76 @@
+/// How the report shows what a device answered. Without `--with-names` nothing that could name the device or its site
+/// gets through: no device instance, no address and no text or octets of the device, except the model name and the
+/// firmware revision. Every text of a device loses its control characters. Pure.
+namespace bacnet_reader
+
+/// The longest text of a device that the report repeats, and the most values of one property it lists.
+priv const MOST_CHARACTERS: u64 = 80
+priv const MOST_VALUES: u64 = 16
+
+/// The properties from this number on belong to a vendor, who may put anything in them.
+priv const FIRST_PROPRIETARY: u32 = 512
+
+/// Whether the property's text is shown without `--with-names`: it says which product this is, not which device.
+priv fn always_shown(property: u32) -> bool {
+    property == bacnet.PROPERTY_MODEL_NAME || property == bacnet.PROPERTY_FIRMWARE_REVISION
+}
+
+/// The first `MOST_CHARACTERS` characters, without control characters.
+priv fn shortened(text: str) -> str {
+    let clean = bacnet.printable_text(text)
+    let short = ""
+    let count: u64 = 0
+    for character in std.text.chars(clean) {
+        if count == MOST_CHARACTERS { return "$short..." }
+        std.text.push_char(mut short, std.text.Char(character))
+        count += 1
+    }
+    short
+}
+
+/// A text of a device: itself, or only how long it is and whether it has characters that would harm a terminal.
+/// A text that is not valid in its character set does not get here: it is `Value.Unsupported`.
+priv fn text_words(text: str, shown: bool) -> str {
+    if shown { return "\"${shortened(text)}\"" }
+    let count: u64 = 0
+    for _ in std.text.chars(text) { count += 1 }
+    let kind = if bacnet.printable_text(text) == text { "valid text" } else { "text with control characters" }
+    "($count characters, $kind)"
+}
+
+/// The type of an object as the standard names it: "analog-input".
+priv fn type_words(object: bacnet.ObjectId) -> str {
+    object.show().split(" ")[0].clone()
+}
+
+/// An object; the instance of a device object is the device's number and is shown only with names.
+priv fn object_words(object: bacnet.ObjectId, names: bool) -> str {
+    if object.kind() == bacnet.DEVICE_TYPE && !names { return "device (instance not shown)" }
+    object.show()
+}
+
+/// One value of `property` of an object of `object_type`.
+priv fn value_words(value: bacnet.Value, object_type: u32, property: u32, names: bool) -> str {
+    if property >= FIRST_PROPRIETARY && !names { return "(a vendor's value, not shown)" }
+    match value {
+        .Text(text) => text_words(text, names || always_shown(property))
+        .OctetString(octets) => "(${octets.len()} octets)"
+        .Object(id) => object_words(id, names)
+        .Constructed { number, values } => "(constructed, ${values.len()} values)"
+        .Tagged { number, octets } => "(${octets.len()} octets of context $number)"
+        .Unsupported(why) => "(not readable: ${shortened(why)})"
+        other => bacnet.printable_text(other.show_property(object_type, property))
+    }
+}
+
+/// The values of a property, a long list only as its length.
+priv fn values_words(values: Vec<bacnet.Value>, object_type: u32, property: u32, names: bool) -> str {
+    if values.len() == 0 { return "(empty)" }
+    if values.len() > MOST_VALUES { return "(${values.len()} values)" }
+    std.text.join([value_words(value, object_type, property, names) for value in values], ", ")
+}
+
+/// The name of a property, or its number.
+priv fn property_words(property: u32) -> str {
+    bacnet.property_name(property)
+}

@@ -1,0 +1,25 @@
+namespace bacnet_reader
+
+test "the object list is counted by type" {
+    let lines: Vec<str> = []
+    count_by_type([bacnet.ObjectId.new(0, 1)?, bacnet.ObjectId.new(2, 1)?, bacnet.ObjectId.new(0, 2)?], mut lines)
+    assert lines == ["3 objects", "analog-input: 2", "analog-value: 1"]
+}
+
+test "an object list with a value that is no object is refused" {
+    assert (try objects_of([.Unsigned(1)])) is .Err(_)
+}
+
+test "a list that was not given whole is read by index, no further than --objects" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = plant_of(fake)?
+    provide { bacnet.Wire.Fake(fake) } {
+        let client = bacnet.Client.new()
+        let run = Run { device: plant.clone(), names: false, most_objects: 3, objects: [], read: [] }
+        let lines: Vec<str> = []
+        assert list_by_index(mut client, mut run, mut lines)? is .Done
+        assert run.objects.len() == 3
+        assert std.text.join(lines, "|").contains("only the first 3 were read (--objects)")
+    }
+}

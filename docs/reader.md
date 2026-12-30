@@ -69,6 +69,10 @@ bacnet_reader schedule-day ADDRESS schedule,1 monday "06:00=21.5,18:00=17" [--ye
 bacnet_reader schedule-exception ADDRESS schedule,1 "00:00=17" --date 2026-12-25 --priority 3 [--position N] [--yes] [--bind IP] [--port N]
 bacnet_reader calendar-dates ADDRESS calendar,1 "2026-12-25,2026-12-24..2027-01-02" [--yes] [--bind IP] [--port N]
 
+# check what the library can do with one device and write a text report; only reads are sent (docs/device-test.md). Without
+# --with-names no address, instance, name or text of the device is in it; exit code 0 when nothing failed
+bacnet_reader report ADDRESS [--objects N] [--pause MS] [--limit S] [--with-names] [--output FILE] [--overwrite] [--bind IP] [--port N]
+
 # list the objects of one device: type and instance, name, present value, and the present value in words (with its unit)
 bacnet_reader read ADDRESS [--bind IP] [--port N] [--batch N] [--one-by-one] [--max-apdu N]
 
@@ -189,7 +193,7 @@ bacnet_reader write 5 analog-output,1 42 --priority 8 --mstp /dev/ttyUSB0 --stat
   cannot be opened, nobody else is heard, or another station has the address.
 - An answer is asked for in at most 480 octets, what a frame carries (`--max-apdu` cannot raise it).
 - A writing command without `--yes` also says on stderr which station on which port it would go to.
-- Ctrl-C ends `watch` with its subscription cancelled; other commands are ended at once, and the trunk then takes a
+- Ctrl-C ends `watch` with its subscription cancelled and `report` with what it has; other commands are ended at once, and the trunk then takes a
   few seconds to notice that the station is gone.
 
 ## Writing

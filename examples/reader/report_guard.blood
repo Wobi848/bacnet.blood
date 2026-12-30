@@ -1,0 +1,64 @@
+/// The layer between the report and the network: it lets only the confirmed reads of the report through (and the
+/// acknowledgement of a segment and an abort, which belong to an answer), waits before each request and ends the run at
+/// Ctrl-C or at the time limit. So nothing the library does for a step can write, subscribe or broadcast.
+namespace bacnet_reader
+
+/// The confirmed services of the report (clause 21): ReadProperty, ReadPropertyMultiple, ReadRange, GetEventInformation.
+priv const SERVICE_READ_PROPERTY: u8 = 12
+priv const SERVICE_READ_PROPERTY_MULTIPLE: u8 = 14
+priv const SERVICE_READ_RANGE: u8 = 26
+priv const SERVICE_GET_EVENT_INFORMATION: u8 = 29
+
+/// The "path" of the `std.sys.IoError` that a refused send fails with: why nothing was sent. Its kind is one that the
+/// library passes on; a kind that only an address can cause it would take as an unreachable device.
+priv const STOP_INTERRUPTED: str = "report: interrupted"
+priv const STOP_TIME_LIMIT: str = "report: time limit"
+priv const STOP_NOT_A_READ: str = "report: not a read"
+
+/// What a frame of the client is.
+@derive(Copy, Eq)
+priv enum Sent {
+    /// A confirmed request with this service number.
+    Request(u8)
+    /// A SegmentACK or an Abort: part of receiving an answer.
+    Answering
+    Other
+}
+
+/// What `frame` (BACnet/IPv4, as every client sends it) is; anything that is not a plain unicast frame is `Other`.
+priv fn sent_of(frame: [u8]) -> Sent {
+    if frame.len() < 8 || frame[0] != 0x81 || frame[1] != 0x0a || frame[4] != 0x01 { return .Other }
+    // no network layer message, no routed destination or source
+    if frame[5] != 0x00 && frame[5] != 0x04 { return .Other }
+    let kind = frame[6] >> 4
+    if kind == 4 || kind == 7 { return .Answering }
+    // a confirmed request that is not segmented
+    if kind != 0 || frame[6] & 0x08 != 0 || frame.len() < 10 { return .Other }
+    .Request(frame[9])
+}
+
+priv fn is_a_read(service: u8) -> bool {
+    service == SERVICE_READ_PROPERTY || service == SERVICE_READ_PROPERTY_MULTIPLE || service == SERVICE_READ_RANGE || service == SERVICE_GET_EVENT_INFORMATION
+}
+
+priv layer ReadsOnly(pause_ns: u64, deadline_ns: u64, signals: std.sys.SignalWatcher): bacnet.Wire needs { bacnet.Wire, std.sys.Clock, std.sys.Signals } {
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        match sent_of(frame) {
+            .Answering => {}
+            .Other => fail std.sys.IoError { path: STOP_NOT_A_READ, kind: std.sys.IoKind.BrokenPipe }
+            .Request(service) => {
+                if !is_a_read(service) { fail std.sys.IoError { path: STOP_NOT_A_READ, kind: std.sys.IoKind.BrokenPipe } }
+                if std.sys.Signals.try_recv(signals)? is .Some(_) { fail std.sys.IoError { path: STOP_INTERRUPTED, kind: std.sys.IoKind.BrokenPipe } }
+                if std.sys.Clock.now() >= deadline_ns { fail std.sys.IoError { path: STOP_TIME_LIMIT, kind: std.sys.IoKind.BrokenPipe } }
+                std.sys.Clock.sleep(std.time.Duration { ns: pause_ns.to_i64() })
+            }
+        }
+        bacnet.Wire.send(to, frame)?
+    }
+    fn receive(timeout_ns: u64) -> Option<bacnet.Datagram> fails { std.sys.IoError } {
+        bacnet.Wire.receive(timeout_ns)?
+    }
+    fn now() -> u64 {
+        bacnet.Wire.now()
+    }
+}

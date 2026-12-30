@@ -1,0 +1,24 @@
+/// The words of `bacnet_reader report`.
+namespace bacnet_reader
+
+@derive(cli.Command)
+pub struct ReportArgs {
+    @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")
+    pub address: str
+    @cli.Command(help: "Objects whose name and present value are read, at most 1000", default: "50")
+    pub objects: u64
+    @cli.Command(help: "Milliseconds to wait before each request, at least 20", default: "50")
+    pub pause: u64
+    @cli.Command(help: "Seconds the whole run may take, at most 3600", default: "300")
+    pub limit: u64
+    @cli.Command(help: "Put names, texts, the address and the device instance into the report")
+    pub with_names: bool
+    @cli.Command(help: "The file the report is written to; left out, standard output. One that is there is not touched without --overwrite")
+    pub output: Option<str>
+    @cli.Command(help: "Replace the file of --output if it is there")
+    pub overwrite: bool
+    @cli.Command(help: "Own address to send from", default: "0.0.0.0")
+    pub bind: str
+    @cli.Command(help: "UDP port of the BACnet network", default: "47808")
+    pub port: u16
+}

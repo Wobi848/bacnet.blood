@@ -70,3 +70,11 @@ test "a link-local address needs its interface, and no other one takes one" {
     assert own("fe80::2", "fe80::7%3").starts_with("a link-local address needs")
     assert own("0.0.0.0", "fd00::7%3").starts_with("only a link-local address")
 }
+
+test "a broadcast, a group and no address are not one host" {
+    for text in ["10.0.0.7", "192.168.10.20", "127.0.0.1", "fd00::7", "fe80::1%2"] { assert is_one_host(ip_address_of(text, 47808)?) }
+    for text in ["255.255.255.255", "192.168.10.255", "224.0.0.1", "239.1.2.3", "240.0.0.1", "0.0.0.0", "ff02::bac0%2", "ff05::bac0", "::"] {
+        assert !is_one_host(ip_address_of(text, 47808)?)
+    }
+    assert is_one_host(address_of("5", 47808)?)
+}

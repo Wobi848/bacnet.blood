@@ -1,7 +1,6 @@
 /// A small BACnet reader for the terminal: finds devices and lists their objects, over IPv4, IPv6 and MS/TP.
 namespace bacnet_reader
-
-/// Finds BACnet devices (over IPv4, or over IPv6 for an IPv6 ADDRESS, such as fe80::1%2) and reads their objects. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates`, `write-file`, `backup save`, `backup restore`, `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove` are told to, and only with `--yes`.
+/// Finds BACnet devices (over IPv4, or over IPv6 for an IPv6 ADDRESS, such as fe80::1%2) and reads their objects. `report` only reads. It writes only what `write`, `write-many`, `release`, `clock`, `acknowledge`, `schedule-day`, `schedule-exception`, `calendar-dates`, `write-file`, `backup save`, `backup restore`, `restart`, `silence`, `wake`, `object create`, `object delete`, `list add` and `list remove` are told to, and only with `--yes`.
 @derive(cli.Command)
 @cli.Command(after_help: "Over MS/TP (RS-485): --mstp PORT --station N [--baud N (38400)] [--echo] with any command; ADDRESS is then a station (0 to 254).")
 pub enum Command {
@@ -381,6 +380,8 @@ pub enum Command {
     Object(ObjectCommand)
     /// Add or remove elements of a list property (AddListElement, RemoveListElement); sends only with --yes
     List(ListCommand)
+    /// Check what this library can do with one device and write a text report; only reads are sent
+    Report(ReportArgs)
     /// List the objects of the device at an address, with name and present value
     Read {
         @cli.Command(positional: true, help: "IP address of the device, or with --mstp its station")

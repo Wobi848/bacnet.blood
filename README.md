@@ -241,7 +241,8 @@ test "the valve is open once something is written to it" {
 
 The network is the service `Wire`, so a layer of your own works too. `blood check && blood lint && blood test` needs
 nothing else; [docs/testing.md](docs/testing.md) says what the tests against real implementations need, and
-[docs/reader.md](docs/reader.md) builds the example program `bacnet_reader` and has every option of it.
+[docs/reader.md](docs/reader.md) builds the example program `bacnet_reader` and has every option of it. Before you try a real device,
+read [trying a device on a test bench](docs/device-test.md).
 
 **Errors** are values. A request fails with `bacnet.Error` (`NoAnswer`, `Device { class, code }` when the device refuses,
 `Rejected`, `Aborted`, `TooLarge`, `Unreachable`, `BadMessage` and more) or with `std.sys.IoError` when a socket breaks, so

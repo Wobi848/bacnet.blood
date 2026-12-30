@@ -1,0 +1,146 @@
+/// The `report` command: a read-only check of one device, step by step, written as one text report. Only confirmed reads
+/// are sent (`report_guard.blood`), one at a time with a pause between them.
+namespace bacnet_reader
+
+priv const NANOS_PER_MILLI: u64 = 1_000_000
+priv const LEAST_PAUSE_MS: u64 = 20
+priv const MOST_PAUSE_MS: u64 = 10_000
+priv const MOST_REPORT_OBJECTS: u64 = 1000
+
+/// The options of `report`.
+@derive(Copy)
+priv struct Wanted {
+    priv most_objects: u64
+    priv pause_ms: u64
+    priv limit_s: u64
+    priv names: bool
+}
+
+/// The report so far.
+priv struct Report {
+    priv text: str
+    priv ok: u64
+    priv skipped: u64
+    priv refused: u64
+    priv failed: u64
+    priv identified: bool
+    priv stopped: bool
+}
+
+priv fn network_words(address: std.sys.SocketAddr) -> str {
+    if is_station_address(address) { return "MS/TP" }
+    if address.is_v6() { "BACnet/IPv6" } else { "BACnet/IPv4" }
+}
+
+priv fn new_report(address: std.sys.SocketAddr, names: bool) -> Report {
+    let privacy = if names { "Names, texts, the address and the device instance of the device are in it (--with-names)." } else { "Without the address, the device instance, names and texts of the device; vendor id, model name and firmware are shown." }
+    Report { text: "bacnet_reader report, over ${network_words(address)}. Only reads were sent.\n$privacy\n", ok: 0, skipped: 0, refused: 0, failed: 0, identified: false, stopped: false }
+}
+
+/// Adds one step with its result and time, and says so on stderr.
+priv fn add_step(mut report: Report, title: str, millis: u64, lines: Vec<str>, status: Status) needs { std.sys.Stdio } {
+    let result = match status {
+        .Done => {
+            report.ok += 1
+            "ok"
+        }
+        .Skipped(why) => {
+            report.skipped += 1
+            "skipped: $why"
+        }
+        .Refused(why) => {
+            report.refused += 1
+            "refused by the device: $why"
+        }
+        .Failed(why) => {
+            report.failed += 1
+            "failed: $why"
+        }
+        .Stopped(why) => {
+            report.stopped = true
+            "stopped: $why"
+        }
+    }
+    let head = "$title: ${bacnet.printable_text(result)} ($millis ms)"
+    std.sys.Stdio.eprintln("bacnet_reader: $head")
+    report.text.push("\n$head\n")
+    for line in lines { report.text.push("  ${bacnet.printable_text(line)}\n") }
+}
+
+priv fn summary_line(report: Report) -> str {
+    let end = if report.stopped { "; stopped before the end" } else { "" }
+    "steps: ${report.ok} ok, ${report.refused} refused by the device, ${report.failed} failed, ${report.skipped} skipped$end"
+}
+
+priv fn exit_code_of(report: Report) -> u8 {
+    if report.identified && report.failed == 0 && !report.stopped { 0 } else { 1 }
+}
+
+/// Runs the steps against the device at `address` over the `Wire` that is there, which has to let only reads through.
+priv fn examine(address: std.sys.SocketAddr, wanted: Wanted) -> Report needs { std.sys.Stdio, bacnet.Wire, std.sys.Clock } {
+    let report = new_report(address, wanted.names)
+    let client = client_for(address)
+    let lines: Vec<str> = []
+    let started = std.sys.Clock.now()
+    let found: Option<bacnet.Device> = .None
+    let status: Status = try {
+        let device = client.identify(address)?
+        identity_lines(mut client, device, wanted.names, mut lines)?
+        found = .Some(device)
+        Status.Done
+    } catch {
+        std.sys.IoError { path, kind } => status_of_io(path, kind)
+        error => status_of_error(error)
+    }
+    add_step(mut report, "identify", (std.sys.Clock.now() - started) / NANOS_PER_MILLI, lines, status)
+    let .Some(device) = found else { return report }
+    report.identified = true
+    let run = Run { device: device.clone(), names: wanted.names, most_objects: wanted.most_objects, objects: [], read: [] }
+    for step in all_steps() {
+        if report.stopped { break }
+        let step_lines: Vec<str> = []
+        let from = std.sys.Clock.now()
+        let outcome: Status = try { run_step(step, mut client, mut run, mut step_lines)? } catch {
+            std.sys.IoError { path, kind } => status_of_io(path, kind)
+            error => status_of_error(error)
+        }
+        add_step(mut report, title_of(step), (std.sys.Clock.now() - from) / NANOS_PER_MILLI, step_lines, outcome)
+    }
+    report
+}
+
+/// Why the options cannot be taken, else `.None`.
+priv fn unusable(wanted: Wanted) -> Option<str> {
+    if wanted.most_objects > MOST_REPORT_OBJECTS { return .Some("--objects is at most $MOST_REPORT_OBJECTS") }
+    if wanted.pause_ms < LEAST_PAUSE_MS || wanted.pause_ms > MOST_PAUSE_MS { return .Some("--pause is in milliseconds, $LEAST_PAUSE_MS to $MOST_PAUSE_MS") }
+    if wanted.limit_s == 0 || wanted.limit_s > MAX_WAIT_SECONDS { return .Some("--limit is the number of seconds for the whole run, 1 to $MAX_WAIT_SECONDS") }
+    .None
+}
+
+priv fn report_device(link: Link, wanted: Wanted, output: Option<str>, overwrite: bool) -> u8 needs { std.sys.Stdio, bacnet.Wire, std.sys.Clock, std.sys.Signals, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if unusable(wanted) is .Some(problem) { return complain(problem) }
+    // before anything is asked of the device
+    if output is .Some(path) && !overwrite && is_there(path) { return complain("$path is there already; --overwrite replaces it") }
+    let target = address_of(link.address, link.port)?
+    if !is_one_host(target) { return complain("report asks one device: ${link.address} is a broadcast, a group or no address (an IPv4 address that ends in 255 is taken for a broadcast)") }
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer std.sys.Signals.close(move signals)?
+    let deadline = std.sys.Clock.now().saturating_add(wanted.limit_s * NANOS_PER_SECOND)
+    let report = new_report(target, wanted.names)
+    provide { ReadsOnly(wanted.pause_ms * NANOS_PER_MILLI, deadline, signals) } {
+        report = examine(target, wanted)
+    }
+    report.text.push("\n${summary_line(report)}\n")
+    match output {
+        .Some(path) => {
+            if save(path, std.bytes.of_str(report.text).view_of(), overwrite) != 0 {
+                // the run is not lost: it cannot be repeated for free on a real device
+                let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(report.text).view_of())?
+                return 1
+            }
+            std.sys.Stdio.eprintln("bacnet_reader: ${summary_line(report)}")
+        }
+        .None => { let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(report.text).view_of())? }
+    }
+    exit_code_of(report)
+}

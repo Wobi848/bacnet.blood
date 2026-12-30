@@ -125,6 +125,10 @@ run_reader write fd00:77::1 "$input" 1 --yes
 run_reader watch fd00:77::1 "$output" --seconds 2
 [ "$code" -eq 0 ] && grep -q "present-value=" "$work/out" || fail "no notification over IPv6: $(said)"
 
+run_reader report fd00:77::1 --pause 20
+[ "$code" -eq 0 ] && grep -q "over BACnet/IPv6" "$work/out" && grep -q " 0 failed" "$work/out" && ! grep -q "Stack-3001\|fd00:77" "$work/out" \
+    || fail "report over IPv6: $(said)"
+
 # --- foreign device: the server is no BBMD, and says so ---------------------------------------
 run_reader scan --bbmd "[fd00:77::1]:47808" --bind fd00:77::2 --wait 1
 [ "$code" -eq 1 ] && grep -q "does not register foreign devices" "$work/err" || fail "registering over IPv6 at a server that is no BBMD: $(said)"
@@ -137,4 +141,4 @@ run_reader read fd00:77::99
 [ $(($(date +%s) - started)) -lt 20 ] || fail "reading from an address that nobody has took too long"
 grep -q "does not answer" "$work/err" || fail "no words for an address that nobody has: $(said)"
 
-echo "ok: IPv6: search of the site group, $(wc -l <"$work/four.columns") objects read by global and link-local address as over IPv4, writing and releasing, a notification, a refused registration, an address without a device ends"
+echo "ok: IPv6: search of the site group, $(wc -l <"$work/four.columns") objects read by global and link-local address as over IPv4, writing and releasing, a notification, a report without names, a refused registration, an address without a device ends"

@@ -1,0 +1,135 @@
+namespace bacnet_reader
+
+/// Below the guard: what reaches the network is a confirmed read or belongs to an answer, or the test fails.
+priv layer OnlyReadsSent: bacnet.Wire needs { bacnet.Wire } {
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        match sent_of(frame) {
+            .Answering => {}
+            .Request(service) => assert service == 12 || service == 14 || service == 26 || service == 29
+            .Other => assert false
+        }
+        bacnet.Wire.send(to, frame)?
+    }
+    fn receive(timeout_ns: u64) -> Option<bacnet.Datagram> fails { std.sys.IoError } {
+        bacnet.Wire.receive(timeout_ns)?
+    }
+    fn now() -> u64 {
+        bacnet.Wire.now()
+    }
+}
+
+const NAME_OF_DEVICE: str = "Secret plant 7"
+
+/// A device with a little of everything the fake can hold.
+priv fn plant_of(fake: bacnet.Fake) -> bacnet.Device fails { bacnet.Error, bacnet.ObjectIdError } {
+    let plant = fake.add_device(4711, NAME_OF_DEVICE)?
+    fake.set_property(plant, plant.id, bacnet.PROPERTY_MODEL_NAME, [.Text("Model X")])?
+    fake.set_property(plant, plant.id, bacnet.PROPERTY_DESCRIPTION, [.Text("Cellar of Main Street 1")])?
+    let input = bacnet.ObjectId.new(0, 1)?
+    fake.add_object(plant, input, "Room 12 temperature", .Real(21.5))?
+    fake.set_property(plant, input, bacnet.PROPERTY_UNITS, [.Enumerated(62)])?
+    let setpoint = bacnet.ObjectId.new(2, 1)?
+    fake.add_commandable(plant, setpoint, "Room 12 setpoint", .Real(20.0))?
+    let mode = bacnet.ObjectId.new(19, 1)?
+    fake.add_object(plant, mode, "Room 12 mode\u{1b}[2J", .Unsigned(1))?
+    fake.set_property(plant, mode, bacnet.PROPERTY_STATE_TEXT, [.Text("Holiday of Smith"), .Text("on")])?
+    let label = bacnet.ObjectId.new(40, 1)?
+    fake.add_object(plant, label, "Label", .Text("Tenant Jones"))?
+    for instance in 2..=8 {
+        fake.add_object(plant, bacnet.ObjectId.new(3, instance.to_u32())?, "Door $instance", .Enumerated(0))?
+    }
+    plant
+}
+
+priv fn wanted(names: bool) -> Wanted {
+    Wanted { most_objects: 50, pause_ms: 0, limit_s: 300, names }
+}
+
+/// The report about `device`, through the guard, and the recorder below it; `deadline_ns` ends the run.
+priv fn report_of(fake: bacnet.Fake, device: bacnet.Device, names: bool, deadline_ns: u64) -> Report needs { std.sys.Stdio, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Hup])?
+    defer std.sys.Signals.close(move signals)?
+    let report = new_report(device.address, names)
+    provide { bacnet.Wire.Fake(fake), OnlyReadsSent, ReadsOnly(0, deadline_ns, signals) } {
+        report = examine(device.address, wanted(names))
+    }
+    report.text.push(summary_line(report))
+    report
+}
+
+test "a report goes through every step, sends only reads and holds nothing that names the device" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = plant_of(fake)?
+    provide { std.sys.Host } {
+        let report = report_of(fake, plant, false, std.u64.MAX)?
+        assert report.failed == 0
+        assert exit_code_of(report) == 0
+        for step in all_steps() { assert report.text.contains("\n${title_of(step)}: ") }
+        for secret in ["Secret", "Room 12", "Main Street", "Smith", "Jones", "4711", "Door", "\u{1b}", device_text(plant.address)] {
+            assert !report.text.contains(secret)
+        }
+        assert report.text.contains("model-name: \"Model X\"")
+        assert report.text.contains("vendor id: ")
+    }
+    assert fake.written().is_empty()
+}
+
+test "with --with-names the names are there, still without control characters" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = plant_of(fake)?
+    provide { std.sys.Host } {
+        let report = report_of(fake, plant, true, std.u64.MAX)?
+        for shown in [NAME_OF_DEVICE, "Room 12 temperature", "Smith", "Jones", "device instance 4711"] {
+            assert report.text.contains(shown)
+        }
+        assert !report.text.contains("\u{1b}")
+    }
+}
+
+test "a silent device ends the report after the first step" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = plant_of(fake)?
+    fake.set_behaviour(plant, .Silent)?
+    provide { std.sys.Host } {
+        let report = report_of(fake, plant, false, std.u64.MAX)?
+        assert report.text.contains("identify: failed: no answer")
+        assert !report.text.contains(title_of(.DeviceObject))
+        assert report.failed == 1 && report.ok == 0
+        assert exit_code_of(report) == 1
+    }
+}
+
+test "what the device refuses is no failure" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = plant_of(fake)?
+    fake.refuse(plant, plant.id, bacnet.PROPERTY_OBJECT_LIST, 2, 27)?
+    provide { std.sys.Host } {
+        let report = report_of(fake, plant, false, std.u64.MAX)?
+        assert report.text.contains("object list, whole: refused by the device: ")
+        assert report.refused > 0 && report.failed == 0
+        assert exit_code_of(report) == 0
+    }
+}
+
+test "the time limit ends the run and says so" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = plant_of(fake)?
+    provide { std.sys.Host } {
+        let report = report_of(fake, plant, false, 0)?
+        assert report.text.contains("identify: stopped: the time limit of --limit is reached")
+        assert report.stopped && exit_code_of(report) == 1
+    }
+}
+
+test "options out of range are refused" {
+    assert unusable(Wanted { most_objects: 50, pause_ms: 20, limit_s: 1, names: false }) is .None
+    assert unusable(Wanted { most_objects: 50, pause_ms: 19, limit_s: 1, names: false }) is .Some(_)
+    assert unusable(Wanted { most_objects: 1001, pause_ms: 20, limit_s: 1, names: false }) is .Some(_)
+    assert unusable(Wanted { most_objects: 50, pause_ms: 20, limit_s: 0, names: false }) is .Some(_)
+    assert unusable(Wanted { most_objects: 50, pause_ms: 20, limit_s: 3601, names: false }) is .Some(_)
+}

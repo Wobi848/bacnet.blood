@@ -38,7 +38,7 @@ priv fn run_on_trunk(trunk: Trunk, move command: Command) -> u8 needs { serial.S
     let monitor = bacnet_mstp.Monitor.new()
     defer monitor.release()
     try {
-        if command is .Watch { .. } { watch_as_station(trunk, monitor, move command)? } else { as_station(trunk, monitor, move command)? }
+        if command is .Watch { .. } || command is .Report(_) { watch_as_station(trunk, monitor, move command)? } else { as_station(trunk, monitor, move command)? }
     } catch {
         std.sys.IoError { path, kind } => {
             if kind is .Other { code } && code == std.os.EADDRINUSE { return complain(join_problem(.AddressInUse, trunk)) }
@@ -62,7 +62,7 @@ priv fn as_station(trunk: Trunk, monitor: view bacnet_mstp.Monitor, move command
     }
 }
 
-/// `watch` ends at Ctrl-C by cancelling its subscription, so the signals are held back before the station's thread
+/// `watch` ends at Ctrl-C by cancelling its subscription and `report` by writing what it has, so the signals are held back before the station's thread
 /// exists: it inherits that, else a signal would end the program in it.
 priv fn watch_as_station(trunk: Trunk, monitor: view bacnet_mstp.Monitor, move command: Command) -> u8 needs { serial.System, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Fs, std.sys.Threads } fails { std.sys.IoError, std.Malformed, bacnet.Error, Refusal, bacnet_mstp.BadSettings } {
     let signals = std.sys.Signals.open([.Int, .Term, .Hup])?

@@ -1,0 +1,20 @@
+namespace bacnet_reader
+
+test "the objects of a step are the first of their types, never the device without being asked for" {
+    let device = bacnet.ObjectId.new(8, 1)?
+    let first = bacnet.ObjectId.new(2, 1)?
+    let second = bacnet.ObjectId.new(0, 1)?
+    let third = bacnet.ObjectId.new(2, 2)?
+    let all: Vec<bacnet.ObjectId> = [device, first, second, third]
+    let points: Vec<bacnet.ObjectId> = [first, second, third]
+    let one: Vec<bacnet.ObjectId> = [first]
+    let values: Vec<bacnet.ObjectId> = [first, third]
+    assert objects_of_kinds(all, [], 10) == points
+    assert objects_of_kinds(all, [], 1) == one
+    assert objects_of_kinds(all, [2], 10) == values
+}
+
+test "a property the object has not is none, not an error" {
+    let missing = bacnet.Outcome.Failed(bacnet.Error.Device { class: 2, code: 32 })
+    assert outcome_words(missing, bacnet.ObjectId.new(0, 1)?, bacnet.PROPERTY_PRESENT_VALUE, false) == "none"
+}

@@ -1,0 +1,36 @@
+namespace bacnet_reader
+
+fn frame_of(apdu: Vec<u8>) -> Vec<u8> {
+    let frame: Vec<u8> = [0x81, 0x0a, 0x00, 0x00, 0x01, 0x04]
+    for octet in apdu { frame.push(octet) }
+    frame
+}
+
+test "only the four reads and what belongs to an answer are told apart from the rest" {
+    assert sent_of(frame_of([0x02, 0x05, 0x01, 0x0c])) == .Request(12)
+    assert sent_of(frame_of([0x40, 0x01, 0x00, 0x01])) == .Answering
+    assert sent_of(frame_of([0x10, 0x08, 0x00, 0x00])) == .Other
+    assert sent_of([0x81, 0x0b, 0x00, 0x08, 0x01, 0x00, 0x10, 0x08]) == .Other
+    assert sent_of([0x81, 0x0a]) == .Other
+    for service in [12u8, 14, 26, 29] { assert is_a_read(service) }
+    for service in [0u8, 3, 5, 6, 7, 15, 16, 17, 20, 28] { assert !is_a_read(service) }
+}
+
+test "a write, a subscription and a time never reach the network" {
+    let fake = bacnet.Fake.new()
+    defer bacnet.Fake.close(move fake)
+    let plant = fake.add_device(1001, "AHU-01")?
+    let value = bacnet.ObjectId.new(2, 1)?
+    fake.add_commandable(plant, value, "Setpoint", bacnet.Value.Real(20.0))?
+    provide { std.sys.Host } {
+    let signals = std.sys.Signals.open([.Hup])?
+    defer std.sys.Signals.close(move signals)?
+    provide { bacnet.Wire.Fake(fake), ReadsOnly(0, std.u64.MAX, signals) } {
+        let client = bacnet.Client.new()
+        assert client.read(plant, value, bacnet.PROPERTY_PRESENT_VALUE, .None)?.len() == 1
+        assert try { client.write(plant, value, bacnet.PROPERTY_PRESENT_VALUE, .None, [bacnet.Value.Real(1.0)], .Some(8))?; "sent" } catch { std.sys.IoError { path, .. } => path.clone(), e => e.show() } == STOP_NOT_A_READ
+        assert try { client.subscribe_cov(plant, value, 1, 60, true)?; "sent" } catch { std.sys.IoError { path, .. } => path.clone(), e => e.show() } == STOP_NOT_A_READ
+    }
+    }
+    assert fake.written().is_empty()
+}

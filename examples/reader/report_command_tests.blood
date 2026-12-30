@@ -1,0 +1,8 @@
+namespace bacnet_reader
+
+test "report takes its options and has these values without them" {
+    let command = cli.parse<Command>(["report", "10.0.0.7", "--with-names", "--pause", "30"])?
+    let .Report(args) = command else { assert false }
+    assert args.address == "10.0.0.7" && args.with_names && args.pause == 30
+    assert args.objects == 50 && args.limit == 300 && args.port == 47808 && args.output is .None && !args.overwrite
+}

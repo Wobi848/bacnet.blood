@@ -92,6 +92,7 @@ priv fn run_command(move command: Command) -> u8 needs { bacnet.Wire, std.sys.St
         .Object(.Delete { address, object, yes, bind, port }) => return delete_object_command(Link { address, bind, port }, object, yes)?
         .List(.Add { address, object, property, elements, index, yes, bind, port }) => return change_list_command(Link { address, bind, port }, ListChange { adding: true, object, property, index, items: elements }, yes)?
         .List(.Remove { address, object, property, elements, index, yes, bind, port }) => return change_list_command(Link { address, bind, port }, ListChange { adding: false, object, property, index, items: elements }, yes)?
+        .Report(args) => return report_device(Link { address: args.address.clone(), bind: args.bind.clone(), port: args.port }, Wanted { most_objects: args.objects, pause_ms: args.pause, limit_s: args.limit, names: args.with_names }, args.output, args.overwrite)?
         .Read { address, bind, port, batch, one_by_one, max_apdu } => list_objects(address, port, batch, one_by_one, max_apdu)?
     }
     0

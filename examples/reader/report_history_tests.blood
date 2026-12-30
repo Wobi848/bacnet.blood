@@ -1,0 +1,8 @@
+namespace bacnet_reader
+
+test "a log record with a text is shown without the text" {
+    let time = bacnet.DateTime { year: 126, month: 12, day: 30, weekday: 3, hour: 10, minute: 0, second: 0, hundredth: 0 }
+    let record = bacnet.LogRecord { time, entry: .Data([.Value(.Text("Jones"))]), status_flags: .None }
+    assert !log_line(record, false).contains("Jones")
+    assert log_line(record, true).contains("Jones")
+}
