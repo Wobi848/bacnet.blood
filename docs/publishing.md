@@ -58,7 +58,21 @@ git push origin VERSION
 - [ ] The description of the repository is still true (`gh repo edit --description`).
 - [ ] The README renders on GitHub and its links work.
 
-## 4. Tell people
+## 4. The package bacnet_mstp
+
+When `mstp/` changed, or when its users need the new `bacnet`: after the tag of step 3, into a clone of
+[bacnet-mstp.blood](https://github.com/Wobi848/bacnet-mstp.blood) at `FOLDER`, with the next version of that package.
+
+```sh
+tests/export_mstp.sh FOLDER NEXT
+```
+
+- [ ] There: the versions and tags in the README, the example and the changelog (`tests/readme.sh` checks that they agree), `blood pkg lock`,
+  then `blood check && blood lint && blood test`.
+- [ ] Commit, push, wait for its CI, then tag and pre-release as in step 3, and try its README in an empty folder.
+- [ ] Here: the tags in [mstp.md](mstp.md#using-it).
+
+## 5. Tell people
 
 - [ ] Open an issue for each new idea in [first-issues.md](first-issues.md), with the label `good first issue` where it fits, and link it there.
 - [ ] Say where it stands, in plain words: pre-alpha, writes only when called, tried against simulators and bacnet-stack,

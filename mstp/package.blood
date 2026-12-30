@@ -1,10 +1,6 @@
-// The package of BACnet MS/TP. A user cannot add it as a subfolder of the git repository (tried with
-// Blood 0.0.26 and local repositories): a fetched package may not name `bacnet` by path ("external package
-// dependencies must use locked names, not paths") nor by name alone, because the library is the root of the
-// repository and not a subfolder. What works: clone the repository into the user's own workspace, list
-// "DIR" and "DIR/mstp" as members, and depend on `.Path { path: "DIR/mstp" }` with the caps below. A `.Git` source for `bacnet`
-// here would serve users (with one `Grant`), but this repository's own workspace would then fail, because
-// two packages claim the name `bacnet`; for that, `bacnet_mstp` would need a repository of its own.
+// The package of BACnet MS/TP, written here and added by users from its own repository, bacnet-mstp.blood, into which
+// tests/export_mstp.sh copies it: with Blood 0.0.26 a package fetched from a folder of a repository may not name `bacnet` by
+// path, and a `.Git` source for `bacnet` here would give this workspace two packages of that name.
 //
 // `serial` opens and sets the port. It declares system calls, so every `Dep` on the way to it says `allow_ffi: true`.
 Package {

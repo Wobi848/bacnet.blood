@@ -87,10 +87,11 @@ Done, in the package `bacnet_mstp` ([MS/TP](mstp.md)):
    opens it and sets its speed, also 76800 baud.
 5. **A real line**: two USB adapters joined by a short cable ([what was tried](mstp.md#what-was-tried)).
 
+Users add `bacnet_mstp` from [bacnet-mstp.blood](https://github.com/Wobi848/bacnet-mstp.blood).
+
 Open:
 
-6. **How users add `bacnet_mstp`**: Blood 0.0.26 cannot fetch it from the folder of this repository, so it may need one of its own.
-7. **A real controller** on the trunk.
+6. **A real controller** on the trunk.
 
 **Files:**
 

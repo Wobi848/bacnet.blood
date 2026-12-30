@@ -12,11 +12,10 @@ of the library a `bacnet.Wire` over it, so that search, read and write are calle
 
 ## Using it
 
-The package depends on `bacnet` by path, so it cannot be added from the git repository: clone the repository into your
-workspace and list both folders as members
-([mstp/package.blood](../mstp/package.blood) says why). A package that uses it needs:
+Add it from its own repository, [bacnet-mstp.blood](https://github.com/Wobi848/bacnet-mstp.blood), whose README has the whole
+`package.blood`. A package that uses it needs `bacnet` at the version that goes with it (a program has one version of `bacnet`), and:
 
-- `Dep { name: "bacnet_mstp", source: .Path { path: "DIR/mstp" }, caps: [.Fs, .Net, .Clock, .Scheduler], allow_ffi: true }`
+- `Dep { name: "bacnet_mstp", source: .Git { url: "https://github.com/Wobi848/bacnet-mstp.blood.git", tag: "v0.1.0" }, caps: [.Fs, .Net, .Clock, .Scheduler], allow_ffi: true }`
 - `Dep { name: "serial", source: .Git { url: "https://github.com/Wobi848/serial.blood.git", tag: "v0.2.0" }, caps: [.Fs], allow_ffi: true }`
   ([serial.blood](https://github.com/Wobi848/serial.blood)), to name `serial.System`, and `blood pkg lock` to fetch it
 - `provide { serial.System }` around the code that runs the station, once

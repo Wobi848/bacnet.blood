@@ -127,8 +127,8 @@ The protocol files know no sockets and no output. The client knows only the `Wir
 ## The package bacnet_mstp
 
 The folder `mstp/` is a second package, `bacnet_mstp`, a member of the workspace that depends on `bacnet` by path:
-[MS/TP](mstp.md). It cannot be added as a subfolder of the git repository; `mstp/package.blood` says why and what works
-instead. Its dependencies go one way: checksums, times and settings -> frames -> receiver, addresses, the send queue,
+[MS/TP](mstp.md). Users add it from its own repository, [bacnet-mstp.blood](https://github.com/Wobi848/bacnet-mstp.blood), into which
+`tests/export_mstp.sh` copies it; `mstp/package.blood` says why. Its dependencies go one way: checksums, times and settings -> frames -> receiver, addresses, the send queue,
 NPDUs and echo -> the master node -> what feeds it, monitor, port and inbox -> the station's thread -> the `Wire` layer.
 
 | File | What it holds |
