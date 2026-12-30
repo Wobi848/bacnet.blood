@@ -1,0 +1,43 @@
+/// A `bacnet.Server` behind the translation, over a network of one datagram in memory: why stand-ins are needed.
+namespace bacnet_sc
+
+/// Gives one Who-Is from `from` and reports every send into `answered`.
+priv layer OneQuestion(from: std.sys.SocketAddr, answered: std.sync.Channel<u8>, unasked: std.sync.Channel<u8>): bacnet.Wire needs { std.sys.Clock } {
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let _ = answered.try_send(1)
+    }
+    fn receive(timeout_ns: u64) -> Option<bacnet.Datagram> fails { std.sys.IoError } {
+        let given: Option<bacnet.Datagram> = .None
+        if unasked.try_recv() is .Ok(_) {
+            given = .Some(bacnet.Datagram { from, frame: [0x81, 0x0b, 0, 8, 1, 0, 0x10, 8] })
+        }
+        given
+    }
+    fn now() -> u64 { std.sys.Clock.now() }
+}
+
+priv fn serve_once() needs { bacnet.Wire } fails { bacnet.Error } {
+    let nobody = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 1)
+    let everyone = std.sys.SocketAddr.v4(bacnet.LIMITED_BROADCAST, 47808)
+    let server = bacnet.Server.new(bacnet.ServerOptions { instance: 4321, name: "Asked", vendor_identifier: 260, model_name: "test", firmware_revision: "1", application_software_version: "1", address: nobody, broadcast: everyone })?
+    defer bacnet.Server.close(move server)
+    let _served: Result<Option<bacnet.ServerWrite>, std.sys.IoError> = try server.serve(1_000_000)
+}
+
+test "a server does not answer a virtual address with port 0, and answers its stand-in" {
+    let aliases = new_aliases()
+    let awkward = vmac_of(0x0200_0001_0000)
+    let shown = alias_in(mut aliases, awkward) ?? awkward
+    for vmac in [awkward, shown] {
+        let answered: std.sync.Channel<u8> = std.sync.Channel.new(4)
+        let unasked: std.sync.Channel<u8> = std.sync.Channel.new(1)
+        let _ = unasked.try_send(1)
+        provide { std.sys.Clock.Live, OneQuestion(address_of(vmac), answered, unasked) } {
+            let served: Result<(), bacnet.Error> = try serve_once()
+            assert served is .Ok(_)
+        }
+        assert (answered.try_recv() is .Ok(_)) == (vmac == shown)
+        std.sync.Channel.release(move answered)
+        std.sync.Channel.release(move unasked)
+    }
+}

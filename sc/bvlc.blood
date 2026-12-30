@@ -1,12 +1,22 @@
 /// Between the frames of BACnet/IPv4 that the client and the server speak (`81`) and what goes to a hub and comes
 /// from it, after the table in docs/sc-plan.md. A virtual address of six octets is the four octets of an IPv4
-/// address and the two of a port, so nothing is lost and no table is kept. Pure.
+/// address and the two of a port, so nothing is lost. Some such addresses are not answered or written to (port 0,
+/// a multicast or a broadcast address); those nodes are shown under a stand-in from a bounded table. Pure.
 namespace bacnet_sc
 
 priv const BVLC_IP: u8 = 0x81
 priv const ORIGINAL_UNICAST: u8 = 0x0a
 priv const ORIGINAL_BROADCAST: u8 = 0x0b
 priv const BVLC_IP_HEADER_OCTETS: u64 = 4
+/// The IPv4 address of every stand-in, 240.0.0.0; the port says which.
+priv const ALIAS_IP: u64 = 0xf000_0000
+priv const MAX_ALIASES: u64 = 1024
+
+/// The nodes that are shown under a stand-in, in the order they were first heard. An entry is never given to
+/// another node, so an address the program keeps never leads elsewhere.
+priv struct Aliases {
+    priv nodes: Vec<Vmac>
+}
 
 /// An NPDU on its way to the hub.
 priv struct ToHub {
@@ -27,6 +37,36 @@ priv fn vmac_of_address(address: std.sys.SocketAddr) -> Option<Vmac> {
     }
 }
 
+priv fn new_aliases() -> Aliases {
+    let nodes: Vec<Vmac> = []
+    Aliases { nodes }
+}
+
+/// Whether the plain address of `vmac` is one the client or a server does not take, or a stand-in's.
+priv fn needs_alias(vmac: Vmac) -> bool {
+    let ip = vmac.number >> 16
+    vmac.number & 0xffff == 0 || ip >> 28 == 0xe || ip == 0 || ip == 0xffff_ffff || ip == ALIAS_IP
+}
+
+/// What a node that sent is shown as; `.None` when it needs a stand-in and the table is full.
+priv fn alias_in(mut aliases: Aliases, vmac: Vmac) -> Option<Vmac> {
+    if !needs_alias(vmac) { return .Some(vmac) }
+    for i in 0..aliases.nodes.len() {
+        if aliases.nodes[i] == vmac { return vmac_from(ALIAS_IP << 16 | (i + 1)) }
+    }
+    if aliases.nodes.len() >= MAX_ALIASES { return .None }
+    aliases.nodes.push(vmac)
+    vmac_from(ALIAS_IP << 16 | aliases.nodes.len())
+}
+
+/// The node that a message to `shown` is for; `.None` for a stand-in that no node has.
+priv fn alias_out(aliases: Aliases, shown: Vmac) -> Option<Vmac> {
+    if shown.number >> 16 != ALIAS_IP { return .Some(shown) }
+    let place = shown.number & 0xffff
+    if place == 0 || place > aliases.nodes.len() { return .None }
+    .Some(aliases.nodes[place - 1])
+}
+
 /// What `frame`, sent to `to`, is on the hub. `.None` for everything but a whole Original-Unicast or
 /// Original-Broadcast with an NPDU: a hub has no tables of a BBMD. A broadcast goes to every node of the hub,
 /// whatever address it was sent to.
@@ -42,6 +82,13 @@ priv fn to_hub(to: std.sys.SocketAddr, frame: [u8]) -> Option<ToHub> {
         return .None
     }
     .Some(ToHub { destination, npdu: frame[BVLC_IP_HEADER_OCTETS..frame.len()].to_vec() })
+}
+
+/// `datagram_of`, with the sender under its stand-in when it needs one; `.None` also for a node the table has
+/// no room for.
+priv fn heard_datagram(mut aliases: Aliases, received: Received) -> Option<bacnet.Datagram> {
+    let .Some(shown) = alias_in(mut aliases, received.origin) else { return .None }
+    datagram_of(Received { origin: shown, broadcast: received.broadcast, npdu: received.npdu.clone() })
 }
 
 /// What another node sent, as the datagram the client reads. `.None` for an NPDU no frame can carry.

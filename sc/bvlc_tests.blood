@@ -39,3 +39,42 @@ test "an NPDU of another node is a datagram from its address" {
     for _ in 0..65532 { long.push(0) }
     assert datagram_of(Received { origin: vmac_of(5), broadcast: false, npdu: long }) is .None
 }
+
+/// The virtual addresses whose plain mapping the client or a server would not answer or write to.
+priv fn awkward() -> Vec<Vmac> {
+    [vmac_of(0x0a01_0203_0000), vmac_of(0xe2aa_bbcc_0001), vmac_of(0xef00_0001_bac0), vmac_of(0x0000_0000_0007), vmac_of(0xffff_ffff_0007), vmac_of(0xf000_0000_0003)]
+}
+
+test "a node whose address would not be answered gets a stand-in that is, and that leads back to it" {
+    let aliases = new_aliases()
+    let seen: Vec<std.sys.SocketAddr> = []
+    for vmac in awkward() {
+        let shown = alias_in(mut aliases, vmac)
+        assert shown is .Some(_)
+        let address = address_of(shown ?? vmac)
+        let first = address.ip().text()
+        assert address.port() != 0 && first == "240.0.0.0" && !seen.contains(address)
+        seen.push(address)
+        assert alias_out(aliases, shown ?? vmac) == .Some(vmac)
+        // the same node keeps its address
+        assert alias_in(mut aliases, vmac) == shown
+    }
+    let ordinary = vmac_of(0x0200_0000_0007)
+    assert alias_in(mut aliases, ordinary) == .Some(ordinary) && alias_out(aliases, ordinary) == .Some(ordinary)
+    assert alias_out(aliases, broadcast_vmac()) == .Some(broadcast_vmac())
+    assert alias_out(aliases, vmac_of(0xf000_0000_0063)) is .None
+}
+
+test "the stand-ins are bounded, and none is ever given to another node" {
+    let aliases = new_aliases()
+    let first = alias_in(mut aliases, vmac_of(0xe200_0000_0001))
+    for i in 2..=MAX_ALIASES { assert alias_in(mut aliases, vmac_of(0xe200_0000_0000 + i)) is .Some(_) }
+    assert alias_in(mut aliases, vmac_of(0xe300_0000_0001)) is .None
+    assert alias_out(aliases, first ?? broadcast_vmac()) == .Some(vmac_of(0xe200_0000_0001))
+}
+
+test "a datagram of a node with a multicast-like address comes from its stand-in" {
+    let aliases = new_aliases()
+    let got = heard_datagram(mut aliases, Received { origin: vmac_of(0xe200_0000_0001), broadcast: false, npdu: [1, 0] })
+    assert got is .Some(datagram) && datagram.from == address_of(vmac_of(0xf000_0000_0001))
+}
