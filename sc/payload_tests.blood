@@ -1,0 +1,69 @@
+namespace bacnet_sc
+
+priv fn read_payload(function: u8, octets: [u8]) -> Result<Payload, Fault> { try take_payload(function, octets) }
+
+priv fn refused_payload(function: u8, octets: [u8], fault: Fault) -> bool {
+    read_payload(function, octets) is .Err(got) && got == fault
+}
+
+priv fn written_payload(payload: Payload) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let done: Result<(), Unencodable> = try push_payload(mut out, payload)
+    assert done is .Ok(_)
+    out.view_of().to_vec()
+}
+
+test "Connect-Request and Connect-Accept name the node, its device and what it takes" {
+    let octets = b"\x02\x01\x02\x03\x04\x05\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff\x06\x40\x05\xd9"
+    let .Ok(payload) = read_payload(FUNCTION_CONNECT_REQUEST, octets) else { assert false; return }
+    let .ConnectRequest { node } = payload else { assert false; return }
+    assert node.vmac.number == 0x0201_0203_0405 && node.uuid.low == 0x8899aabbccddeeff
+    assert node.max_bvlc == 1600 && node.max_npdu == 1497
+    assert written_payload(payload).view_of() == octets
+    assert read_payload(FUNCTION_CONNECT_ACCEPT, octets) is .Ok(accept) && accept is .ConnectAccept { .. }
+    assert refused_payload(FUNCTION_CONNECT_REQUEST, octets[0..25], .Truncated)
+    let longer: Vec<u8> = octets.to_vec()
+    longer.push(0u8)
+    assert refused_payload(FUNCTION_CONNECT_ACCEPT, longer.view_of(), .UnexpectedData)
+}
+
+test "a Result is an ACK or a NAK with marker, class, code and text" {
+    assert read_payload(FUNCTION_RESULT, b"\x06\x00") is .Ok(ack) && ack is .Result { function: 6, nak: .None }
+    let octets = b"\x06\x01\x00\x00\x07\x00\x97taken"
+    let .Ok(payload) = read_payload(FUNCTION_RESULT, octets) else { assert false; return }
+    let .Result { function: 6, nak: .Some(nak) } = payload else { assert false; return }
+    assert nak.marker == 0 && nak.class == 7 && nak.code == ERROR_NODE_DUPLICATE_VMAC
+    assert nak.details.view_of() == b"taken"
+    assert written_payload(payload).view_of() == octets
+    assert refused_payload(FUNCTION_RESULT, b"\x06", .Truncated)
+    assert refused_payload(FUNCTION_RESULT, b"\x06\x01\x00\x00\x07\x00", .Truncated)
+    assert refused_payload(FUNCTION_RESULT, b"\x06\x00\x00", .UnexpectedData)
+    assert refused_payload(FUNCTION_RESULT, b"\x06\x02", .UnknownResultCode)
+}
+
+test "an NPDU is expected in Encapsulated-NPDU" {
+    assert read_payload(FUNCTION_ENCAPSULATED_NPDU, b"\x01\x00") is .Ok(payload) && payload is .EncapsulatedNpdu { npdu } && npdu.view_of() == b"\x01\x00"
+    assert refused_payload(FUNCTION_ENCAPSULATED_NPDU, b"", .PayloadExpected)
+}
+
+test "the functions without a payload take none" {
+    let empty: Vec<u8> = [FUNCTION_ADDRESS_RESOLUTION, FUNCTION_SOLICITATION, FUNCTION_DISCONNECT_REQUEST, FUNCTION_DISCONNECT_ACK, FUNCTION_HEARTBEAT_REQUEST, FUNCTION_HEARTBEAT_ACK]
+    for function in empty {
+        assert read_payload(function, b"") is .Ok(payload) && function_of(payload) == function
+        assert refused_payload(function, b"\x00", .UnexpectedData)
+    }
+}
+
+test "Advertisement, Address-Resolution-Ack and Proprietary" {
+    assert read_payload(FUNCTION_ADVERTISEMENT, b"\x01\x00\x06\x40\x05\xd9") is .Ok(advertisement) && advertisement is .Advertisement { hub_status: 1, accepts_direct: 0, max_bvlc: 1600, max_npdu: 1497 }
+    assert refused_payload(FUNCTION_ADVERTISEMENT, b"\x01\x00\x06\x40\x05", .Truncated)
+    assert refused_payload(FUNCTION_ADVERTISEMENT, b"\x01\x00\x06\x40\x05\xd9\x00", .UnexpectedData)
+    assert read_payload(FUNCTION_ADDRESS_RESOLUTION_ACK, b"wss://a wss://b") is .Ok(ack) && ack is .AddressResolutionAck { uris } && uris.len() == 15
+    assert read_payload(FUNCTION_PROPRIETARY, b"\x01\x04\x07xy") is .Ok(own) && own is .Proprietary { vendor: 260, function: 7, data } && data.view_of() == b"xy"
+    assert refused_payload(FUNCTION_PROPRIETARY, b"\x01\x04", .Truncated)
+}
+
+test "a function above 0x0C is unknown" {
+    assert refused_payload(0x0d, b"", .UnknownFunction)
+    assert refused_payload(0xff, b"", .UnknownFunction)
+}

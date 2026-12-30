@@ -1,0 +1,99 @@
+namespace bacnet_sc
+
+priv fn npdu_message() -> Message {
+    let npdu: Vec<u8> = [1, 0]
+    Message { id: 0x1234, origin: .Some(vmac_of(0x0201_0203_0405)), destination: .None, destination_options: [], data_options: [], payload: .EncapsulatedNpdu { npdu } }
+}
+
+priv fn read_message(octets: [u8]) -> Result<Message, BadFrame> { try parse_message(octets) }
+
+priv fn encoded(message: Message) -> Vec<u8> {
+    let made: Result<std.bytes.Bytes, Unencodable> = try encode_message(message)
+    let .Ok(octets) = made else { assert false; return [] }
+    octets.view_of().to_vec()
+}
+
+priv fn fault_of(octets: [u8]) -> Option<Fault> {
+    if read_message(octets) is .Err(bad) { .Some(bad.fault) } else { .None }
+}
+
+test "a relayed NPDU is function, control, message id, origin and payload" {
+    let octets = b"\x01\x08\x12\x34\x02\x01\x02\x03\x04\x05\x01\x00"
+    assert encoded(npdu_message()).view_of() == octets
+    let .Ok(message) = read_message(octets) else { assert false; return }
+    assert message.id == 0x1234 && message.destination is .None
+    assert message.origin is .Some(origin) && origin == vmac_of(0x0201_0203_0405)
+    assert message.payload is .EncapsulatedNpdu { npdu } && npdu.view_of() == b"\x01\x00"
+}
+
+test "the control octet says which addresses and options follow" {
+    let octets = b"\x0a\x0f\x00\x07\x02\x00\x00\x00\x00\x01\xff\xff\xff\xff\xff\xff\x5f\x41"
+    let .Ok(message) = read_message(octets) else { assert false; return }
+    assert message.destination is .Some(to) && is_broadcast(to)
+    assert message.destination_options.len() == 1 && message.destination_options[0].kind == OPTION_PROPRIETARY
+    assert message.data_options.len() == 1 && message.data_options[0].kind == OPTION_SECURE_PATH
+    assert message.payload is .HeartbeatRequest
+    assert encoded(message).view_of() == octets
+}
+
+test "a reserved control bit and a message that ends early are refused" {
+    assert fault_of(b"\x0a\x10\x00\x07") == .Some(.ReservedControl)
+    assert fault_of(b"") == .Some(.Truncated)
+    assert fault_of(b"\x0a\x00\x00") == .Some(.Truncated)
+    assert fault_of(b"\x0a\x08\x00\x07\x01\x02\x03\x04\x05") == .Some(.Truncated)
+    assert fault_of(b"\x0a\x02\x00\x07") == .Some(.Truncated)
+    assert fault_of(b"\x0d\x00\x00\x07") == .Some(.UnknownFunction)
+}
+
+test "no message is longer than 65535 octets" {
+    let long: Vec<u8> = Vec.filled(MAX_MESSAGE_OCTETS + 1, 0u8)
+    long.items.set(0, FUNCTION_ENCAPSULATED_NPDU)
+    assert fault_of(long.view_of()) == .Some(.TooLong)
+    assert read_message(long[0..MAX_MESSAGE_OCTETS]) is .Ok(_)
+    let message = npdu_message()
+    message.payload = .EncapsulatedNpdu { npdu: Vec.filled(MAX_MESSAGE_OCTETS - 9, 0u8) }
+    let made: Result<std.bytes.Bytes, Unencodable> = try encode_message(message)
+    assert made is .Err(why) && why == .TooLong
+}
+
+test "an empty NPDU is not written" {
+    let message = npdu_message()
+    message.payload = .EncapsulatedNpdu { npdu: [] }
+    let made: Result<std.bytes.Bytes, Unencodable> = try encode_message(message)
+    assert made is .Err(why) && why == .EmptyNpdu
+}
+
+test "a refused unicast says what a NAK needs, a broadcast or a Result nothing" {
+    let .Err(bad) = read_message(b"\x0d\x08\x00\x07\x02\x00\x00\x00\x00\x01") else { assert false; return }
+    let .Some(reply) = bad.reply else { assert false; return }
+    assert reply.function == 0x0d && reply.id == 7
+    assert reply.origin is .Some(origin) && origin == vmac_of(0x0200_0000_0001)
+    // to the broadcast address, from it, a Result, and addresses that were not read
+    assert read_message(b"\x0d\x04\x00\x07\xff\xff\xff\xff\xff\xff") is .Err(to_all) && to_all.reply is .None
+    assert read_message(b"\x0d\x08\x00\x07\xff\xff\xff\xff\xff\xff") is .Err(from_all) && from_all.reply is .None
+    assert read_message(b"\x00\x00\x00\x07\x06\x02") is .Err(result) && result.reply is .None
+    assert read_message(b"\x0a\x04\x00\x07\xff") is .Err(short) && short.reply is .None
+    assert read_message(b"\x0a\x00\x00") is .Err(tiny) && tiny.reply is .None
+    assert read_message(npdu_message_cut().view_of()) is .Err(cut) && cut.reply is .Some(_)
+}
+
+/// An Encapsulated-NPDU with an origin and no NPDU.
+priv fn npdu_message_cut() -> Vec<u8> { b"\x01\x08\x00\x07\x02\x00\x00\x00\x00\x01".to_vec() }
+
+test "an option that must be understood and is not is found by its marker" {
+    let message = npdu_message()
+    assert not_understood(message) is .None
+    message.data_options = [HeaderOption { kind: OPTION_SECURE_PATH, must_understand: true, data: .None }]
+    assert not_understood(message) is .None
+    message.data_options.push(HeaderOption { kind: 5, must_understand: false, data: .None })
+    assert not_understood(message) is .None
+    message.data_options.push(HeaderOption { kind: OPTION_PROPRIETARY, must_understand: true, data: .Some([]) })
+    assert not_understood(message) is .Some(marker) && marker == 0x7f
+    // a secure path is an option of the data, not of the destination
+    let other = npdu_message()
+    other.destination_options = [
+        HeaderOption { kind: OPTION_SECURE_PATH, must_understand: true, data: .None }
+        HeaderOption { kind: 3, must_understand: false, data: .None }
+    ]
+    assert not_understood(other) is .Some(first) && first == 0xc1
+}
