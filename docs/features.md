@@ -95,7 +95,7 @@ Shown as such (never guessed), or ignored:
 
 - **Any change of a device but those [above](#what-changes-a-device).** A structure with context tags is written only as part of a
   schedule or a calendar, and nothing is written to a broadcast.
-- **Sending segments.** Requests are never segmented; an answer in segments is put together.
+- **Sending segments.** Requests are never segmented; an answer in segments is put together. A [device of one's own](device.md#long-answers) sends long answers in segments.
 - **Character sets** other than UTF-8, ISO 8859-1, UCS-2 and UCS-4 (IBM/Microsoft DBCS, JIS X 0208)
   are `Value.Unsupported`, and so is an application tag number this library does not know.
 - **Naming the properties of a structure**: a value with context tags is a `Tagged` or `Constructed`

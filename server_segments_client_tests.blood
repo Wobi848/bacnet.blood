@@ -1,0 +1,116 @@
+/// This library's client reads a long answer of a server in memory, also when segments and SegmentACKs are lost or come twice.
+namespace bacnet
+
+/// What happens to the datagrams on the way, by their number in the order they were sent, both ways.
+struct Link {
+    lost: Vec<u64>
+    doubled: Vec<u64>
+    count: u64
+    now: u64
+    queue: Vec<Datagram>
+}
+
+fn passes(mut link: Link) -> u64 {
+    let number = link.count
+    link.count += 1
+    for lost in link.lost {
+        if lost == number { return 0 }
+    }
+    for doubled in link.doubled {
+        if doubled == number { return 2 }
+    }
+    1
+}
+
+fn deliver_segments(server: Server, link: std.sync.Shared<std.sync.Mutex<Link>>, replies: Vec<Outgoing>) {
+    std.sync.Shared.with_mutex<Link, ()>(link) { mut link =>
+        for reply in replies {
+            for _ in 0..passes(mut link) { link.queue.push(Datagram { from: address_of(5), frame: reply.frame.clone() }) }
+        }
+    }
+}
+
+/// The server at 192.0.2.5 as the network of a client; time passes while the client waits.
+layer Wire.ToServer(server: Server, link: std.sync.Shared<std.sync.Mutex<Link>>): Wire {
+    fn send(to: std.sys.SocketAddr, frame: [u8]) fails { std.sys.IoError } {
+        let (copies, now) = std.sync.Shared.with_mutex<Link, (u64, u64)>(link) { mut link => (passes(mut link), link.now) }
+        for _ in 0..copies {
+            let replies = std.sync.Shared.with_mutex<ServerState, Vec<Outgoing>>(server.state) { mut state =>
+                let replies: Vec<Outgoing> = []
+                if server_answer(mut state, address_of(10), frame, now, false) is .Some(reply) { replies.push(reply) }
+                for segment in due_segments(mut state, now) { replies.push(segment.clone()) }
+                replies
+            }
+            deliver_segments(server, link, replies)
+        }
+    }
+    fn receive(timeout_ns: u64) -> Option<Datagram> fails { std.sys.IoError } {
+        let start = std.sync.Shared.with_mutex<Link, u64>(link) { mut link => link.now }
+        let waited: u64 = 0
+        loop {
+            let found = std.sync.Shared.with_mutex<Link, Option<Datagram>>(link) { mut link =>
+                if link.queue.is_empty() { return .None }
+                let first = link.queue[0].clone()
+                let rest: Vec<Datagram> = []
+                for place in 1..link.queue.len() { rest.push(link.queue[place].clone()) }
+                link.queue = rest
+                .Some(first)
+            }
+            if found is .Some(_) { return found }
+            if waited >= timeout_ns { return .None }
+            let step = if timeout_ns - waited < 100_000_000 { timeout_ns - waited } else { 100_000_000 }
+            waited += step
+            let replies = std.sync.Shared.with_mutex<ServerState, Vec<Outgoing>>(server.state) { mut state => due_segments(mut state, start + waited) }
+            std.sync.Shared.with_mutex<Link, ()>(link) { mut link => link.now = start + waited }
+            deliver_segments(server, link, replies)
+        }
+    }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex<Link, u64>(link) { mut link => link.now }
+    }
+}
+
+/// A server that takes 50 octets and has thirty objects: its Object_List needs several segments.
+fn long_server() -> Server fails { Error, ObjectIdError } {
+    let options = server_options()
+    options.max_apdu = 50
+    let server = Server.new(options)?
+    errdefer Server.close(move server)
+    for place in 0..30u32 { server.add(point(2, place, "v$place", .Real(0.0))?)? }
+    server
+}
+
+/// Reads the Object_List over a link that loses and doubles these datagrams; how many objects, and how many datagrams went.
+fn read_over(lost: Vec<u64>, doubled: Vec<u64>) -> (u64, u64) fails { Error, ObjectIdError, std.sys.IoError } {
+    let server = long_server()?
+    defer Server.close(move server)
+    let empty: Vec<Datagram> = []
+    let link: std.sync.Shared<std.sync.Mutex<Link>> = std.sync.Shared.new_mutex<Link>(Link { lost: lost.clone(), doubled: doubled.clone(), count: 0, now: 0, queue: empty })
+    errdefer std.sync.Shared.release_mutex<Link>(move link)
+    let listed: u64 = 0
+    provide { Wire.ToServer(server, link) } {
+        let client = Client.new()
+        let device = Device { id: ObjectId.new(DEVICE_TYPE, 1001)?, address: address_of(5), station: .None, max_apdu: .Some(50) }
+        listed = client.read(device, device.id, PROPERTY_OBJECT_LIST, .None)?.len()
+    }
+    let count = std.sync.Shared.with_mutex<Link, u64>(link) { mut link => link.count }
+    std.sync.Shared.release_mutex<Link>(move link)
+    (listed, count)
+}
+
+test "the client puts a long answer of the server together" {
+    let none: Vec<u64> = []
+    let (listed, count) = read_over(none, [])?
+    assert listed == 31 && count > 6
+}
+
+test "a lost request, segment or SegmentACK and one that comes twice do not spoil the answer" {
+    let none: Vec<u64> = []
+    let (_, clean) = read_over(none, [])?
+    for number in 0..clean {
+        let lost: Vec<u64> = [number]
+        assert read_over(lost, [])?.0 == 31
+        let doubled: Vec<u64> = [number]
+        assert read_over([], doubled)?.0 == 31
+    }
+}

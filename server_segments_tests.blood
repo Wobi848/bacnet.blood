@@ -1,0 +1,243 @@
+/// Long answers in segments as the server sends them: one after the other, the SegmentACKs that come, are lost, repeated or wrong,
+/// a requester that goes silent, and the bounds.
+namespace bacnet
+
+priv const HALF_SECOND_NS: u64 = 500_000_000
+/// The timeout of a segment unless the options say else.
+priv const SEGMENT_WAIT_NS: u64 = 2_000_000_000
+
+/// What `due_segments` sends at `now`.
+fn segments_due(server: Server, now: u64) -> Vec<Outgoing> {
+    std.sync.Shared.with_mutex<ServerState, Vec<Outgoing>>(server.state) { mut state => due_segments(mut state, now) }
+}
+
+/// ALL of the device of `plant_server` three times over, from a client that takes `apdu` octets and 64 segments of them.
+fn long_request(invoke: u8, apdu: u64) -> Vec<u8> fails { ObjectIdError } {
+    let device = ObjectId.new(DEVICE_TYPE, 1001)?
+    let specs: Vec<ReadSpec> = [every(device, PROPERTY_ALL) for _ in 0..3u64]
+    std.bytes.Bytes.into_vec(multiple_request_for(.None, invoke, specs.view_of(), apdu))
+}
+
+fn ack_from_client(invoke: u8, sequence: u8, window: u8) -> Vec<u8> {
+    std.bytes.Bytes.into_vec(segment_ack(.None, invoke, sequence, window, false))
+}
+
+/// The sequence number, the flag that more follow and the service octets of a segment to `invoke`.
+fn segment_of(sent: Outgoing, invoke: u8) -> (u8, bool, Vec<u8>) fails { BadMessage } {
+    let .Segment { invoke: answered, sequence, window, more, service, data } = parse(sent.frame.view_of())?.answer else { fail BadMessage { why: "no segment" } }
+    assert answered == invoke && window == 1 && service == READ_PROPERTY_MULTIPLE
+    // the data expects a reply, as the SegmentACK
+    assert sent.frame[5] == 0x04
+    (sequence, more, data.clone())
+}
+
+fn sequences(sent: Vec<Outgoing>, invoke: u8) -> Vec<u8> fails { BadMessage } {
+    let numbers: Vec<u8> = []
+    for one in sent { numbers.push(segment_of(one, invoke)?.0) }
+    numbers
+}
+
+/// The server has been asked for a long answer with invoke 7 and has sent the first segment.
+fn asked_server() -> Server fails { Error, ObjectIdError, BadMessage } {
+    let server = plant_server()?
+    errdefer Server.close(move server)
+    let .Some(first) = ask(server, long_request(7, 50)?.view_of()) else { fail BadMessage { why: "no answer" } }
+    assert first.to == address_of(10) && first.frame.len() - 6 <= 50 && segment_of(first, 7)?.0 == 0
+    server
+}
+
+test "a long answer goes out a segment at a time and is the answer that would come whole" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let .Some(whole) = ask(server, long_request(6, 1476)?.view_of()) else {
+        assert false
+        return
+    }
+    let .Some(first) = ask(server, long_request(7, 50)?.view_of()) else {
+        assert false
+        return
+    }
+    let (sequence, more, data) = segment_of(first, 7)?
+    assert sequence == 0 && more
+    let together = data
+    let last: u8 = 0
+    let done = false
+    for _ in 0..64u64 {
+        if done { break }
+        assert ask(server, ack_from_client(7, last, 4).view_of()) is .None
+        let next = segments_due(server, 0)
+        assert next.len() == 1 && next[0].frame.len() - 6 <= 50
+        let (sequence, more, data) = segment_of(next[0].clone(), 7)?
+        assert sequence == last + 1
+        last = sequence
+        together.push_bytes(data.view_of())
+        done = !more
+    }
+    assert done && last > 8 && together == whole.frame[9..whole.frame.len()].to_vec()
+    // the last acknowledgement ends it
+    assert ask(server, ack_from_client(7, last, 4).view_of()) is .None
+    assert segments_due(server, 100 * SEGMENT_WAIT_NS).is_empty()
+}
+
+test "without an acknowledgement the segment is sent again after the timeout, three times, and then given up" {
+    let server = asked_server()?
+    defer Server.close(move server)
+    assert segments_due(server, SEGMENT_WAIT_NS - 1).is_empty()
+    for retry in 1..4u64 {
+        assert sequences(segments_due(server, retry * SEGMENT_WAIT_NS), 7)? == [0u8]
+    }
+    assert segments_due(server, 4 * SEGMENT_WAIT_NS).is_empty()
+    assert ask_at(server, address_of(10), ack_from_client(7, 0, 1).view_of(), 4 * SEGMENT_WAIT_NS) is .None
+    assert segments_due(server, 5 * SEGMENT_WAIT_NS).is_empty()
+}
+
+test "a lost acknowledgement of a later segment is that segment again, and progress gives new retries" {
+    let server = asked_server()?
+    defer Server.close(move server)
+    assert ask(server, ack_from_client(7, 0, 1).view_of()) is .None
+    assert sequences(segments_due(server, 0), 7)? == [1u8]
+    for retry in 1..4u64 {
+        assert sequences(segments_due(server, retry * SEGMENT_WAIT_NS), 7)? == [1u8]
+    }
+    let now = 3 * SEGMENT_WAIT_NS + HALF_SECOND_NS
+    assert ask_at(server, address_of(10), ack_from_client(7, 1, 1).view_of(), now) is .None
+    assert sequences(segments_due(server, now), 7)? == [2u8]
+    for retry in 1..4u64 {
+        assert sequences(segments_due(server, now + retry * SEGMENT_WAIT_NS), 7)? == [2u8]
+    }
+}
+
+test "a repeated, a wrong and a foreign acknowledgement send nothing and do not extend the wait" {
+    let server = asked_server()?
+    defer Server.close(move server)
+    assert ask(server, ack_from_client(7, 0, 1).view_of()) is .None
+    assert sequences(segments_due(server, 0), 7)? == [1u8]
+    // repeated, a negative one for the segment before, ahead of what was sent, another invoke ID
+    let negative = std.bytes.Bytes.into_vec(segment_ack(.None, 7, 0, 1, true))
+    for frame in [ack_from_client(7, 0, 1), negative, ack_from_client(7, 2, 1), ack_from_client(7, 200, 1), ack_from_client(8, 1, 1)] {
+        assert ask_at(server, address_of(10), frame.view_of(), HALF_SECOND_NS) is .None
+        assert segments_due(server, HALF_SECOND_NS).is_empty()
+    }
+    // another address, a SegmentACK of a server, and one that is cut
+    assert ask_at(server, address_of(11), ack_from_client(7, 1, 1).view_of(), 0) is .None
+    let from_server = ack_from_client(7, 1, 1)
+    from_server[6] = 0x41
+    assert ask(server, from_server.view_of()) is .None
+    assert ask(server, server_frame(0x0a, 0, b"\x40\x07\x01").view_of()) is .None
+    assert segments_due(server, HALF_SECOND_NS).is_empty()
+    assert sequences(segments_due(server, SEGMENT_WAIT_NS), 7)? == [1u8]
+}
+
+test "one segment goes at a time, whatever window the requester takes" {
+    for said in [0u8, 1, 4, 127, 255] {
+        let server = asked_server()?
+        defer Server.close(move server)
+        assert ask(server, ack_from_client(7, 0, said).view_of()) is .None
+        assert sequences(segments_due(server, 0), 7)? == [1u8]
+    }
+}
+
+test "an Abort of the requester ends the answer" {
+    let server = asked_server()?
+    defer Server.close(move server)
+    assert ask(server, server_frame(0x0a, 0, b"\x70\x07\x00").view_of()) is .None
+    assert segments_due(server, SEGMENT_WAIT_NS).is_empty()
+}
+
+test "a request that comes again starts its answer again, and a short one with its invoke ID ends it" {
+    let server = asked_server()?
+    defer Server.close(move server)
+    assert ask(server, long_request(7, 50)?.view_of()) is .Some(again) && segment_of(again, 7)?.0 == 0
+    assert segments_due(server, SEGMENT_WAIT_NS).len() == 1
+    assert ask(server, server_frame(0x0a, 4, READ_AI1).view_of()) is .Some(_)
+    assert segments_due(server, 2 * SEGMENT_WAIT_NS).is_empty()
+}
+
+fn abort_reason_of(sent: Option<Outgoing>) -> u64 fails { BadMessage } {
+    let .Some(found) = sent else { return 999 }
+    let .Abort { reason, .. } = parse(found.frame.view_of())?.answer else { return 999 }
+    reason
+}
+
+test "four answers are open at most, two of one address, and each ends by itself" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let request = long_request(1, 50)?
+    for (place, last) in [(1u64, 10u8), (2, 11)] {
+        for invoke in [1u8, 2] {
+            assert ask_at(server, address_of(last), long_request(invoke, 50)?.view_of(), 0) is .Some(sent) && segment_of(sent, invoke)?.0 == 0
+        }
+        // no third one of one address
+        assert abort_reason_of(ask_at(server, address_of(last), long_request(3, 50)?.view_of(), 0))? == 1
+        assert place > 0
+    }
+    assert abort_reason_of(ask_at(server, address_of(12), request.view_of(), 0))? == 1
+    for wait in 1..4u64 { assert segments_due(server, wait * SEGMENT_WAIT_NS).len() == 4 }
+    assert segments_due(server, 4 * SEGMENT_WAIT_NS).is_empty()
+    assert ask_at(server, address_of(12), request.view_of(), 4 * SEGMENT_WAIT_NS) is .Some(sent) && segment_of(sent, 1)?.0 == 0
+}
+
+test "no segments for a requester that takes none, too few or when the server sends none" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let unsegmented = long_request(7, 50)?
+    unsegmented[6] = 0
+    assert abort_reason_of(ask(server, unsegmented.view_of()))? == 4
+    // two segments of 50 octets are not enough
+    let two = long_request(7, 50)?
+    two[7] = 0x10
+    assert abort_reason_of(ask(server, two.view_of()))? == 1
+    let options = server_options()
+    options.segmented_answers = 0
+    let whole_only = Server.new(options)?
+    defer Server.close(move whole_only)
+    assert abort_reason_of(ask(whole_only, long_request(7, 50)?.view_of()))? == 4
+}
+
+test "a server says that it sends segments, with its timeout and retries, or that it does not" {
+    let device = ObjectId.new(DEVICE_TYPE, 1001)?
+    let options = server_options()
+    options.segment_timeout_ms = 500
+    options.apdu_retries = 1
+    let server = Server.new(options)?
+    defer Server.close(move server)
+    // segmented-transmit, APDU_Segment_Timeout, Number_Of_APDU_Retries, Max_Segments_Accepted
+    for (property, value) in [(107u32, Value.Enumerated(1)), (10, .Unsigned(500)), (73, .Unsigned(1)), (167, .Unsigned(1))] {
+        assert server_read_of(server, device, property, .None)? == .Ok(value_octets([value.clone()]))
+    }
+    assert ask(server, server_frame(0x0b, 0, b"\x10\x08").view_of()) is .Some(i_am) && parse(i_am.frame.view_of())?.answer is .IAm { device: found } && found == device
+    assert ask(server, long_request(7, 50)?.view_of()) is .Some(_)
+    assert segments_due(server, 500_000_000).len() == 1
+    assert segments_due(server, 1_000_000_000).is_empty()
+    let quiet = server_options()
+    quiet.segmented_answers = 0
+    let whole_only = Server.new(quiet)?
+    defer Server.close(move whole_only)
+    assert server_read_of(whole_only, device, 107, .None)? == .Ok(value_octets([Value.Enumerated(3)]))
+    assert server_read_of(whole_only, device, 10, .None)? == .Err((2, 32))
+    assert server_read_of(whole_only, device, 167, .None)? == .Err((2, 32))
+}
+
+test "the options of the segments have bounds" {
+    for (answers, timeout, retries) in [(17u64, 2000u64, 3u64), (4, 99, 3), (4, 60_001, 3), (4, 2000, 11)] {
+        let options = server_options()
+        options.segmented_answers = answers
+        options.segment_timeout_ms = timeout
+        options.apdu_retries = retries
+        match move try Server.new(options) {
+            .Ok(server) => { Server.close(move server)
+                assert false }
+            .Err(error) => assert error is .OutOfRange
+        }
+    }
+}
+
+test "serve sends the segments again when their time has come" {
+    let server = asked_server()?
+    defer Server.close(move server)
+    let log = sent_nothing()
+    provide { Wire.Memory(.Healthy), Wire.Recorded(log) } {
+        assert (try server.serve(5 * SEGMENT_WAIT_NS)) is .Ok(_)
+    }
+    assert frames_sent(move log).len() == 3
+}

@@ -20,7 +20,7 @@ priv fn answer_address(state: ServerState, request: ServedRequest, asker: std.sy
 }
 
 priv fn i_am_of(state: ServerState, delivery: Delivery, station: Option<Station>) -> Vec<u8> {
-    served_i_am(delivery, station, device_id(state.options), state.options.max_apdu, NO_SEGMENTATION, state.options.vendor_identifier.to_u64())
+    served_i_am(delivery, station, device_id(state.options), state.options.max_apdu, segmentation_of(state.options), state.options.vendor_identifier.to_u64())
 }
 
 priv fn is_searched(state: ServerState, low: Option<u32>, high: Option<u32>) -> bool {

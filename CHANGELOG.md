@@ -12,9 +12,14 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 - `bacnet_mstp` can be added from a repository of its own, [bacnet-mstp.blood](https://github.com/Wobi848/bacnet-mstp.blood), without a clone of this one
   ([page](docs/mstp.md#using-it)).
 
+- **A program as a device** ([page](docs/device.md#long-answers)) sends an answer that is longer than the requester takes in segments, when the
+  requester accepts them, instead of an Abort: one segment at a time, at most 64 segments and 65,536 octets. New fields of
+  `ServerOptions`, with defaults: `segmented_answers` (4 at once; 0 turns it off), `segment_timeout_ms` (2000) and `apdu_retries` (3).
+
 ### Changed
 
 - Built and checked with Blood 0.0.28 (was 0.0.26).
+- A `Server` says segmented-transmit in its I-Am and its device object, unless `segmented_answers` is 0.
 
 ## 0.7.0 - the example program over MS/TP
 
