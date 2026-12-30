@@ -4,7 +4,11 @@ Details of what the library does are in the [README](README.md) and in `docs/`.
 
 ## Unreleased
 
-Nothing yet.
+### New
+
+- **BACnet/IPv6** ([page](docs/ipv6.md)): the layer `Wire.Udp6` carries search, read and the other services that change nothing;
+  `LINK_LOCAL_GROUP` and `SITE_LOCAL_GROUP` are the groups to search. Tried against the server of bacnet-stack 1.8.0 only.
+  Blood 0.0.26 cannot join a multicast group, so what is sent to a group is not heard: a search finds the devices that answer directly.
 
 ## 0.5.0 - being a device
 
