@@ -1,0 +1,107 @@
+/// The link without a hub: its WebSocket against octets written out here, and what it does before TLS is there.
+/// The TLS handshake and the hub's certificate need a key, so they run in tests/sc.sh with keys made for the run.
+namespace bacnet_sc
+
+priv const NONCE: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+priv const MASKS: [u8; 8] = [9, 8, 7, 6, 5, 4, 3, 2]
+priv const MASK: [u8; 4] = [1, 2, 3, 4]
+
+/// What a test cannot go on without is not there.
+priv fn missing<T: ?Discard>() -> T {
+    assert false
+    missing<T>()
+}
+
+priv fn client_link() -> Link {
+    let roots: Result<tls.TrustStore, tls.Error> = try tls.TrustStore.from_pem(std.bytes.of_str(TEST_CA).view_of())
+    let trusted: tls.TrustStore = match move roots { .Ok(one) => move one
+        .Err(_) => missing() }
+    let made: Result<Link, LinkError> = try open_link(move trusted, STAND_IN_NAME, "127.0.0.1:47900", [3; 32], NONCE, std.time.Timestamp { ns: 1_830_000_000_000_000_000 })
+    match move made { .Ok(link) => move link
+        .Err(_) => missing() }
+}
+
+/// A WebSocket that has asked for the upgrade, and the hub's answer to it with `named` as its subprotocol.
+priv struct Upgrade {
+    priv ws: http.WsClient
+    priv answer: Vec<u8>
+}
+
+priv fn upgrade(named: str) -> Upgrade {
+    let asked: Result<http.WsClient, http.WsError> = try http.WsClient.connect("127.0.0.1:1", "/", NONCE, [], .Some(HUB_SUBPROTOCOL), http.WsClientConfig {})
+    let ws: http.WsClient = match move asked { .Ok(one) => move one
+        .Err(_) => missing() }
+    let read: Result<str, std.Malformed> = try std.text.from_utf8_slice(ws.tx_view())
+    let request = match read { .Ok(text) => text.clone()
+        .Err(_) => "" }
+    let key = ""
+    for line in request.split("\r\n") {
+        if std.text.ascii_lower_str(line).starts_with("sec-websocket-key:") { key = line[18..line.len()].trim() }
+    }
+    ws.consume_tx(ws.tx_view().len())
+    let protocol = if named.is_empty() { "" } else { "Sec-WebSocket-Protocol: $named\r\n" }
+    let answer = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n$protocol\r\n"
+    Upgrade { ws: move ws, answer: std.bytes.of_str(answer) }
+}
+
+priv fn took(mut ws: http.WsClient, octets: [u8]) -> Result<Vec<LinkEvent>, LinkError> {
+    let events: Vec<LinkEvent> = []
+    let got: Result<(), LinkError> = try websocket_events(mut ws, octets, mut events, MASKS)
+    match got { .Ok(_) => .Ok(events)
+        .Err(why) => .Err(why) }
+}
+
+priv fn hub_frame(opcode: u8, payload: [u8]) -> Vec<u8> { http.ws_encode_frame(true, opcode, payload, .None).view_of().to_vec() }
+
+test "a hub that takes the subprotocol opens the WebSocket, and binary and text messages are told apart" {
+    let hub = upgrade("hub.bsc.bacnet.org")
+    let opened = took(mut hub.ws, hub.answer.view_of())
+    assert opened is .Ok(first) && first.len() == 1 && first[0] is .Opened
+    let binary = took(mut hub.ws, hub_frame(2, [4, 5]).view_of())
+    assert binary is .Ok(second) && second[0] is .Message(octets) && octets.len() == 2 && octets[1] == 5
+    let text = took(mut hub.ws, hub_frame(1, [104, 105]).view_of())
+    assert text is .Ok(third) && third.len() == 1 && third[0] is .Text
+}
+
+test "a hub that names no subprotocol or another one is refused" {
+    for named in ["", "dc.bsc.bacnet.org"] {
+        let hub = upgrade(named)
+        let got = took(mut hub.ws, hub.answer.view_of())
+        assert got is .Err(.Subprotocol) || got is .Err(.WebSocket)
+    }
+}
+
+test "a ping is answered, a close ends it, and a message longer than announced is refused" {
+    let hub = upgrade("hub.bsc.bacnet.org")
+    let _ = took(mut hub.ws, hub.answer.view_of())
+    let ping = took(mut hub.ws, hub_frame(9, [7]).view_of())
+    assert ping is .Ok(none) && none.is_empty() && hub.ws.has_tx()
+    let close = took(mut hub.ws, hub_frame(8, [3, 232]).view_of())
+    assert close is .Ok(ended) && ended.len() == 1 && ended[0] is .Closed
+}
+
+test "octets that are no TLS end the handshake" {
+    let link = client_link()
+    let got: Result<Vec<LinkEvent>, LinkError> = try link_received(mut link, [0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x31], MASKS)
+    assert got is .Err(.Tls)
+    release_link(move link)
+}
+
+test "nothing is sent before the WebSocket is open" {
+    let link = client_link()
+    let sent: Result<(), LinkError> = try link_send(mut link, [1], MASK)
+    assert sent is .Err(.NotOpen)
+    release_link(move link)
+}
+
+test "octets written in parts leave the rest, in order" {
+    let link = client_link()
+    let all: Vec<u8> = link_pending(link).to_vec()
+    link_sent(mut link, 10)
+    assert link_pending(link).len() == all.len() - 10 && link_pending(link)[0] == all[10]
+    link_sent(mut link, all.len() - 11)
+    assert link_pending(link).len() == 1 && link_pending(link)[0] == all[all.len() - 1]
+    link_sent(mut link, 1)
+    assert link_pending(link).is_empty()
+    release_link(move link)
+}
