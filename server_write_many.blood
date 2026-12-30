@@ -1,0 +1,15 @@
+/// WritePropertyMultiple at a server (clause 15.10): each write as a WriteProperty takes it, in the order of the
+/// request. The request was read to its end before anything is written. Pure: no `Wire`, no time.
+namespace bacnet
+
+/// The answer to a WritePropertyMultiple from `from`. The first write that is refused ends it and is named in the
+/// error; those before it stay written and told to the program, those after it are not looked at.
+priv fn served_write_many_answer(mut state: ServerState, from: std.sys.SocketAddr, request: ServedRequest, writes: Vec<ServedWrite>) -> Vec<u8> {
+    if writes.is_empty() { return reject_frame(request.source, request.invoke, REJECT_REASON_MISSING_PARAMETER) }
+    for write in writes {
+        if apply_server_write(mut state, from, write) is .Err(why) {
+            return write_many_error_frame(request.source, request.invoke, why.0, why.1, write)
+        }
+    }
+    simple_ack_frame(request.source, request.invoke, WRITE_PROPERTY_MULTIPLE)
+}

@@ -87,8 +87,10 @@ pub fn Server.close(move server: Server) {
 /// Adds an object. It fails with `Error.OutOfRange` for a type that is not served, an instance above 4,194,302, a name
 /// that is empty, above 255 octets or in use, an identifier in use, a description above 255 octets, a present value of
 /// the wrong type and for a 257th object; also for a writable input, limits without a writable analog object, limits
-/// that leave the present value outside, and a `cov_increment` below 0 or on a binary object. With `Error.Unwritable`
-/// for a number that is not finite.
+/// that leave the present value outside, and a `cov_increment` below 0 or on an object that is not analog; for a
+/// multi-state object without 1 to 255 states, with a State_Text of another length or with a text above 255 octets, or
+/// a present value outside its states, and for states on another object. With `Error.Unwritable` for a number that is
+/// not finite.
 pub fn Server.add(server: Server, object: ServerObject) fails { Error } {
     let kind = object.id.kind()
     if !is_served_type(kind) || object.id.instance() >= MAX_OBJECT_INSTANCE { fail Error.OutOfRange }
@@ -109,12 +111,13 @@ pub fn Server.add(server: Server, object: ServerObject) fails { Error } {
 
 /// Sets the Present_Value of an input or a value object, as the program reads it from its sensor. It fails with
 /// `Error.OutOfRange` for an object the server does not have, for an output (which its Relinquish_Default and its
-/// priority array decide) and for a value of the wrong type, with `Error.Unwritable` for a number that is not finite.
+/// priority array decide) and for a value of the wrong type or outside the states of a multi-state object, with `Error.Unwritable` for a number that is not finite.
 pub fn Server.set_value(server: Server, object: ObjectId, value: Value) fails { Error } {
     if is_output_type(object.kind()) { fail Error.OutOfRange }
     check_present_value(object.kind(), value)?
     std.sync.Shared.with_mutex<ServerState, Result<(), Error>>(server.state) { mut state =>
         let .Some(place) = server_place(state, object) else { return .Err(Error.OutOfRange) }
+        if !is_state_of(state.objects[place].clone(), value) { return .Err(Error.OutOfRange) }
         state.objects[place].present_value = value.clone()
         .Ok(())
     }?

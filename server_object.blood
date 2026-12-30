@@ -5,13 +5,18 @@ priv const ANALOG_OUTPUT_TYPE: u32 = 1
 priv const ANALOG_VALUE_TYPE: u32 = 2
 priv const BINARY_OUTPUT_TYPE: u32 = 4
 priv const BINARY_VALUE_TYPE: u32 = 5
+priv const MULTI_STATE_OUTPUT_TYPE: u32 = 14
+priv const MULTI_STATE_VALUE_TYPE: u32 = 19
 priv const NO_UNITS: u64 = 95
+/// The most states of a multi-state object: its State_Text is built whole for a read.
+priv const MAX_SERVER_STATES: u32 = 255
 
 priv const PROPERTY_POLARITY: u32 = 84
 priv const PROPERTY_PROPERTY_LIST: u32 = 371
 
-/// An object of a `Server`: Analog Input, Output or Value (`present_value` a `Value.Real`), or Binary Input, Output or
-/// Value (`present_value` a `Value.Enumerated` of 0, inactive, or 1, active). The type is the one of `id`.
+/// An object of a `Server`: Analog Input, Output or Value (`present_value` a `Value.Real`), Binary Input, Output or
+/// Value (`present_value` a `Value.Enumerated` of 0, inactive, or 1, active), or Multi-State Input, Output or Value
+/// (`present_value` a `Value.Unsigned` from 1 to `number_of_states`). The type is the one of `id`.
 pub struct ServerObject {
     pub id: ObjectId
     /// Unique among the objects of the server, the device included; 1 to 255 octets.
@@ -31,25 +36,41 @@ pub struct ServerObject {
     /// How far the present value of an analog object moves until a subscriber is told, its COV_Increment; 0 tells
     /// every change.
     pub cov_increment: f32 = 0.0
+    /// The Number_Of_States of a multi-state object, 1 to 255; 0 for every other object.
+    pub number_of_states: u32 = 0
+    /// The State_Text of a multi-state object, one text of at most 255 octets for each state; one without them has no
+    /// such property.
+    pub state_text: Vec<str> = []
 }
 
 /// Whether a `Server` takes objects of this type.
 priv fn is_served_type(kind: u32) -> bool {
-    kind == ANALOG_INPUT_TYPE || kind == ANALOG_OUTPUT_TYPE || kind == ANALOG_VALUE_TYPE || kind == BINARY_INPUT_TYPE || kind == BINARY_OUTPUT_TYPE || kind == BINARY_VALUE_TYPE
+    is_analog_type(kind) || is_binary_type(kind) || is_multistate_type(kind)
 }
 
 priv fn is_analog_type(kind: u32) -> bool {
     kind == ANALOG_INPUT_TYPE || kind == ANALOG_OUTPUT_TYPE || kind == ANALOG_VALUE_TYPE
 }
 
-priv fn is_output_type(kind: u32) -> bool {
-    kind == ANALOG_OUTPUT_TYPE || kind == BINARY_OUTPUT_TYPE
+priv fn is_binary_type(kind: u32) -> bool {
+    kind == BINARY_INPUT_TYPE || kind == BINARY_OUTPUT_TYPE || kind == BINARY_VALUE_TYPE
 }
 
-/// Whether `value` is a present value of an object of the type `kind`.
+priv fn is_multistate_type(kind: u32) -> bool {
+    kind == MULTI_STATE_INPUT_TYPE || kind == MULTI_STATE_OUTPUT_TYPE || kind == MULTI_STATE_VALUE_TYPE
+}
+
+priv fn is_output_type(kind: u32) -> bool {
+    kind == ANALOG_OUTPUT_TYPE || kind == BINARY_OUTPUT_TYPE || kind == MULTI_STATE_OUTPUT_TYPE
+}
+
+/// Whether `value` is a present value of an object of the type `kind`; how many states a multi-state object has is
+/// for `is_state_of`.
 priv fn check_present_value(kind: u32, value: Value) fails { Error } {
     if is_analog_type(kind) {
         if !(value is .Real(_)) { fail Error.OutOfRange }
+    } else if is_multistate_type(kind) {
+        if !(value is .Unsigned(state) && state >= 1) { fail Error.OutOfRange }
     } else if !(value is .Enumerated(state) && state <= 1) {
         fail Error.OutOfRange
     }
@@ -62,10 +83,29 @@ priv fn check_number(value: Value) fails { Error } {
     push_value(mut scratch, value)?
 }
 
+/// Whether an unsigned `value` is one of the states of `object`; every other value is not asked about.
+priv fn is_state_of(object: ServerObject, value: Value) -> bool {
+    if value is .Unsigned(state) { state >= 1 && state <= object.number_of_states.to_u64() } else { true }
+}
+
+/// Whether what `object` says about its states makes sense.
+priv fn check_states(object: ServerObject) fails { Error } {
+    if !is_multistate_type(object.id.kind()) {
+        if object.number_of_states != 0 || !object.state_text.is_empty() { fail Error.OutOfRange }
+        return
+    }
+    if object.number_of_states == 0 || object.number_of_states > MAX_SERVER_STATES || !is_state_of(object, object.present_value) { fail Error.OutOfRange }
+    if !object.state_text.is_empty() && object.state_text.len() != object.number_of_states.to_u64() { fail Error.OutOfRange }
+    for text in object.state_text {
+        if text.len() > MAX_SERVER_TEXT { fail Error.OutOfRange }
+    }
+}
+
 /// Whether what `object` says about being written and followed makes sense.
 priv fn check_written(object: ServerObject) fails { Error } {
     let kind = object.id.kind()
-    let is_input = kind == ANALOG_INPUT_TYPE || kind == BINARY_INPUT_TYPE
+    let is_input = kind == ANALOG_INPUT_TYPE || kind == BINARY_INPUT_TYPE || kind == MULTI_STATE_INPUT_TYPE
+    check_states(object)?
     if object.writable && is_input { fail Error.OutOfRange }
     check_number(.Real(object.cov_increment))?
     if object.cov_increment < 0.0 || (object.cov_increment != 0.0 && !is_analog_type(kind)) { fail Error.OutOfRange }
@@ -97,12 +137,14 @@ priv fn object_property_numbers(object: ServerObject) -> PropertyNumbers {
     let required: Vec<u32> = [PROPERTY_OBJECT_IDENTIFIER, PROPERTY_OBJECT_NAME, PROPERTY_OBJECT_TYPE, PROPERTY_PRESENT_VALUE, PROPERTY_STATUS_FLAGS, PROPERTY_EVENT_STATE, PROPERTY_OUT_OF_SERVICE]
     if is_analog_type(kind) { required.push(PROPERTY_UNITS) }
     if kind == BINARY_INPUT_TYPE || kind == BINARY_OUTPUT_TYPE { required.push(PROPERTY_POLARITY) }
+    if is_multistate_type(kind) { required.push(PROPERTY_NUMBER_OF_STATES) }
     if is_output_type(kind) {
         required.push(PROPERTY_PRIORITY_ARRAY)
         required.push(PROPERTY_RELINQUISH_DEFAULT)
     }
     let optional: Vec<u32> = if object.description.is_empty() { [] } else { [PROPERTY_DESCRIPTION] }
     if is_analog_type(kind) { optional.push(PROPERTY_COV_INCREMENT) }
+    if !object.state_text.is_empty() { optional.push(PROPERTY_STATE_TEXT) }
     PropertyNumbers { required, optional }
 }
 
@@ -126,6 +168,8 @@ priv fn object_value(object: ServerObject, commands: Vec<Value>, property: u32) 
         PROPERTY_RELINQUISH_DEFAULT => [object.present_value.clone()]
         PROPERTY_DESCRIPTION => [Value.Text(object.description.clone())]
         PROPERTY_COV_INCREMENT => [Value.Real(object.cov_increment)]
+        PROPERTY_NUMBER_OF_STATES => [Value.Unsigned(object.number_of_states.to_u64())]
+        PROPERTY_STATE_TEXT => [Value.Text(text.clone()) for text in object.state_text]
         _ => return .None
     }
     .Some(value)

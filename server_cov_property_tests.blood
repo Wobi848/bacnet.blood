@@ -1,0 +1,97 @@
+/// SubscribeCOVProperty at a server: the two properties that can be followed, the increment, the table it shares with
+/// SubscribeCOV, and the notifications.
+namespace bacnet
+
+fn property_frame(process: u32, object: ObjectId, terms: Option<CovTerms>, property: u32, index: Option<u32>, increment: Option<f32>) -> Vec<u8> {
+    let apdu: Vec<u8> = [0x00, 0x05, 0x01, SUBSCRIBE_COV_PROPERTY]
+    apdu.push_bytes(subscribe_cov_property_parameters(object, process, terms, CovProperty { property, index }, increment).view_of())
+    server_frame(0x0a, 4, apdu.view_of())
+}
+
+fn follow(server: Server, process: u32, object: ObjectId, property: u32, increment: Option<f32>) -> Option<(u64, u64)> fails { BadMessage } {
+    answered_with(server, property_frame(process, object, minutes(false), property, .None, increment).view_of())?
+}
+
+fn reported_properties(datagram: Outgoing) -> Vec<u32> fails { BadMessage } {
+    [value.property for value in notification_in(datagram)?.values]
+}
+
+test "Present_Value and Status_Flags can be followed, nothing else, and no element" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let supply = ObjectId.new(0, 1)?
+    assert follow(server, 1, supply, PROPERTY_PRESENT_VALUE, .None)? is .None
+    assert follow(server, 1, supply, PROPERTY_STATUS_FLAGS, .None)? is .None
+    assert held_by(server) == 2
+    assert follow(server, 1, supply, PROPERTY_UNITS, .None)? == .Some((ERROR_CLASS_PROPERTY, 44))
+    assert follow(server, 1, supply, 9999, .None)? == .Some((ERROR_CLASS_PROPERTY, 32))
+    assert answered_with(server, property_frame(1, supply, minutes(false), PROPERTY_PRESENT_VALUE, .Some(1), .None).view_of())? == .Some((ERROR_CLASS_PROPERTY, 50))
+    assert follow(server, 1, ObjectId.new(0, 9)?, PROPERTY_PRESENT_VALUE, .None)? == .Some((ERROR_CLASS_OBJECT, 31))
+    assert follow(server, 1, ObjectId.new(8, 1001)?, PROPERTY_PRESENT_VALUE, .None)? == .Some((ERROR_CLASS_OBJECT, ERROR_CODE_OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED))
+    for step in [-1.0f32, std.f32.from_bits(0x7fc0_0000), std.f32.from_bits(0x7f80_0000)] {
+        assert follow(server, 2, supply, PROPERTY_PRESENT_VALUE, .Some(step))? == .Some((ERROR_CLASS_PROPERTY, ERROR_CODE_VALUE_OUT_OF_RANGE))
+    }
+    assert held_by(server) == 2
+}
+
+test "it is a subscription of its own, cancelled by itself, in the table of SubscribeCOV with its bounds" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let supply = ObjectId.new(0, 1)?
+    assert subscribe_as(server, address_of(10), 1, supply, minutes(false), 0)? is .None
+    assert follow(server, 1, supply, PROPERTY_PRESENT_VALUE, .None)? is .None
+    assert follow(server, 1, supply, PROPERTY_PRESENT_VALUE, .Some(2.0))? is .None
+    assert held_by(server) == 2
+    assert answered_with(server, property_frame(1, supply, .None, PROPERTY_PRESENT_VALUE, .None, .None).view_of())? is .None
+    assert held_by(server) == 1
+    assert subscribe_as(server, address_of(10), 1, supply, .None, 0)? is .None
+    assert held_by(server) == 0
+    for process in 0..8u32 { assert follow(server, process, supply, PROPERTY_PRESENT_VALUE, .None)? is .None }
+    assert follow(server, 9, supply, PROPERTY_PRESENT_VALUE, .None)? == .Some((ERROR_CLASS_RESOURCES, ERROR_CODE_NO_SPACE_TO_ADD_LIST_ELEMENT))
+    assert subscribe_as(server, address_of(10), 9, supply, minutes(false), 0)? == .Some((ERROR_CLASS_RESOURCES, ERROR_CODE_NO_SPACE_TO_ADD_LIST_ELEMENT))
+}
+
+test "the increment of the caller counts, without one that of the object" {
+    let server = followed_server(false)?
+    defer Server.close(move server)
+    let temperature = ObjectId.new(0, 1)?
+    assert answered_with(server, property_frame(7, temperature, .None, PROPERTY_PRESENT_VALUE, .None, .None).view_of())? is .None
+    assert subscribe_as(server, address_of(10), 7, temperature, .None, 0)? is .None
+    assert follow(server, 1, temperature, PROPERTY_PRESENT_VALUE, .Some(5.0))? is .None
+    assert follow(server, 2, temperature, PROPERTY_PRESENT_VALUE, .None)? is .None
+    let first = due_at(server, 0)
+    assert first.len() == 2 && reported_properties(first[0].clone())? == [PROPERTY_PRESENT_VALUE, PROPERTY_STATUS_FLAGS]
+    server.set_value(temperature, .Real(22.0))?
+    let second = due_at(server, 2 * SECOND)
+    assert second.len() == 1 && notification_in(second[0].clone())?.process == 2
+    server.set_value(temperature, .Real(25.0))?
+    assert due_at(server, 4 * SECOND).len() == 2
+}
+
+test "a subscription to Status_Flags is told them once" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    let supply = ObjectId.new(0, 1)?
+    assert follow(server, 1, supply, PROPERTY_STATUS_FLAGS, .None)? is .None
+    let first = due_at(server, 0)
+    assert first.len() == 1 && reported_properties(first[0].clone())? == [PROPERTY_STATUS_FLAGS]
+    server.set_value(supply, .Real(99.0))?
+    assert due_at(server, 2 * SECOND).is_empty()
+    assert wake_at(server, 2 * SECOND) is .None
+}
+
+test "the client of this library follows a property of the server, and the device lists it" {
+    let server = plant_server()?
+    defer Server.close(move server)
+    provide { Wire.Served(server) } {
+        let client = Client.new()
+        let device = client.identify(address_of(5))?
+        client.subscribe_cov_property(device, ObjectId.new(0, 1)?, PROPERTY_PRESENT_VALUE, .None, .Some(2.5), 7, 60, true)?
+        let listed = client.read(device, device.id, 152, .None)?
+        assert listed.len() == 5 && listed[4] is .Tagged { number: 4, octets } && octets == [0x40, 0x20, 0, 0]
+        client.cancel_cov_property(device, ObjectId.new(0, 1)?, PROPERTY_PRESENT_VALUE, .None, 7)?
+        client.subscribe_cov_property(device, ObjectId.new(0, 1)?, PROPERTY_STATUS_FLAGS, .None, .None, 7, 60, false)?
+        let flags = client.read(device, device.id, 152, .None)?
+        assert flags.len() == 4 && flags[1] is .Constructed { number: 1, .. }
+    }
+}

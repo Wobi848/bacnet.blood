@@ -1,4 +1,4 @@
-/// Writes, subscriptions and answers to notifications that are cut, repeated, flipped or random: the server does not
+/// Writes of one and of several properties, subscriptions and answers to notifications that are cut, repeated, flipped or random: the server does not
 /// trap, its tables stay within their bounds, and it sends frames within their size. The seeds are fixed.
 namespace bacnet
 
@@ -8,7 +8,12 @@ test "changed writes and subscriptions never trap and keep the server within its
     let server = writable_server()?
     defer Server.close(move server)
     let setpoint = ObjectId.new(2, 1)?
+    let mode = ObjectId.new(19, 1)?
+    server.add(ServerObject { id: mode, name: "Mode", present_value: .Unsigned(1), number_of_states: 3, writable: true })?
     let requests: Vec<Vec<u8>> = [
+        write_many_frame([present(setpoint, .Real(14.0), .None), present(mode, .Unsigned(2), .None), present(ObjectId.new(2, 2)?, .Real(1.0), .None)])?
+        property_frame(4, setpoint, minutes(false), PROPERTY_PRESENT_VALUE, .None, .Some(1.0))
+        property_frame(5, mode, minutes(true), PROPERTY_STATUS_FLAGS, .None, .None)
         subscribe_frame(1, 1, setpoint, minutes(false))
         subscribe_frame(2, 2, ObjectId.new(1, 1)?, minutes(true))
         subscribe_frame(3, 1, setpoint, .None)
@@ -32,6 +37,7 @@ test "changed writes and subscriptions never trap and keep the server within its
         assert std.sync.Shared.with_mutex<ServerState, u64>(server.state) { mut state => state.writes.len() } <= MAX_SERVER_WRITES
         let value = server.present_value(setpoint)?
         assert value is .Real(number) && number >= 10.0 && number <= 30.0
+        assert server.present_value(mode)? is .Unsigned(chosen) && chosen >= 1 && chosen <= 3
     }
     assert sent > 100
 }

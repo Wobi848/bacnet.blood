@@ -50,8 +50,12 @@ priv fn check_write(state: ServerState, write: ServedWrite) -> Result<(u64, Opti
             if !is_analog_type(object.id.kind()) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
             is_within(object, number)
         }
+        .Unsigned(_) => {
+            if !is_multistate_type(object.id.kind()) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+            is_state_of(object, write.values[0])
+        }
         .Enumerated(number) => {
-            if is_analog_type(object.id.kind()) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
+            if !is_binary_type(object.id.kind()) { return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE)) }
             number <= 1
         }
         _ => return .Err((ERROR_CLASS_PROPERTY, ERROR_CODE_INVALID_DATA_TYPE))
@@ -67,11 +71,11 @@ priv fn is_within(object: ServerObject, number: f32) -> bool {
     true
 }
 
-/// The answer to a WriteProperty from `from`, after the write was made and noted for the program, or refused.
-priv fn served_write_answer(mut state: ServerState, from: std.sys.SocketAddr, request: ServedRequest, write: ServedWrite) -> Vec<u8> {
+/// Makes the write from `from` and notes it for the program, or says why not, as the class and code of the error.
+priv fn apply_server_write(mut state: ServerState, from: std.sys.SocketAddr, write: ServedWrite) -> Result<(), (u64, u64)> {
     let (place, priority) = match check_write(state, write) {
         .Ok(found) => found
-        .Err(why) => return error_frame(request.source, request.invoke, WRITE_PROPERTY, why.0, why.1)
+        .Err(why) => return .Err(why)
     }
     let value = write.values[0].clone()
     if priority is .Some(level) {
@@ -81,7 +85,15 @@ priv fn served_write_answer(mut state: ServerState, from: std.sys.SocketAddr, re
     }
     let present_value = commanded_value(state.objects[place].clone(), state.commands[place].clone())
     queue_write(mut state, ServerWrite { object: state.objects[place].id, value, priority, present_value, from })
-    simple_ack_frame(request.source, request.invoke, WRITE_PROPERTY)
+    .Ok(())
+}
+
+/// The answer to a WriteProperty from `from`, after the write was made and noted for the program, or refused.
+priv fn served_write_answer(mut state: ServerState, from: std.sys.SocketAddr, request: ServedRequest, write: ServedWrite) -> Vec<u8> {
+    match apply_server_write(mut state, from, write) {
+        .Ok(_) => simple_ack_frame(request.source, request.invoke, WRITE_PROPERTY)
+        .Err(why) => error_frame(request.source, request.invoke, WRITE_PROPERTY, why.0, why.1)
+    }
 }
 
 priv fn queue_write(mut state: ServerState, write: ServerWrite) {
